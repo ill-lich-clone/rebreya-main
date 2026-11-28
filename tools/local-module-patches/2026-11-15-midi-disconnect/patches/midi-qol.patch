@@ -1,5 +1,12 @@
+diff --git a/midi-qol/midi-qol-14.6.8-rebreya.1.js b/midi-qol/midi-qol-14.6.8-rebreya.1.js
+new file mode 100644
+index 0000000..a68f9a0
+--- /dev/null
++++ b/midi-qol/midi-qol-14.6.8-rebreya.1.js
+@@ -0,0 +1 @@
++export * from "./midi-qol.js?v=14.6.8-rebreya.1";
 diff --git a/midi-qol/midi-qol.js b/midi-qol/midi-qol.js
-index 5d23bb3..214bd93 100644
+index 5d23bb3..227bb25 100644
 --- a/midi-qol/midi-qol.js
 +++ b/midi-qol/midi-qol.js
 @@ -12979,6 +12979,7 @@ var init_GMAction = __esm({
@@ -36,6 +43,15 @@ index 5d23bb3..214bd93 100644
    return new Promise((resolve, reject) => {
      async function onClose() {
        if (timeoutId) clearTimeout(timeoutId);
+@@ -24086,7 +24088,7 @@ async function doReactions(targetRef, triggerTokenUuid, triggeringRoll, triggerT
+       whisper: [player.id]
+     };
+     const workflow = options.workflow ?? Workflow.getWorkflow(options?.activity?.uuid);
+-    if (configSettings.showReactionChatMessage) {
++    if (configSettings.showReactionChatMessage && !game.modules.get("rebreya-main")?.active) {
+       if (configSettings.enableDDBGL && installedModules.get("ddb-game-log")) {
+         if (workflow?.flagTags) chatData.flags = workflow.flagTags;
+       }
 @@ -24113,11 +24115,21 @@ async function doReactions(targetRef, triggerTokenUuid, triggeringRoll, triggerT
      }
      let result = await new Promise((resolve) => {
@@ -273,3 +289,25 @@ index 5d23bb3..214bd93 100644
        findNearby,
        findNearbyCount,
        fromUuidSync,
+diff --git a/midi-qol/module.json b/midi-qol/module.json
+index 9ec016e..86f0ac8 100644
+--- a/midi-qol/module.json
++++ b/midi-qol/module.json
+@@ -2,7 +2,7 @@
+   "id": "midi-qol",
+   "title": "Midi QOL",
+   "description": "Automates rolling weapon/spell attacks and applying damage amongst other things",
+-  "version": "14.6.8",
++  "version": "14.6.8+rebreya.1",
+   "authors": [
+     {
+       "name": "Tim Posney",
+@@ -31,7 +31,7 @@
+   ],
+   "socket": true,
+   "scripts": [],
+-  "esmodules": ["midi-qol.js"],
++  "esmodules": ["midi-qol-14.6.8-rebreya.1.js"],
+   "styles": [
+     "css/styles.css"
+   ],

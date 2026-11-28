@@ -2,12 +2,22 @@
   "schemaVersion": 1,
   "moduleId": "midi-qol",
   "beforeVersion": "14.6.8",
-  "afterVersion": "14.6.8",
+  "afterVersion": "14.6.8+rebreya.1",
   "files": [
     {
       "path": "midi-qol.js",
       "beforeSha256": "4e3b88c60caad6382999f579a6618222009ca30917b78c0c08ee702dd89b2566",
-      "afterSha256": "b474a2a0db5a46c6cc70ea7026449ed1e25cb616a18329274e60d4dca5f534b6"
+      "afterSha256": "3f4cc48ae5fb7ff5255d83e94252a7ec3a95cea539dc5c7bb2a43cec013c099e"
+    },
+    {
+      "path": "module.json",
+      "beforeSha256": "422424bfb9b522cec0abe11700300f99d2ce844e9472beb7f705b759a20dd221",
+      "afterSha256": "b937018a6f8bf045648dd113f04a4198373ffcfacd55aa115ce8a72edb7e4bd2"
+    },
+    {
+      "path": "midi-qol-14.6.8-rebreya.1.js",
+      "beforeSha256": null,
+      "afterSha256": "7b5c5398383edeed3063dc32841777b80bf8d4e2dff1b2db0b4234cebbb48931"
     }
   ]
 }
