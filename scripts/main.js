@@ -34,7 +34,7 @@ import { ALCHEMY_EXTRACTION_COMMAND, registerAlchemyExtractionCommands } from ".
 import { AlchemyReagentService, registerAlchemyReagentSettings } from "./data/alchemy-reagent-service.js?v=1.5.72";
 import { repairWorldAmmunitionCompatibility } from "./data/ammunition-compatibility.js?v=1.5.31";
 import { repairDfredsExhaustionIcons } from "./integrations/dfreds-exhaustion-icons.js?v=1.5.69";
-import { MagicItemsCompendiumService } from "./data/magic-items-compendium.js?v=1.5.105";
+import { MagicItemsCompendiumService } from "./data/magic-items-compendium.js?v=1.6.19";
 import { FeatsCompendiumService } from "./data/feats-compendium.js?v=1.5.102";
 import { GlossaryCompendiumService } from "./data/glossary-compendium.js?v=1.4.330";
 import { BackgroundsCompendiumService } from "./data/backgrounds-compendium.js?v=1.4.330";

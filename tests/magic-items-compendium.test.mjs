@@ -192,7 +192,7 @@ test("annotated common through rare items expose only approved automation", () =
   ]) {
     const armor = create(id);
     assert.deepEqual(armor.effects[0].changes.map(({ key, value }) => [key, value]), [
-      ["system.attributes.hp.bonuses.overall", `+${hp}`]
+      ["system.attributes.hp.tempmax", `+${hp}`]
     ], id);
     assert.equal(manifest.get(id).status, "partial", id);
   }
@@ -212,6 +212,54 @@ test("annotated common through rare items expose only approved automation", () =
     assert.deepEqual(activity.uses.recovery, [], id);
     assert.equal(manifest.get(id).status, "partial", id);
   }
+});
+
+test("fortifying armor refreshes only the managed effect on existing copies", async () => {
+  const { buildMagicItemAutomationProjection, buildEmbeddedMagicItemPatch } =
+    await import("../scripts/data/magic-item-embedded-sync.js");
+  const magicItemId = "укрепляющий-доспех-10";
+  const [item] = magicItemsCompendium.normalizeMagicItems(MAGIC_ITEMS.filter(row => row.id === magicItemId));
+  const packed = magicItemsCompendium.createMagicItemData(item, new Map());
+  const [current] = packed.effects;
+  const toNative = ({ changes, ...effect }) => ({
+    ...effect,
+    system: { ...effect.system, changes: changes.map(({ key, value, priority }) => ({
+      key, type: "add", value, priority, phase: "initial"
+    })) }
+  });
+  const packEffect = toNative(current);
+  const [change] = packEffect.system.changes;
+  const legacy = structuredClone(packEffect);
+  legacy.system.changes[0].key = "system.attributes.hp.bonuses.overall";
+  const custom = {
+    _id: "custom-effect",
+    system: { changes: [{ key: "system.attributes.ac.bonus", type: "add", value: 1 }] }
+  };
+  const owned = {
+    ...packed,
+    _id: "equipped-armor",
+    name: "Укрепляющий доспех +30 (Полулаты)",
+    effects: [custom, legacy],
+    system: { ...packed.system, equipped: true },
+    flags: { ...packed.flags, "rebreya-main": { ...packed.flags["rebreya-main"], signature: "old-catalog" } }
+  };
+  const projection = buildMagicItemAutomationProjection({ ...packed, effects: [packEffect] });
+  const resolution = { status: "resolved", magicItemId };
+  const patch = buildEmbeddedMagicItemPatch(owned, projection, resolution);
+
+  assert.equal(patch.status, "updated");
+  assert.deepEqual(patch.effectIdsToDelete, []);
+  assert.deepEqual(patch.update.effects, [custom, {
+    ...packEffect,
+    system: { ...packEffect.system, changes: [{ ...change, key: "system.attributes.hp.tempmax" }] }
+  }]);
+  const refreshed = { ...owned, ...patch.update, system: { ...owned.system, ...patch.update.system } };
+  assert.deepEqual(buildEmbeddedMagicItemPatch(refreshed, projection, resolution), { status: "unchanged" });
+
+  const manuallyCorrected = { ...refreshed, effects: [custom, {
+    ...legacy, system: { changes: [{ ...change, key: "system.attributes.hp.tempmax" }] }
+  }] };
+  assert.deepEqual(buildEmbeddedMagicItemPatch(manuallyCorrected, projection, resolution), { status: "unchanged" });
 });
 
 test("remaining uncommon and rare manual candidates expose their unambiguous actions", () => {

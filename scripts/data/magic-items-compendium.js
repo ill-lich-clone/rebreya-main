@@ -1925,13 +1925,13 @@ for (const [id, definition] of new Map([
     flags: { [MODULE_ID]: { condition: "no-equipped-armor-or-shield" } }
   }],
   ["охраняющий-доспех-3", flatPassive(
-    "fortifying-hp-10", "Укрепление", "system.attributes.hp.bonuses.overall", "+10", true
+    "fortifying-hp-10", "Укрепление", "system.attributes.hp.tempmax", "+10", true
   )],
   ["укрепляющий-доспех-10", flatPassive(
-    "fortifying-hp-30", "Укрепление", "system.attributes.hp.bonuses.overall", "+30", true
+    "fortifying-hp-30", "Укрепление", "system.attributes.hp.tempmax", "+30", true
   )],
   ["укрепляющий-доспех-20", flatPassive(
-    "fortifying-hp-50", "Укрепление", "system.attributes.hp.bonuses.overall", "+50", true
+    "fortifying-hp-50", "Укрепление", "system.attributes.hp.tempmax", "+50", true
   )],
   ["амулет-здоровья", {
     suffix: "constitution",

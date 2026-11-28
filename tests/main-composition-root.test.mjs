@@ -51,7 +51,7 @@ test("current release reuses the catalog icon cache graph", async () => {
     ...sharedCacheImporters.map((name) => readFile(new URL(`../scripts/data/${name}.js`, import.meta.url), "utf8"))
   ]);
   const manifest = JSON.parse(manifestSource);
-  assert.equal(manifest.version, "1.6.18");
+  assert.equal(manifest.version, "1.6.19");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.match(mainSource, /application\/equipment-size-service\.js\?v=1\.6\.4/u);
   assert.match(mainSource, /combat\/reaction-queue-service\.js\?v=1\.6\.0/u);
@@ -75,7 +75,7 @@ test("current release reuses the catalog icon cache graph", async () => {
   for (const name of iconServiceNames) {
     const cacheVersion = ["feats-compendium", "spells-compendium", "actions-compendium"].includes(name) ? "1\\.5\\.102"
       : name === "transport-compendium" ? "1\\.5\\.61"
-      : name === "magic-items-compendium" ? "1\\.5\\.105"
+      : name === "magic-items-compendium" ? "1\\.6\\.19"
       : name === "gear-compendium" ? "1\\.5\\.95"
         : name === "classes-compendium" ? "1\\.6\\.13"
         : name === "materials-compendium" ? "1\\.5\\.72"
