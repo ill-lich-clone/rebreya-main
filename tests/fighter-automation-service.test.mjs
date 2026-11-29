@@ -1329,6 +1329,36 @@ test("fighter actor repair restores second wind resources and moves maneuvers in
   assert.equal(maneuver.flags.teyvankal.section, "Воинские приёмы");
 });
 
+test("issued Interception cards bind their existing activities to the owned dominance pool", async () => {
+  const pool = makeItem({ id: "owned-pool", name: "Стиль доминирования", uses: { spent: 2, max: "4" } });
+  pool.system.identifier = "fighter-rework-v028-fighter-dominance";
+  const names = ["Подмена", "Атака с манёвром", "Провоцирующая атака"];
+  const maneuvers = names.map((name, index) => {
+    const item = makeItem({ id: `maneuver-${index}`, name,
+      featureId: `fighter-rework-v028::fighterManeuver::test-${index}` });
+    item.system.activities = {
+      "stable-activity": {
+        _id: "stable-activity", type: "utility",
+        activation: { type: "reaction", value: 1, condition: "Сохранить" },
+        consumption: { targets: [{ type: "itemUses", target: "fighter-dominance", value: "1" }] },
+        target: { affects: { type: index ? "creature" : "self" } }
+      }
+    };
+    return item;
+  });
+  const actor = new TestActor({ items: [pool, ...maneuvers] });
+  const service = new FighterAutomationService({});
+  await service.repairInterceptionManeuvers(actor);
+  for (const item of maneuvers) {
+    const activity = item.system.activities["stable-activity"];
+    assert.equal(activity.consumption.targets[0].target, pool.id);
+    assert.equal(activity.activation.type, "special");
+    assert.equal(activity.activation.condition, "Сохранить");
+    assert.equal(activity.target.affects.type, "creature");
+  }
+  assert.equal(pool.system.uses.spent, 2);
+});
+
 test("fighter actor repair includes item ids when updating owned item resources", async () => {
   const secondWind = makeItem({
     id: "second-wind",

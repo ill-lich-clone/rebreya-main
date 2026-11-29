@@ -2809,9 +2809,12 @@ function createDominanceManeuverAutomation(feature, classIdentifier) {
   const activityId = stableHashId(`${classIdentifier}:${feature.featureId}:dominance-maneuver`, "activity");
   const description = cleanString(feature.description, feature.name);
   const fighterAutomation = getFighterManeuverAutomation(feature.name, classIdentifier);
-  const targetsCreature = Boolean(fighterAutomation.extraDamage || fighterAutomation.status);
+  const swap = fighterAutomation.key === "подмена";
+  const targetsCreature = swap || Boolean(fighterAutomation.extraDamage || fighterAutomation.status);
   const explicitActivation = {
+    "подмена": "special",
     "атака с маневром": "special",
+    "провоцирующая атака": "special",
     "удар командующего": "special",
     "опрокидывающая атака": "special",
     "быстрый бросок": "bonus"
@@ -2872,8 +2875,8 @@ function createDominanceManeuverAutomation(feature, classIdentifier) {
           }
         },
         range: {
-          value: null,
-          units: targetsCreature ? "" : "self",
+          value: swap ? 5 : null,
+          units: swap ? "ft" : targetsCreature ? "" : "self",
           special: "",
           override: false
         },
@@ -2888,7 +2891,7 @@ function createDominanceManeuverAutomation(feature, classIdentifier) {
             units: ""
           },
           affects: {
-            count: "",
+            count: swap ? "1" : "",
             type: targetsCreature ? "creature" : "self",
             choice: false,
             special: ""

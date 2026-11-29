@@ -3,6 +3,7 @@ import { cardHitEvidence, usageCardData } from "../../integrations/midi-usage-ca
 import { MODULE_ID } from "../../constants.js";
 
 export const FIGHTER_MANEUVER_COMMAND = "combat.fighter.maneuver";
+export const FIGHTER_MOVEMENT_COMMAND = "combat.fighter.movement";
 export const FIRE_RUNE_COMMAND = "combat.rune-knight.fire";
 export const SECOND_WIND_COMMAND = "combat.fighter.second-wind";
 const id = /^[\w-]{1,64}$/u;
@@ -85,6 +86,27 @@ export function registerClassCombatCommands(bus, fighter, runeKnight) {
   register(FIRE_RUNE_COMMAND, ["itemUuid"],
     payload => typeof payload.itemUuid === "string" && payload.itemUuid.length <= 320 && itemUuid.test(payload.itemUuid),
     runeKnight, "applyRemoteFireRune");
+  bus.register(FIGHTER_MOVEMENT_COMMAND, {
+    validate: payload => Boolean(payload && Object.keys(payload).length === 8
+      && typeof payload.useId === "string" && id.test(payload.useId)
+      && typeof payload.actorUuid === "string" && actorUuid.test(payload.actorUuid)
+      && [payload.sourceTokenUuid, payload.allyTokenUuid].every(value => typeof value === "string" && tokenUuid.test(value))
+      && payload.sourceTokenUuid !== payload.allyTokenUuid
+      && (payload.attackId === ""
+        ? payload.targetTokenUuid === "" && payload.destination === null && ["fighter", "ally"].includes(payload.recipient)
+        : typeof payload.attackId === "string" && id.test(payload.attackId)
+          && typeof payload.targetTokenUuid === "string" && tokenUuid.test(payload.targetTokenUuid)
+          && payload.recipient === ""
+          && payload.destination && Object.keys(payload.destination).length === 2
+          && [payload.destination.x, payload.destination.y].every(value => Number.isSafeInteger(value) && Math.abs(value) <= 1000000))),
+    authorize: async (payload, { sender }) => Boolean(await fighter.resolveMovementUse(payload, sender)),
+    scheduling: keyedMutationScheduling(payload => [
+      `fighter-movement:${payload.actorUuid}`,
+      `fighter-movement:${payload.sourceTokenUuid}`,
+      `fighter-movement:${payload.allyTokenUuid}`
+    ]),
+    execute: (payload, context) => fighter.applyRemoteMovement(payload, context)
+  });
   bus.register(SECOND_WIND_COMMAND, {
     validate: payload => Boolean(payload && Object.keys(payload).length === 3
       && typeof payload.actorUuid === "string" && payload.actorUuid.length <= 240 && actorUuid.test(payload.actorUuid)

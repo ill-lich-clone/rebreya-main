@@ -7,8 +7,12 @@ import {
   isClassStartingEquipmentPackageSourceType
 } from "../data/class-starting-equipment.js";
 import { fighterSecondWindUsesMax, getFighterManeuverAutomation } from "../data/fighter-automation.js?v=1.5.70";
-import { FIGHTER_MANEUVER_COMMAND, SECOND_WIND_COMMAND, classCombatCardOwned, reserveClassCombatOperation, resolveClassCombatHit } from "../infrastructure/foundry/class-combat-command.js?v=1.5.70";
+import { FIGHTER_MANEUVER_COMMAND, FIGHTER_MOVEMENT_COMMAND, SECOND_WIND_COMMAND, classCombatCardOwned, reserveClassCombatOperation, resolveClassCombatHit } from "../infrastructure/foundry/class-combat-command.js?v=1.6.23";
 import { getActiveGm } from "../infrastructure/foundry/active-gm.js";
+import {
+  BAIT_AND_SWITCH, MANEUVERING_ATTACK, INTERCEPTION_MANEUVERS, FighterMovementManeuvers,
+  canPrepareBaitAndSwitch, resolveFighterSourceToken
+} from "./fighter-movement-maneuvers.js?v=1.6.23";
 
 const LAST_ATTACK_MAX_AGE_MS = 120000;
 const SUBSEQUENT_ATTACK_MANEUVERS = new Set(["атака с финтом", "быстрый бросок", "готовность", "ответный удар", "удар командующего", "широкая атака"]);
@@ -21,6 +25,7 @@ const REBREYA_CLASS_IDENTIFIERS = new Set([
   "rogue-rework-v00"
 ]);
 const FIGHTER_DOMINANCE_FEATURE_ID = "fighter-dominance";
+const FIGHTER_MOVEMENT_USES = "fighterMovementUses";
 const FIGHTER_STARTING_EQUIPMENT_PROMPT_FLAG = "startingEquipmentPrompted";
 const REBREYA_CLASSES_PACK_ID = `world.${CLASSES_COMPENDIUM_NAME}`;
 const FIGHTER_GEAR_PACK_ID = `world.${GEAR_COMPENDIUM_NAME}`;
@@ -424,9 +429,14 @@ export class FighterAutomationService {
     this._classAdvancementSourcesPromise = null;
     this._repairActorPromises = new Map();
     this._options = options;
+    this.movementManeuvers = options.movementManeuvers ?? new FighterMovementManeuvers(moduleApi);
   }
 
   async initialize() {
+    const activeGm = getActiveGm(globalThis.game);
+    if (game.user?.isGM && (!activeGm || activeGm.id === game.user.id)) {
+      for (const actor of collectionValues(game.actors)) await this.repairInterceptionManeuvers(actor);
+    }
     return true;
   }
 
@@ -439,7 +449,12 @@ export class FighterAutomationService {
       return this.#expandStartingEquipmentPackageItem(item);
     }
 
+    const owner = item.actor ?? item.parent;
+    if (isFighterManeuverItem(item)) {
+      return this.repairInterceptionManeuvers(owner);
+    }
     if (isSuperiorTechnique(item) || featureIdMatches(item, FIGHTER_DOMINANCE_FEATURE_ID)) {
+      await this.repairInterceptionManeuvers(owner);
       return this.handleDominanceItemChange(item, userId);
     }
 
@@ -557,6 +572,15 @@ export class FighterAutomationService {
     }
     const actor = activity.actor ?? activity.item?.actor;
     const selected = this.#selectedManeuverTarget(actor, {}, usageConfig);
+    if (automation.key === BAIT_AND_SWITCH) {
+      if (!this.#findDominanceItem(actor) || !canPrepareBaitAndSwitch(resolveFighterSourceToken(actor), selected)) {
+        globalThis.ui?.notifications?.warn("Подмена: выберите подходящий токен в пределах 5 фт. в свой ход.");
+        return false;
+      }
+      // Debit only after the target consents and the active GM revalidates the exchange.
+      usageConfig.consume = { ...usageConfig.consume, resources: false };
+      return true;
+    }
     const attack = this.#lastAttack(actor);
     const pending = SUBSEQUENT_ATTACK_MANEUVERS.has(automation.key);
     if (pending && !selected && ["атака с финтом", "удар командующего"].includes(automation.key)) {
@@ -703,6 +727,7 @@ export class FighterAutomationService {
     }
 
     await this.#repairDominancePool(actor);
+    await this.repairInterceptionManeuvers(actor);
     await this.#repairManeuverSections(actor);
     await this.#repairStartingEquipmentContainerLinks(actor);
     return true;
@@ -782,6 +807,9 @@ export class FighterAutomationService {
     if (key === "точная атака") return false;
     const lastAttack = this.#lastAttack(actor);
     const selected = this.#selectedManeuverTarget(actor, results, usageConfig);
+    if (key === BAIT_AND_SWITCH) {
+      return this.#offerFighterMovement(actor, key, results, selected);
+    }
     const target = this.#resolveManeuverTarget(actor, selected, lastAttack, fighterAutomation);
     const hasDamage = Boolean(fighterAutomation?.extraDamage?.formula);
     if (!target && hasDamage && !SUBSEQUENT_ATTACK_MANEUVERS.has(key)) return false;
@@ -812,7 +840,7 @@ export class FighterAutomationService {
     const workflow = target ? lastAttack?.workflow : null;
     if (target && !game.user?.isGM && target.isOwner === false) {
       const hit = lastAttack?.targets.find(entry => this.#isSameActor(resolveActorFromTarget(entry), target)
-        && (!selected || this.#sameManeuverTarget(entry, selected)));
+        && (key === MANEUVERING_ATTACK || !selected || this.#sameManeuverTarget(entry, selected)));
       const targetTokenUuid = hit?.document?.uuid ?? hit?.uuid;
       const attackId = workflow?.chatCard?.id ?? workflow?.itemCardId;
       const maneuverId = results?.message?.id;
@@ -842,7 +870,117 @@ export class FighterAutomationService {
       if (target) await this.#applyConfirmedManeuver(actor, target, activity, fighterAutomation, lastAttack?.damageType);
     }
     await this.#postManeuverChat(actor, activity, fighterAutomation, target);
+    if (key === MANEUVERING_ATTACK) await this.#offerFighterMovement(actor, key, results, selected, lastAttack, target);
     return true;
+  }
+
+  async #offerFighterMovement(actor, key, { message } = {}, selected, lastAttack, hitActor) {
+    if (!message?.id || !this.#canPrompt(actor)) return false;
+    const source = resolveFighterSourceToken(actor, message);
+    if (!source?.uuid) return false;
+    const payload = {
+      useId: message.id, actorUuid: actor.uuid, sourceTokenUuid: source.uuid, allyTokenUuid: "",
+      attackId: "", targetTokenUuid: "", recipient: "", destination: null
+    };
+    if (key === BAIT_AND_SWITCH) {
+      const ally = selected?.document ?? selected;
+      if (!ally?.uuid || !canPrepareBaitAndSwitch(source, ally)) return false;
+      payload.allyTokenUuid = ally.uuid;
+      payload.recipient = await this.movementManeuvers.chooseSwapRecipient(source, ally);
+      if (!["fighter", "ally"].includes(payload.recipient)) return false;
+    }
+    else {
+      const workflow = lastAttack?.workflow;
+      const hit = lastAttack?.targets.find(entry => this.#isSameActor(resolveActorFromTarget(entry), hitActor));
+      payload.attackId = workflow?.chatCard?.id ?? workflow?.itemCardId;
+      payload.targetTokenUuid = hit?.document?.uuid ?? hit?.uuid;
+      if (!payload.attackId || !payload.targetTokenUuid) return false;
+      const movement = await this.movementManeuvers.chooseAllyMovement(source, selected);
+      if (!movement) return false;
+      payload.allyTokenUuid = movement.ally.uuid;
+      payload.destination = movement.destination;
+    }
+    const gm = getActiveGm(game);
+    let receipt;
+    if (gm?.id === game.user?.id || (!gm && game.user?.isGM)) {
+      const apply = () => this.applyRemoteMovement(payload, { sender: game.user });
+      const coordinator = this.moduleApi?.worldMutationCoordinator;
+      receipt = coordinator ? await coordinator.runScoped({
+        keys: [`fighter-movement:${payload.actorUuid}`, `fighter-movement:${payload.sourceTokenUuid}`,
+          `fighter-movement:${payload.allyTokenUuid}`]
+      }, apply) : await apply();
+    }
+    else receipt = await this.moduleApi?.socketCommandBus?.request(FIGHTER_MOVEMENT_COMMAND, payload);
+    if (!receipt?.applied && key === BAIT_AND_SWITCH) {
+      globalThis.ui?.notifications?.warn("Подмена отменена. Кость доминирования сохранена.");
+    }
+    return receipt?.applied === true;
+  }
+
+  async resolveMovementUse(payload, sender) {
+    const message = game.messages?.get?.(payload.useId);
+    if (!classCombatCardOwned(message, sender)) return null;
+    const item = message.getAssociatedItem?.();
+    if (!isFighterManeuverItem(item) || item.actor?.uuid !== payload.actorUuid
+      || !item.actor?.testUserPermission?.(sender, "OWNER")) return null;
+    const [source, ally] = await Promise.all([
+      globalThis.fromUuid?.(payload.sourceTokenUuid), globalThis.fromUuid?.(payload.allyTokenUuid)
+    ]);
+    const scene = source?.parent;
+    if (!scene || scene.id !== message.speaker?.scene || source.id !== message.speaker?.token
+      || source.actor?.uuid !== item.actor.uuid || !ally?.actor || ally.parent !== scene
+      || scene.tokens?.get(source.id) !== source || scene.tokens.get(ally.id) !== ally) return null;
+    const pool = this.#findDominanceItem(source.actor);
+    if (!pool) return null;
+    const key = normalizeText(item.name);
+    if (key === BAIT_AND_SWITCH && !payload.attackId) {
+      const selected = this.#selectedManeuverTarget(source.actor, { message }, { targets: [] });
+      return (selected?.document?.uuid ?? selected?.uuid) === ally.uuid ? { source, ally, pool, key } : null;
+    }
+    if (key !== MANEUVERING_ATTACK || !payload.attackId || !this.#messageHasConsumedItemUse({ message }, documentId(pool))) return null;
+    const hit = await resolveClassCombatHit(payload, { sender });
+    return hit?.actor?.uuid === source.actor.uuid && hit.token?.uuid !== ally.uuid
+      ? { source, ally, pool, key } : null;
+  }
+
+  async applyRemoteMovement(payload, { sender } = {}) {
+    if (!game.user?.isGM) return { applied: false };
+    const context = await this.resolveMovementUse(payload, sender);
+    if (!context) return { applied: false };
+    const { source, pool, key } = context;
+    const actor = source.actor;
+    const receipts = collectionValues(readDocumentFlag(actor, FIGHTER_MOVEMENT_USES));
+    if (receipts.includes(payload.useId)) return { applied: false };
+    const receiptPath = `flags.${MODULE_ID}.${FIGHTER_MOVEMENT_USES}`;
+    await actor.update({ [receiptPath]: [...receipts, payload.useId].slice(-64) }, { render: false });
+    if (key === MANEUVERING_ATTACK) {
+      const applied = await this.movementManeuvers.moveAlly({ ...context, ...payload });
+      return { applied };
+    }
+    let debit = null;
+    const applied = await this.movementManeuvers.swap({
+      ...context, ...payload,
+      roll: async () => {
+        const roll = this.#createRoll("@scale.fighter-rework-v028.dominance-die", actor);
+        await roll.evaluate();
+        return roll;
+      },
+      pay: async () => {
+        const max = await this.#resolveUsesMax(pool.system.uses.max, actor);
+        const spent = Number(pool.system.uses.spent) || 0;
+        if (spent >= max) return false;
+        await pool.update({ "system.uses.spent": spent + 1 }, { render: false });
+        debit = spent + 1;
+        return true;
+      },
+      refund: async () => {
+        const spent = Number(pool.system.uses.spent);
+        if (debit !== null && spent >= debit) {
+          await pool.update({ "system.uses.spent": spent - 1 }, { render: false });
+        }
+      }
+    });
+    return { applied };
   }
 
   async applyRemoteManeuver(payload, { sender } = {}) {
@@ -998,7 +1136,8 @@ export class FighterAutomationService {
     if (["атака с финтом", "быстрый бросок", "готовность", "удар командующего"].includes(key)) return null;
     if (key === "широкая атака" && !isWhirlwindActivity(lastAttack?.workflow?.activity)) return null;
     const hits = lastAttack?.targets ?? [];
-    const hit = selected ? hits.find(entry => this.#sameManeuverTarget(entry, selected)) : hits[0];
+    const hit = selected && key !== MANEUVERING_ATTACK
+      ? hits.find(entry => this.#sameManeuverTarget(entry, selected)) : hits[0];
     if (hit && !this.#isSameActor(resolveActorFromTarget(hit), actor)) return resolveActorFromTarget(hit);
     return automation.extraDamage?.formula ? null : resolveActorFromTarget(selected);
   }
@@ -1468,6 +1607,44 @@ export class FighterAutomationService {
       ?? item?.system?.identifier
       ?? item?.identifier
     );
+  }
+
+  async repairInterceptionManeuvers(actor) {
+    if (!(actor instanceof Actor) || !this.#canPrompt(actor)) return false;
+    const items = collectionValues(actor.items).filter((item) =>
+      isFighterManeuverItem(item) && INTERCEPTION_MANEUVERS.has(normalizeText(item.name)));
+    if (!items.length) return false;
+    const poolId = documentId(this.#findDominanceItem(actor));
+    if (!poolId) return false;
+    let changed = false;
+    for (const item of items) {
+      const activities = item._source?.system?.activities ?? item.system?.activities ?? {};
+      const patch = {};
+      for (const [id, activity] of Object.entries(activities)) {
+        const targets = activity.consumption?.targets ?? [];
+        const legacyPool = (target) => target.type === "itemUses"
+          && (target.target === FIGHTER_DOMINANCE_FEATURE_ID || target.target === poolId
+            || target.target === `${FIGHTER_CLASS_IDENTIFIER}-${FIGHTER_DOMINANCE_FEATURE_ID}`);
+        if (!targets.some(legacyPool)) continue;
+        const path = `system.activities.${id}`;
+        if (targets.some((target) => legacyPool(target) && target.target !== poolId)) {
+          patch[`${path}.consumption.targets`] = targets.map((target) =>
+            legacyPool(target) ? { ...target, target: poolId } : target);
+        }
+        if (activity.activation?.type !== "special") {
+          patch[`${path}.activation.type`] = "special";
+          patch[`${path}.activation.value`] = null;
+        }
+        if (normalizeText(item.name) === BAIT_AND_SWITCH && activity.target?.affects?.type !== "creature") {
+          patch[`${path}.target.affects.type`] = "creature";
+          patch[`${path}.target.affects.count`] = "1";
+          patch[`${path}.target.prompt`] = true;
+          patch[`${path}.range`] = { value: 5, units: "ft", special: "", override: false };
+        }
+      }
+      changed = await updateRepairItem(item, patch, repairUpdateOptions()) || changed;
+    }
+    return changed;
   }
 
   async #repairManeuverSections(actor) {

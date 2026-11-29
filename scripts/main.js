@@ -46,7 +46,7 @@ import { GlossaryCompendiumService } from "./data/glossary-compendium.js?v=1.4.3
 import { BackgroundsCompendiumService } from "./data/backgrounds-compendium.js?v=1.4.330";
 import { StatesCompendiumService } from "./data/states-compendium.js?v=1.4.330";
 import { RacesCompendiumService } from "./data/races-compendium.js?v=1.4.330";
-import { ClassesCompendiumService } from "./data/classes-compendium.js?v=1.6.13";
+import { ClassesCompendiumService } from "./data/classes-compendium.js?v=1.6.23";
 import { CraftsmanConstructCompendiumService } from "./data/craftsman-construct-compendium.js?v=1.6.22";
 import { TransportCompendiumService } from "./data/transport-compendium.js?v=1.6.22";
 import {
@@ -360,7 +360,7 @@ import { ReactionCapabilityIndex } from "./combat/reaction-capability-index.js?v
 import { ReactionQueueService } from "./combat/reaction-queue-service.js?v=1.6.0";
 import { MidiReactionAdapter } from "./integrations/midi-reaction-adapter.js?v=1.6.2";
 import { LongRestPipelineService } from "./rest/long-rest-pipeline-service.js";
-import { RuneKnightAutomationService } from "./combat/rune-knight-automation-service.js?v=1.5.102";
+import { RuneKnightAutomationService } from "./combat/rune-knight-automation-service.js?v=1.6.23";
 import { CurseEaterAutomationService } from "./combat/curse-eater-automation-service.js?v=1.5.61";
 import { CurseUpgradeAutomationService } from "./combat/curse-upgrade-automation-service.js?v=1.5.101";
 import { registerCurseUpgradeSocketCommands } from "./integrations/curse-upgrade-socket.js?v=1.5.60";
@@ -380,7 +380,8 @@ import { AlchemyBombRuntimeService } from "./combat/alchemy-bomb-runtime-service
 import { AttackRollBoostService } from "./combat/attack-roll-boost-service.js?v=1.5.70";
 import { EnvironmentAutomationService } from "./combat/environment-automation-service.js?v=1.5.46";
 import { registerMechanusRollHooks } from "./cosmology/mechanus-rolls.js?v=1.4.140-mechanus-dnd5e-activity-repair";
-import { FighterAutomationService } from "./combat/fighter-automation-service.js?v=1.5.95";
+import { FighterAutomationService } from "./combat/fighter-automation-service.js?v=1.6.23";
+import { registerFighterMovementAction } from "./combat/fighter-movement-maneuvers.js?v=1.6.23";
 import { SorcererAutomationService } from "./combat/sorcerer-automation-service.js?v=1.6.3";
 import { ElementalAdeptAutomationService } from "./combat/elemental-adept-automation-service.js";
 import {
@@ -396,7 +397,7 @@ import {
 import { BardicInspirationCompatService } from "./combat/bardic-inspiration-compat-service.js?v=1.5.60";
 import { registerBardicInspirationCommand, registerBladeFlourishCommand, registerBladeFlourishSpeedCommand } from "./infrastructure/foundry/bardic-inspiration-command.js?v=1.5.56";
 import { MOUNTED_TOGGLE_COMMAND, registerMountedToggleCommand, registerMountedChargeDamageCommand } from "./infrastructure/foundry/mounted-charge-command.js?v=1.5.58";
-import { registerClassCombatCommands } from "./infrastructure/foundry/class-combat-command.js?v=1.5.70";
+import { registerClassCombatCommands } from "./infrastructure/foundry/class-combat-command.js?v=1.6.23";
 import { RaceAutomationService, SOCKET_EVENT_RACE_AUTOMATION } from "./combat/race-automation-service.js?v=1.5.70";
 import { GrappleAutomationService, GRAPPLE_LINK_FLAG, getTwistedLinkForToken } from "./combat/grapple-automation-service.js?v=1.5.81";
 import { GrappleMacroService } from "./combat/grapple-macro-service.js?v=1.6.13";
@@ -8730,6 +8731,7 @@ export class RebreyaMainModule {
 }
 
 Hooks.once("init", () => {
+  registerFighterMovementAction();
   try {
     registerLootgenTemplateItemType();
     registerLootgenTemplateItemSheet();
