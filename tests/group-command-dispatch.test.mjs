@@ -447,6 +447,27 @@ test("committed member cargo edit refreshes the real group view and member sheet
   } finally { fixture.restore(); }
 });
 
+test("native item updates refresh the custom inventory without repeating character sheet renders", async () => {
+  const fixture = installFixture();
+  try {
+    const api = new RebreyaMainModule();
+    const calls = [];
+    api.inventoryApp = { rendered: true, inventoryActorId: fixture.groupA.id,
+      async refreshInventorySnapshot() { calls.push("inventory"); } };
+    ui.windows = { hero: { rendered: true, actor: fixture.memberA,
+      async render() { calls.push("sheet"); } } };
+    await api.refreshInventoryViews({ actorIds: [fixture.memberA.id], sheetActorIds: [] });
+    assert.deepEqual(calls, ["inventory"]);
+
+    calls.length = 0;
+    await Promise.all([
+      api.refreshInventoryViews({ actorIds: [fixture.memberA.id], sheetActorIds: [] }),
+      api.refreshInventoryViews({ actorIds: [fixture.memberA.id] })
+    ]);
+    assert.deepEqual(calls.sort(), ["inventory", "sheet"]);
+  } finally { fixture.restore(); }
+});
+
 test("group party defaults command validates exact scope and boolean coverage", () => {
   const validate = groupRegistryMutationCommands.isValidGroupPartyDefaultsUpdatePayload;
   assert.equal(typeof validate, "function");

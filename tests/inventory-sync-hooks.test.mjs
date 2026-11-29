@@ -62,6 +62,33 @@ test("container mechanics updates refresh the exact owning actor scope", async (
   assert.equal(calls.length, 12);
 });
 
+test("HP relies on Foundry and item hooks request a sheet refresh only for silent writes", async () => {
+  const hooks = {};
+  const scopes = [];
+  registerInventorySyncHooks({ async refreshInventoryViews(scope) { scopes.push(scope); } }, {
+    Hooks: { on(name, callback) { hooks[name] = callback; } }, debounceMs: 0, force: true
+  });
+  const hero = { id: "hero", type: "character" };
+  const ally = { id: "ally", type: "character" };
+  const tokenActor = { id: "hero", uuid: "Scene.scene.Token.token.Actor.hero", type: "character" };
+  hooks.updateActor(hero, { system: { attributes: { hp: { value: 6 } } }, _stats: { modifiedTime: 1 } }, {});
+  hooks.updateActor(hero, { "system.attributes.hp.temp": 2 }, {});
+  await flushAsyncHooks();
+  assert.deepEqual(scopes, []);
+
+  hooks.updateItem({ id: "wand", parent: hero }, { "system.uses.spent": 1 }, {});
+  hooks.updateItem({ id: "pack", parent: hero }, { "system.container": "chest" }, {});
+  hooks.updateItem({ id: "sword", parent: ally }, { "system.container": "bag" }, { render: false });
+  hooks.updateItem({ id: "amulet", parent: tokenActor }, { "system.uses.spent": 1 }, { render: false });
+  await flushAsyncHooks();
+  assert.deepEqual(scopes, [{ actorIds: ["hero", "ally"], actorUuids: [tokenActor.uuid],
+    sheetActorIds: ["ally"], sheetActorUuids: [tokenActor.uuid] }]);
+
+  hooks.updateActor(hero, { "system.attributes.hp.value": 7, "system.attributes.encumbrance": {} }, { render: false });
+  await flushAsyncHooks();
+  assert.deepEqual(scopes.at(-1).sheetActorIds, ["hero"]);
+});
+
 async function flushAsyncHooks() {
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -403,7 +430,7 @@ test("inventory sync hooks coalesce affected Actor ids through the existing hook
   hooks.listeners.updateItem[0]({ id: "item-b", parent: { id: "group-b", type: "group" } }, {}, {}, "gm");
   await flushAsyncHooks();
 
-  assert.deepEqual(calls, [{ actorIds: ["group-a", "group-b"] }]);
+  assert.deepEqual(calls, [{ actorIds: ["group-a", "group-b"], sheetActorIds: [], sheetActorUuids: [] }]);
 });
 
 test("createItem defers legacy durability until delayed GM source depletion is observable", async () => {

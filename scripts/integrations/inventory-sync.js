@@ -471,13 +471,14 @@ function isInventoryRelevantItem(item) {
   return actor?.type === "character" || actor?.type === "group";
 }
 
-function isReactionOnlyActorChange(change, path = "") {
-  const prefix = `flags.${MODULE_ID}.reactionState`;
-  if (path === prefix || path.startsWith(`${prefix}.`)) return true;
+const INVENTORY_NEUTRAL_ACTOR_PATHS = ["system.attributes.hp", `flags.${MODULE_ID}.reactionState`, "_stats", "_id"];
+
+function isInventoryNeutralActorChange(change, path = "") {
+  if (INVENTORY_NEUTRAL_ACTOR_PATHS.some(prefix => path === prefix || path.startsWith(`${prefix}.`))) return true;
   if (!change || typeof change !== "object" || Array.isArray(change)) return false;
   const entries = Object.entries(change);
   return entries.length > 0 && entries.every(([key, value]) => (
-    isReactionOnlyActorChange(value, path ? `${path}.${key}` : key)
+    isInventoryNeutralActorChange(value, path ? `${path}.${key}` : key)
   ));
 }
 
@@ -501,13 +502,7 @@ function inventoryActorReference(document) {
     : { actorIds: [inventoryActorIdOf(document)], actorUuids: [] };
 }
 
-async function refreshInventoryViews(moduleApi, actorIds = [], actorUuids = []) {
-  if (typeof moduleApi?.refreshInventoryViews === "function") {
-    await moduleApi.refreshInventoryViews(actorUuids.length ? { actorIds, actorUuids } : { actorIds });
-  }
-}
-
-function scheduleInventoryRefresh(moduleApi, actorIds = [], debounceMs = DEFAULT_REFRESH_DEBOUNCE_MS, actorUuids = []) {
+function scheduleInventoryRefresh(moduleApi, { actorIds, actorUuids }, debounceMs, refreshActorSheets) {
   if (!moduleApi) {
     return Promise.resolve(false);
   }
@@ -517,20 +512,24 @@ function scheduleInventoryRefresh(moduleApi, actorIds = [], debounceMs = DEFAULT
     schedule = {
       actorIds: new Set(),
       actorUuids: new Set(),
+      sheetActorIds: new Set(),
+      sheetActorUuids: new Set(),
       timeout: null,
       waiters: []
     };
     inventoryRefreshSchedules.set(moduleApi, schedule);
   }
 
-  for (const actorId of actorIds ?? []) {
-    const normalizedActorId = cleanId(actorId);
-    if (normalizedActorId) {
-      schedule.actorIds.add(normalizedActorId);
-    }
+  for (const id of actorIds) {
+    if (!id) continue;
+    schedule.actorIds.add(id);
+    if (refreshActorSheets) schedule.sheetActorIds.add(id);
   }
-
-  for (const uuid of actorUuids) if (uuid) schedule.actorUuids.add(uuid);
+  for (const uuid of actorUuids) {
+    if (!uuid) continue;
+    schedule.actorUuids.add(uuid);
+    if (refreshActorSheets) schedule.sheetActorUuids.add(uuid);
+  }
   const completion = new Promise((resolve, reject) => {
     schedule.waiters.push({ resolve, reject });
   });
@@ -542,11 +541,20 @@ function scheduleInventoryRefresh(moduleApi, actorIds = [], debounceMs = DEFAULT
     schedule.timeout = null;
     const pendingActorIds = Array.from(schedule.actorIds);
     const pendingActorUuids = Array.from(schedule.actorUuids);
+    const sheetActorIds = Array.from(schedule.sheetActorIds);
+    const sheetActorUuids = Array.from(schedule.sheetActorUuids);
     const waiters = schedule.waiters.splice(0);
     schedule.actorIds.clear();
     schedule.actorUuids.clear();
+    schedule.sheetActorIds.clear();
+    schedule.sheetActorUuids.clear();
     try {
-      await refreshInventoryViews(moduleApi, pendingActorIds, pendingActorUuids);
+      await moduleApi.refreshInventoryViews?.({
+        actorIds: pendingActorIds,
+        ...(pendingActorUuids.length ? { actorUuids: pendingActorUuids } : {}),
+        sheetActorIds,
+        sheetActorUuids
+      });
       waiters.forEach(({ resolve }) => resolve(true));
     }
     catch (error) {
@@ -621,8 +629,7 @@ export function registerInventorySyncHooks(moduleApi, { Hooks = globalThis.Hooks
       options
     }, userId, moduleApi);
     if (!handledTransfer && isInventoryRelevantItem(item)) {
-      const reference = inventoryActorReference(item);
-      await scheduleInventoryRefresh(moduleApi, reference.actorIds, debounceMs, reference.actorUuids);
+      await scheduleInventoryRefresh(moduleApi, inventoryActorReference(item), debounceMs, options.render === false);
     }
   };
   const onItemCreate = async (item, options = {}, userId = "") => {
@@ -634,15 +641,13 @@ export function registerInventorySyncHooks(moduleApi, { Hooks = globalThis.Hooks
       await initializeDurabilityItem(item, moduleApi);
     }
     if (!handledTransfer && isInventoryRelevantItem(item)) {
-      const reference = inventoryActorReference(item);
-      await scheduleInventoryRefresh(moduleApi, reference.actorIds, debounceMs, reference.actorUuids);
+      await scheduleInventoryRefresh(moduleApi, inventoryActorReference(item), debounceMs, options.render === false);
     }
     return handledTransfer;
   };
-  const onActorChange = async (actor) => {
+  const onActorChange = async (actor, options) => {
     if (isInventoryRelevantActor(actor)) {
-      const reference = inventoryActorReference(actor);
-      await scheduleInventoryRefresh(moduleApi, reference.actorIds, debounceMs, reference.actorUuids);
+      await scheduleInventoryRefresh(moduleApi, inventoryActorReference(actor), debounceMs, options?.render === false);
     }
   };
 
@@ -656,7 +661,7 @@ export function registerInventorySyncHooks(moduleApi, { Hooks = globalThis.Hooks
       console.error(`${MODULE_ID} | Failed to process updated inventory item.`, error);
     });
   });
-  Hooks.on("deleteItem", (item) => {
+  Hooks.on("deleteItem", (item, options) => {
     const deletedItemUuid = itemUuidOf(item);
     const matching = [...pendingAcceptedTransfers.values()].filter(
       (entry) => entry.sourceItemUuid === deletedItemUuid
@@ -665,14 +670,14 @@ export function registerInventorySyncHooks(moduleApi, { Hooks = globalThis.Hooks
       ? matching
       : matching.filter((entry) => entry.approved === true);
     Promise.all(pending.map((entry) => settleAcceptedTransfer(entry, { sourceDeleted: true })))
-      .then(() => onActorChange(item?.parent ?? item?.actor ?? null))
+      .then(() => onActorChange(item?.parent ?? item?.actor ?? null, options))
       .catch((error) => {
         console.error(`${MODULE_ID} | Failed to refresh inventory after item deletion.`, error);
       });
   });
-  Hooks.on("updateActor", (actor, changes = {}) => {
-    if (isReactionOnlyActorChange(changes)) return;
-    onActorChange(actor).catch((error) => {
+  Hooks.on("updateActor", (actor, changes = {}, options) => {
+    if (isInventoryNeutralActorChange(changes)) return;
+    onActorChange(actor, options).catch((error) => {
       console.error(`${MODULE_ID} | Failed to refresh inventory after actor update.`, error);
     });
   });
