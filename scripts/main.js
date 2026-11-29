@@ -110,7 +110,7 @@ import {
   SOCKET_EVENT_INVENTORY_SOURCE_DEPLETION_RESULT,
   SOCKET_EVENT_INVENTORY_ITEM_ACTION_REQUEST,
   SOCKET_EVENT_INVENTORY_ITEM_ACTION_RESULT
-} from "./data/inventory-service.js?v=1.6.17";
+} from "./data/inventory-service.js?v=1.6.21";
 import {
   InventoryIngressRuleCompilerCache,
   normalizeInventoryIngressRule
@@ -126,7 +126,7 @@ import {
 import { DurabilityService } from "./data/durability-service.js?v=1.4.154-corpse-storage-broken-name";
 import { MapObjectTokenService } from "./data/map-object-token-service.js?v=1.4.97-map-object-token";
 import { HeroDollService, HERO_DOLL_ASSIGN_COMMAND, HERO_DOLL_NORMALIZE_COMMAND, HERO_DOLL_CLEAR_COMMAND, HERO_DOLL_PRESET_COMMAND, isValidHeroDollAssignPayload, isValidHeroDollPresetPayload } from "./data/hero-doll-service.js?v=1.5.105";
-import { ImplantService } from "./data/implant-service.js?v=1.5.88";
+import { ImplantService } from "./data/implant-service.js?v=1.6.21";
 import { CraftingService } from "./data/crafting-service.js?v=1.4.377";
 import { CraftDowntimeService } from "./data/craft-downtime-service.js?v=1.4.96-craft-calendar";
 import { ItemUpgradeService } from "./data/item-upgrade-service.js?v=1.6.9";
@@ -411,7 +411,7 @@ import {
   extendDnd5eItemTypes,
   registerDnd5eSheetExtensions,
   registerRebreyaWeaponBaseItemsFromGearPack
-} from "./integrations/dnd5e-sheet-extensions.js?v=1.6.11";
+} from "./integrations/dnd5e-sheet-extensions.js?v=1.6.21";
 import { registerHeldShieldArmorClassPatch } from "./integrations/held-shield-ac.js?v=1.5.48";
 import { registerEquipmentBonusPatches } from "./integrations/equipment-bonuses.js?v=1.5.59";
 import { registerTravelMapHooks } from "./integrations/travel-map-hooks.js?v=1.4.141-auraeffects-inactive-scene";
@@ -425,7 +425,7 @@ import { patchEffectMacroCombatHooks } from "./integrations/effectmacro-compat.j
 import { installCprLegendaryActionCompat } from "./integrations/cpr-legendary-compat.js?v=1.5.45";
 import { patchSmAirshipRenderSettingsHook } from "./integrations/sm-airship-compat.js";
 import { patchDnd5eTooltipRaceGuard, patchDnd5eInventoryResizeGuard } from "./integrations/dnd5e-tooltip-compat.js?v=1.5.21";
-import { registerInventorySyncHooks } from "./integrations/inventory-sync.js?v=1.6.17";
+import { registerInventorySyncHooks } from "./integrations/inventory-sync.js?v=1.6.21";
 import { RebreyaSiteService, createFoundrySettingsAdapter } from "./integrations/rebreya-site-service.js";
 import { SiteSpellsCompendiumService } from "./data/site-spells-compendium.js";
 import { RebreyaCharacterSync } from "./integrations/rebreya-character-sync.js";
@@ -444,11 +444,11 @@ import { CREATURE_HARVEST_SETTING, CreatureHarvestRepository } from "./infrastru
 import { registerDoorTriggerHooks } from "./integrations/door-trigger-hooks.js?v=1.5.95";
 import { registerCraftsmanGadgetHooks } from "./integrations/craftsman-gadget-hooks.js?v=1.5.87";
 import { registerSpellAutomationHooks } from "./integrations/spell-automation-hooks.js?v=1.5.60";
-import { registerLongRestHooks } from "./integrations/long-rest-hooks.js?v=1.5.71";
+import { registerLongRestHooks } from "./integrations/long-rest-hooks.js?v=1.6.21";
 import {
   registerImplantDataModelPatch,
   registerImplantHooks
-} from "./integrations/implant-hooks.js?v=1.5.88";
+} from "./integrations/implant-hooks.js?v=1.6.21";
 import { registerImplantAutomationHooks } from "./integrations/implant-automation-hooks.js?v=1.5.87";
 import { registerCraftsmanGadgetSocketCommand } from "./integrations/craftsman-gadget-socket.js";
 import { registerSpellInstanceSocketCommand } from "./integrations/spell-instance-socket.js";
@@ -1716,7 +1716,7 @@ export class RebreyaMainModule {
       confirm: async (preview) => {
         const moduleVersion = game.modules.get(MODULE_ID)?.version ?? "0";
         const { promptInventoryIngressConfirmation } = await import(
-          "./ui/inventory-app.js?v=1.6.17"
+          "./ui/inventory-app.js?v=1.6.21"
         );
         return promptInventoryIngressConfirmation(preview);
       }
@@ -6395,7 +6395,7 @@ export class RebreyaMainModule {
         characterTokenUuid: safeCharacterTokenUuid
       });
     }
-    const { StorageApp } = await import("./ui/storage-app.js?v=1.6.1");
+    const { StorageApp } = await import("./ui/storage-app.js?v=1.6.21");
     const key = `${safeTokenUuid}:${configure ? "configure" : "open"}`;
     let app = this.storageApps.get(key);
     if (!app) {
@@ -8466,7 +8466,7 @@ export class RebreyaMainModule {
 
   async openInventoryApp(options = {}) {
     try {
-      const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.17");
+      const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.21");
 
       const secondary = options?.newWindow === true;
       const viewKey = "full:secondary";
@@ -8523,7 +8523,7 @@ export class RebreyaMainModule {
     }
 
     const moduleVersion = game.modules?.get?.(MODULE_ID)?.version ?? "1.4.67";
-    const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.17");
+    const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.21");
     const app = new InventoryApp(this, {
       groupActorId: normalizedGroupActorId,
       rootFolderId: normalizedFolderId,

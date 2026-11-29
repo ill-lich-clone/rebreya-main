@@ -53,7 +53,7 @@ import { applyLootgenRowDurability } from "./lootgen-durability.js?v=1.4.154-cor
 import { applyLootgenNarrativeVariant, hasLootgenNarrative } from "./lootgen-narrative-catalog.js?v=1.4.396";
 import { formatDurabilityItemName } from "./durability-item-presentation.js?v=1.4.154-broken-item-name";
 import { isJournalRecordItem } from "./journal-record-item.js?v=1.4.217-journal-record-items";
-import { isImplantItem } from "./implant-service.js?v=1.5.88";
+import { isImplantItem } from "./implant-service.js?v=1.6.21";
 import {
   buildTransportFuelInventorySnapshot,
   normalizeTransportFuelSelector

@@ -2491,17 +2491,12 @@ function patchHeroDollPartContext(CharacterActorSheet, moduleApi, { characterTab
     if (partId === MODIFICATION_TAB_ID) {
       const tab = buildModificationTabState(this);
       const modification = moduleApi.implantService.getActorSnapshot(this.actor);
-      const installableImplants = modification.availableEntries.filter((entry) => (
-        entry.installable
-        && !entry.compatibility.impossible
-        && entry.maximumInstallableCount > 0
-        && entry.pointsMin <= modification.capacity
-      ));
       const Inventory = customElements.get(prepared.elements.inventory);
       const columns = Inventory.mapColumns(["controls"]);
+      const entriesById = new Map(modification.entries.map((entry) => [entry.itemId, entry]));
       const sections = [
         ["Установленные", "Нет установленных имплантов", modification.installedEntries],
-        ["Доступные к установке", "Нет доступных имплантов", installableImplants]
+        ["В запасе", "Нет имплантов в запасе", modification.availableEntries]
       ].map(([label, emptyLabel, entries]) => {
         const items = entries.map(({ itemId }) => this.actor.items.get(itemId)).filter(Boolean);
         return { label: items.length ? label : emptyLabel, items, columns };
@@ -2510,12 +2505,15 @@ function patchHeroDollPartContext(CharacterActorSheet, moduleApi, { characterTab
       for (const { items } of sections) {
         for (const item of items) {
           const native = prepared.itemContext?.[item.id];
+          const entry = entriesById.get(item.id);
+          const subtitle = entry?.unavailableReason
+            || (entry?.compatibility.requiresUnion && !entry.united ? entry.compatibility.label : "");
           const isExpanded = this.expandedSections?.get(`items.${item.id}`) === true;
           itemContext[item.id] = {
             ...native,
             clickAction: "view",
             columns: null,
-            subtitle: null,
+            subtitle: subtitle ? escapeHtml(subtitle) : null,
             isExpanded,
             expanded: isExpanded ? native?.expanded ?? await item.getChatData({ secrets: item.isOwner }) : undefined
           };

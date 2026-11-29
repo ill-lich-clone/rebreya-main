@@ -6,6 +6,8 @@ import {
   registerLongRestHooks,
   restKind
 } from "../scripts/integrations/long-rest-hooks.js";
+import { ImplantService } from "../scripts/data/implant-service.js";
+import { LongRestPipelineService } from "../scripts/rest/long-rest-pipeline-service.js";
 
 function hookHarness() {
   const listeners = new Map();
@@ -34,6 +36,70 @@ test("rest kind recognizes supported dnd5e result and config shapes", () => {
   assert.equal(restKind({ longRest: true }), "long");
   assert.equal(restKind({}, { shortRest: true }), "short");
   assert.equal(restKind({}, {}), "");
+});
+
+test("native long rest adds one unchecked implant field only for actors with implants", () => {
+  const { Hooks, listeners } = hookHarness();
+  registerLongRestHooks({
+    longRestPipelineService: { enqueue() {} },
+    implantService: { hasImplants: (actor) => actor.implants }
+  }, { Hooks, game: {} });
+
+  let markup = "";
+  const part = {
+    querySelector: (selector) => markup.includes(selector.replace(/^\./u, "")) ? {} : null,
+    insertAdjacentHTML(position, html) {
+      assert.equal(position, "beforeend");
+      markup += html;
+    }
+  };
+  const html = { querySelector: (selector) => {
+    assert.equal(selector, '[data-application-part="content"]');
+    return part;
+  } };
+  const render = listeners.get("renderLongRestDialog");
+  render({ actor: { type: "group", implants: true } }, html);
+  render({ actor: { type: "character", implants: false } }, html);
+  assert.equal(markup, "");
+  render({ actor: { type: "character", implants: true } }, html);
+  render({ actor: { type: "character", implants: true } }, html);
+  assert.equal(markup.match(/name="rebreyaModifyImplants"/gu)?.length, 1);
+  assert.doesNotMatch(markup, /\bchecked\b/u);
+});
+
+test("the completed rest passes the implant choice only to that actor and preserves other steps", async () => {
+  const calls = [];
+  const runs = [];
+  const { Hooks, listeners } = hookHarness();
+  const pipeline = new LongRestPipelineService();
+  const enqueue = pipeline.enqueue.bind(pipeline);
+  pipeline.enqueue = (...args) => {
+    const run = enqueue(...args);
+    runs.push(run);
+    return run;
+  };
+  const implantService = new ImplantService({
+    promptLoadout: async (actor) => { calls.push(["implants", actor.id]); return null; }
+  });
+  pipeline.registerStep({
+    id: "other-rest-step",
+    order: 100,
+    run: ({ actor }) => { calls.push(["other", actor.id]); }
+  });
+  implantService.registerLongRestSteps(pipeline);
+  registerLongRestHooks({ implantService, longRestPipelineService: pipeline }, { Hooks, game: {} });
+
+  const implant = { id: "owned", flags: { "rebreya-main": { implant: { pointsMin: 1, pointsMax: 1 } } } };
+  const hero = { id: "hero", items: [implant] };
+  const friend = { id: "friend", items: [implant] };
+  const complete = listeners.get("dnd5e.restCompleted");
+  complete(hero, { type: "long" }, { rebreyaModifyImplants: true });
+  await runs.at(-1);
+  complete(friend, { type: "long" }, { rebreyaModifyImplants: false });
+  await runs.at(-1);
+  complete(hero, { type: "long" }, {});
+  await runs.at(-1);
+  assert.deepEqual(calls, [["other", "hero"], ["implants", "hero"], ["other", "friend"], ["other", "hero"]]);
 });
 
 test("rest dispatcher sends long rest to pipeline and short rest to Rune Knight", async () => {

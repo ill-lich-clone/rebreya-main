@@ -425,13 +425,15 @@ test("registerDnd5eSheetExtensions prepares the three character tabs and lists i
       assert.equal(name, "dnd5e-inventory");
       return { mapColumns: (ids) => ids.map((id) => ({ id })) };
     } };
-    actor.items.push(
-      { id: "craftsman-class", type: "class", system: { identifier: "craftsman-v01", levels: 1 } },
-      bag, armor, contained, union,
+    const unavailable = [
       implant("Военный имплант", { type: "Военная" }),
       implant("Дорогой имплант", { pointsMin: 3, pointsMax: 3 }),
       implant("Имплант без цены", { pointsMax: null }),
       implant("Пустой стак", {}, { quantity: 0, gearId: "dopolnitelnaya-konechnost" })
+    ];
+    actor.items.push(
+      { id: "craftsman-class", type: "class", system: { identifier: "craftsman-v01", levels: 1 } },
+      bag, armor, contained, union, ...unavailable
     );
     actor.items.get = (id) => actor.items.find((item) => item.id === id);
     const calls = [];
@@ -490,14 +492,19 @@ test("registerDnd5eSheetExtensions prepares the three character tabs and lists i
       [{ name: armor.name, uuid: armor.uuid }]);
     assert.deepEqual(modificationContext.sections.map(({ label, items, columns }) => ({ label, items, columns })), [
       { label: "Установленные", items: [armor], columns: [{ id: "controls" }] },
-      { label: "Доступные к установке", items: [contained, union], columns: [{ id: "controls" }] }
+      { label: "В запасе", items: [contained, ...unavailable, union]
+        .sort((a, b) => a.name.localeCompare(b.name, "ru")), columns: [{ id: "controls" }] }
     ]);
     for (const item of [armor, contained, union]) {
       const row = modificationContext.itemContext[item.id];
       assert.equal(row.clickAction, "view");
-      assert.equal(row.subtitle, null);
       assert.equal(row.columns, null);
     }
+    assert.match(modificationContext.itemContext[union.id].subtitle, /Требуется объединение/u);
+    assert.match(modificationContext.itemContext["Военный имплант"].subtitle, /Несовместимо/u);
+    assert.match(modificationContext.itemContext["Дорогой имплант"].subtitle, /Недостаточно очков/u);
+    assert.match(modificationContext.itemContext["Имплант без цены"].subtitle, /Стоимость не указана/u);
+    assert.match(modificationContext.itemContext["Пустой стак"].subtitle, /Нет экземпляров/u);
     assert.equal(itemContext[armor.id].clickAction, "use");
     assert.equal(modificationContext.itemContext[contained.id].isExpanded, true);
     assert.equal(modificationContext.itemContext[contained.id].expanded, containedSummary);

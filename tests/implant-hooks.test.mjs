@@ -102,7 +102,7 @@ test("combat-only Actor flags do not schedule implant reconciliation", async () 
 
 test("module composition registers implant reconciliation hooks", async () => {
   const source = await readFile(new URL("../scripts/main.js", import.meta.url), "utf8");
-  assert.match(source, /registerImplantHooks\s*\}\s*from "\.\/integrations\/implant-hooks\.js\?v=1\.5\.88"/u);
+  assert.match(source, /registerImplantHooks\s*\}\s*from "\.\/integrations\/implant-hooks\.js\?v=1\.6\.21"/u);
   assert.match(source, /new ImplantAutomationService\(this\)/u);
   assert.match(source, /registerImplantHooks\(moduleApi\)/u);
   assert.match(source, /registerImplantAutomationHooks\(moduleApi\)/u);

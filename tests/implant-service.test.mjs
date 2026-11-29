@@ -843,4 +843,9 @@ test("implant service registers one interactive long-rest step after Craftsman s
   assert.equal(registrations[0].id, "implants.configure");
   assert.equal(registrations[0].order, 250);
   assert.equal(registrations[0].interactive, true);
+  const actor = { items: [implantItem()] };
+  assert.equal(registrations[0].isEligible({ actor }), false);
+  assert.equal(registrations[0].isEligible({ actor, config: { rebreyaModifyImplants: false } }), false);
+  assert.equal(registrations[0].isEligible({ actor, config: { rebreyaModifyImplants: true } }), true);
+  assert.equal(registrations[0].isEligible({ actor: { items: [] }, config: { rebreyaModifyImplants: true } }), false);
 });

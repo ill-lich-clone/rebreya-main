@@ -10,7 +10,7 @@ import { openStorageJournalViewer } from "./storage-journal-viewer.js?v=1.4.221-
 import { openCreatureHarvestingDialog } from "./creature-harvesting-dialog.js?v=1.5.77";
 import { formatDurabilityItemName } from "../data/durability-item-presentation.js?v=1.4.154-broken-item-name";
 import { isDurabilityEligible } from "../data/durability-rules.js?v=1.4.200-storage-broken-presentation";
-import { isImplantItem } from "../data/implant-service.js?v=1.5.88";
+import { isImplantItem } from "../data/implant-service.js?v=1.6.21";
 import { isJournalRecordItem } from "../data/journal-record-item.js?v=1.4.217-journal-record-items";
 import {
   buildStorageDragData,

@@ -1,4 +1,5 @@
 import { MODULE_ID } from "../constants.js";
+import { promptImplantLoadout } from "../ui/implant-loadout-dialog.js?v=1.6.21";
 import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js";
 import {
   compileMechanicalImplants,
@@ -32,17 +33,6 @@ function normalizeText(value) {
   return cleanString(value)
     .toLocaleLowerCase("ru-RU")
     .replaceAll("ё", "е");
-}
-
-function escapeHtml(value) {
-  const escape = globalThis.foundry?.utils?.escapeHTML;
-  if (typeof escape === "function") return escape(String(value ?? ""));
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
 }
 
 function collectionValues(collection) {
@@ -257,6 +247,8 @@ function isEffective(compatibility, state) {
     || (compatibility.status === "union" && state.united === true);
 }
 
+export const IMPLANT_REST_OPTION = "rebreyaModifyImplants";
+
 export class ImplantService {
   constructor(options = {}) {
     this.options = options;
@@ -269,7 +261,7 @@ export class ImplantService {
       label: "Модифицирование",
       order: 250,
       interactive: true,
-      isEligible: ({ actor }) => this.hasImplants(actor),
+      isEligible: ({ actor, config }) => config?.[IMPLANT_REST_OPTION] === true && this.hasImplants(actor),
       run: ({ actor, progress }) => this.chooseImplantsAfterLongRest(actor, { progress })
     });
     return true;
@@ -287,6 +279,18 @@ export class ImplantService {
         const implant = getImplantData(item);
         const installation = getImplantInstallation(item);
         const compatibility = getImplantCompatibility(actor, item);
+        const installable = isInstallable(implant);
+        const definition = getMechanicalImplantDefinition(item);
+        const pointsMin = Number(implant?.pointsMin ?? 0);
+        const maximumInstallableCount = definition?.stackable === true
+          ? Math.max(0, Math.floor(Number(item?.system?.quantity ?? 1)))
+          : 1;
+        const unavailableReason = [
+          compatibility.impossible && compatibility.label,
+          !installable && "Стоимость не указана",
+          installable && pointsMin > capacity && "Недостаточно очков",
+          maximumInstallableCount <= 0 && "Нет экземпляров"
+        ].filter(Boolean).join(" · ");
         return {
           itemId: cleanString(item?.id),
           uuid: cleanString(item?.uuid),
@@ -296,22 +300,21 @@ export class ImplantService {
           kind: implant?.kind === "magical" ? "magical" : "mechanical",
           magical: implant?.magical === true,
           pointsText: cleanString(implant?.pointsText),
-          pointsMin: Number(implant?.pointsMin ?? 0),
+          pointsMin,
           pointsMax: Number(implant?.pointsMax ?? implant?.pointsMin ?? 0),
           effect: cleanString(implant?.effect),
           requirements: cleanString(implant?.requirements),
-          automationId: getMechanicalImplantDefinition(item)?.id ?? "",
-          installable: isInstallable(implant),
+          automationId: definition?.id ?? "",
+          installable,
           installed: installation.installed,
           installedCount: installation.installedCount,
-          maximumInstallableCount: getMechanicalImplantDefinition(item)?.stackable === true
-            ? Math.max(0, Math.floor(Number(item?.system?.quantity ?? 1)))
-            : 1,
+          maximumInstallableCount,
           united: installation.united,
           spentPoints: installation.spentPoints,
           artisanToolId: cleanString(installation.artisanToolId),
           effective: installation.installed && isEffective(compatibility, installation),
-          compatibility
+          compatibility,
+          unavailableReason
         };
       })
       .sort((left, right) => (
@@ -727,104 +730,6 @@ export class ImplantService {
     const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2 ?? globalThis.DialogV2;
     if (typeof DialogV2?.wait !== "function") return null;
 
-    const rows = snapshot.entries.map((entry) => {
-      const disabled = !entry.installable
-        || entry.compatibility.impossible
-        || entry.maximumInstallableCount <= 0;
-      const variablePoints = entry.pointsMin !== entry.pointsMax;
-      const artisanToolControl = entry.automationId === "vstroennyy-stanok"
-        ? `
-          <label class="rm-implant-dialog__tool">
-            <span>Встроенные инструменты</span>
-            <select name="artisanToolId">
-              <option value="">Не выбраны</option>
-              ${snapshot.artisanTools.map((tool) => `
-                <option value="${escapeHtml(tool.id)}" ${tool.id === entry.artisanToolId ? "selected" : ""}>
-                  ${escapeHtml(tool.name)}
-                </option>
-              `).join("")}
-            </select>
-          </label>
-        `
-        : "";
-      return `
-        <li class="item collapsible rm-implant-dialog__item"
-            data-implant-row data-item-id="${escapeHtml(entry.itemId)}" data-uuid="${escapeHtml(entry.uuid)}">
-          <div class="item-row">
-            <label class="rm-implant-dialog__install">
-              <input type="checkbox" name="installed" ${entry.installed ? "checked" : ""} ${disabled ? "disabled" : ""}>
-              <img class="item-image gold-icon" src="${escapeHtml(entry.img || "icons/svg/item-bag.svg")}" alt="">
-              <span class="item-name">
-                <strong>${escapeHtml(entry.name)}</strong>
-                <small>${escapeHtml(entry.type)} · ${escapeHtml(entry.compatibility.label)}</small>
-              </span>
-            </label>
-            <label class="rm-implant-dialog__points" title="Очки модификации">
-              <span>Очки${entry.maximumInstallableCount > 1 ? " за шт." : ""}</span>
-              <input type="number" name="spentPoints" min="${entry.pointsMin}" max="${entry.pointsMax}"
-                     value="${entry.spentPoints}" ${variablePoints ? "" : "readonly"}>
-            </label>
-            ${entry.maximumInstallableCount > 1 ? `
-              <label class="rm-implant-dialog__points" title="Количество установленных экземпляров">
-                <span>Кол-во</span>
-                <input type="number" name="installedCount" min="1" max="${entry.maximumInstallableCount}"
-                       value="${entry.installedCount || 1}">
-              </label>
-            ` : ""}
-            ${entry.compatibility.requiresUnion ? `
-              <label class="rm-implant-dialog__union">
-                <input type="checkbox" name="united" ${entry.united ? "checked" : ""}>
-                <span>Объединение</span>
-              </label>
-            ` : ""}
-            ${artisanToolControl}
-          </div>
-          <div class="item-summary">
-            <p><strong>Требования:</strong> ${escapeHtml(entry.requirements || "—")}</p>
-            <p>${escapeHtml(entry.effect || "Описание пока не заполнено.")}</p>
-          </div>
-        </li>
-      `;
-    }).join("");
-    const title = progress?.title?.("Модифицирование") ?? "Модифицирование";
-    const progressHeader = progress?.header?.("Модифицирование") ?? "";
-    const content = `
-      ${progressHeader}
-      <form class="rm-implant-dialog">
-        <p>После продолжительного отдыха выберите установленный набор. Закрытие окна пропустит этот шаг.</p>
-        <p><strong>Очки модификации:</strong> ${snapshot.used}/${snapshot.capacity}</p>
-        <section class="items-list">
-          <div class="items-section card">
-            <div class="items-header header"><h3 class="item-name">Импланты персонажа</h3></div>
-            <ol class="item-list unlist">${rows}</ol>
-          </div>
-        </section>
-      </form>
-    `;
-    return DialogV2.wait({
-      window: { title },
-      content,
-      buttons: [{
-        action: "install",
-        label: "Установить",
-        icon: "fa-solid fa-screwdriver-wrench",
-        default: true,
-        callback: (_event, _button, dialog) => Array.from(
-          dialog?.element?.querySelectorAll?.("[data-implant-row]") ?? []
-        ).map((row) => ({
-          itemId: cleanString(row.dataset.itemId),
-          installed: row.querySelector('[name="installed"]')?.checked === true,
-          installedCount: Number(row.querySelector('[name="installedCount"]')?.value ?? 1),
-          united: row.querySelector('[name="united"]')?.checked === true,
-          spentPoints: Number(row.querySelector('[name="spentPoints"]')?.value ?? 0),
-          artisanToolId: cleanString(row.querySelector('[name="artisanToolId"]')?.value)
-        }))
-      }, {
-        action: "cancel",
-        label: "Пропустить",
-        callback: () => null
-      }],
-      close: () => null
-    });
+    return promptImplantLoadout(DialogV2, snapshot, progress);
   }
 }

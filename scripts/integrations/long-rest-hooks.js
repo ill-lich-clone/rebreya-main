@@ -1,4 +1,5 @@
 import { MODULE_ID } from "../constants.js";
+import { IMPLANT_REST_OPTION } from "../data/implant-service.js?v=1.6.21";
 
 const HOOKS_REGISTERED_KEY = `${MODULE_ID}.longRestHooksRegistered`;
 
@@ -62,6 +63,23 @@ export function registerLongRestHooks(moduleApi, options = {}) {
 
   const fieldCraft = (actor) => actor && (moduleApi.alchemyCraftingService?.fieldSnapshot?.(actor)
     ?? actor.flags?.[MODULE_ID]?.alchemyCraftField);
+  Hooks.on("renderLongRestDialog", ({ actor }, html) => {
+    if (!actor || actor.type === "group" || !moduleApi.implantService?.hasImplants(actor)) return;
+    const part = html.querySelector('[data-application-part="content"]');
+    if (!part || part.querySelector(".rm-implant-rest-option")) return;
+    // dnd5e includes named checkboxes in the submitted config for this rest.
+    part.insertAdjacentHTML("beforeend", `
+      <fieldset class="rm-implant-rest-option">
+        <legend>Импланты</legend>
+        <div class="form-group">
+          <label for="rm-${html.id}-modify-implants">Изменить набор имплантов</label>
+          <div class="form-fields">
+            <input type="checkbox" name="${IMPLANT_REST_OPTION}" id="rm-${html.id}-modify-implants">
+          </div>
+        </div>
+      </fieldset>
+    `);
+  });
   Hooks.on("dnd5e.preRestCompleted", (actor, result, config) => {
     if (config && restKind(result, config) === "short" && fieldCraft(actor)?.status === "prepared") {
       config.chat = true;
