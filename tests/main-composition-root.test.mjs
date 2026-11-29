@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
+import { COMPENDIUM_SYNC_GROUPS } from "../scripts/data/compendium-sync-groups.js";
 
 import { SpellAutomationRegistry } from "../scripts/combat/spell-automation-registry.js";
 import { SpellInstanceRuntime } from "../scripts/combat/spell-instance-runtime.js";
 import { SummonLifecycleRuntime } from "../scripts/combat/summon-lifecycle-runtime.js";
 import { PrivilegedMutationGateway } from "../scripts/application/privileged-mutation-gateway.js?v=1.5.3";
-import { TransportCompendiumService } from "../scripts/data/transport-compendium.js?v=1.5.61";
+import { TransportCompendiumService } from "../scripts/data/transport-compendium.js?v=1.6.22";
 import { BuiltinStorageActorService } from "../scripts/data/builtin-storage-actor-service.js?v=1.5.68";
 import { StorageOpenSoundService } from "../scripts/data/storage-open-sound-service.js?v=1.4.145-coin-icons-storage-sound";
 import { GrappleAutomationService } from "../scripts/combat/grapple-automation-service.js?v=1.5.81";
@@ -51,7 +52,7 @@ test("current release reuses the catalog icon cache graph", async () => {
     ...sharedCacheImporters.map((name) => readFile(new URL(`../scripts/data/${name}.js`, import.meta.url), "utf8"))
   ]);
   const manifest = JSON.parse(manifestSource);
-  assert.equal(manifest.version, "1.6.21");
+  assert.equal(manifest.version, "1.6.22");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.match(mainSource, /application\/equipment-size-service\.js\?v=1\.6\.4/u);
   assert.match(mainSource, /combat\/reaction-queue-service\.js\?v=1\.6\.0/u);
@@ -61,7 +62,7 @@ test("current release reuses the catalog icon cache graph", async () => {
   assert.match(mainSource, /data\/repository\.js\?v=1\.6\.0/u);
   assert.doesNotMatch(manifestSource, /main-1\.4\.319\.js/u);
   assert.match(mainSource, /data\/inventory-service\.js\?v=1\.6\.21/u);
-  assert.match(mainSource, /data\/storage-command-service\.js\?v=1\.5\.91/u);
+  assert.match(mainSource, /data\/storage-command-service\.js\?v=1\.6\.22/u);
   assert.match(mainSource, /integrations\/inventory-sync\.js\?v=1\.6\.21/u);
   assert.match(syncSource, /data\/inventory-service\.js\?v=1\.6\.21/u);
   assert.match(appSource, /integrations\/inventory-sync\.js\?v=1\.6\.21/u);
@@ -73,19 +74,18 @@ test("current release reuses the catalog icon cache graph", async () => {
     assert.match(source, /inventory-acquisition-history\.js\?v=1\.4\.318/u);
   }
   for (const name of iconServiceNames) {
-    const cacheVersion = ["feats-compendium", "spells-compendium", "actions-compendium"].includes(name) ? "1\\.5\\.102"
-      : name === "transport-compendium" ? "1\\.5\\.61"
-      : name === "magic-items-compendium" ? "1\\.6\\.20"
+    const cacheVersion = ["feats-compendium", "actions-compendium", "transport-compendium",
+      "magic-items-compendium", "materials-compendium"].includes(name) ? "1\\.6\\.22"
+      : name === "spells-compendium" ? "1\\.5\\.102"
       : name === "gear-compendium" ? "1\\.5\\.95"
         : name === "classes-compendium" ? "1\\.6\\.13"
-        : name === "materials-compendium" ? "1\\.5\\.72"
-          : "1\\.4\\.330";
+        : "1\\.4\\.330";
     assert.match(mainSource, new RegExp(`data/${name}\\.js\\?v=${cacheVersion}`, "u"));
   }
   assert.match(mainSource, /data\/compendium-utils\.js\?v=1\.4\.327/u);
   assert.match(mainSource, /data\/trader-service\.js\?v=1\.5\.49/u);
   assert.equal(mainSource.match(/clearNamedIconCache\(\);/gu)?.length ?? 0, 1);
-  assert.ok(mainSource.indexOf("clearNamedIconCache();") < mainSource.indexOf("await this.materialsCompendium.sync("));
+  assert.ok(mainSource.indexOf("clearNamedIconCache();") < mainSource.indexOf("return publish[id]();"));
   for (const source of cacheImporterSources) {
     assert.match(source, /compendium-utils\.js\?v=1\.4\.327/u);
   }
@@ -109,33 +109,25 @@ test("composition root exposes one typed inventory folder batch API", async () =
   assert.match(source, /socketCommandBus\.request\(INVENTORY_FOLDER_BATCH_COMMAND, exactPayload\)/u);
 });
 
-test("managed compendia sync actions and glossary before feats", async () => {
-  const source = await readFile(new URL("../scripts/main.js", import.meta.url), "utf8");
-  const actions = source.indexOf("await this.actionsCompendium.sync()");
-  const glossary = source.indexOf("await this.glossaryCompendium.sync()");
-  const feats = source.indexOf("await this.featsCompendium.sync()");
-
-  assert.ok(actions >= 0 && actions < glossary && glossary < feats);
+test("managed compendia preserve the publication order of all pack references", () => {
+  const published = new Set();
+  for (const { id, dependsOn = [] } of COMPENDIUM_SYNC_GROUPS) {
+    for (const dependency of dependsOn) assert.ok(published.has(dependency), `${id} requires ${dependency}`);
+    published.add(id);
+  }
+  assert.deepEqual(COMPENDIUM_SYNC_GROUPS.find(({ id }) => id === "feats").dependsOn, ["actions", "glossary"]);
 });
 
-test("composition root syncs one alchemy compendium on the active GM between gear and unrelated packs", async () => {
+test("composition root separates alchemy publication and owned potion changes", async () => {
   const source = await readFile(new URL("../scripts/main.js", import.meta.url), "utf8");
   assert.equal(source.match(/import \{ AlchemyCompendiumService \} from "\.\/data\/alchemy-compendium\.js\?v=1\.5\.72";/gu)?.length ?? 0, 1);
   assert.equal(source.match(/this\.alchemyCompendium = new AlchemyCompendiumService\(\);/gu)?.length ?? 0, 1);
-  assert.equal(source.match(/await this\.alchemyCompendium\.sync\(model\.alchemyProducts\);/gu)?.length ?? 0, 1);
+  assert.equal(source.match(/alchemy: \(\) => this\.alchemyCompendium\.sync\(model\.alchemyProducts\)/gu)?.length ?? 0, 1);
   assert.equal(source.match(/await this\.alchemyCompendium\.syncOwnedPotionActivities\(model\.alchemyProducts\);/gu)?.length ?? 0, 1);
-
-  const gear = source.indexOf("await this.gearCompendium.sync(model.gear)");
-  const activeGmGuard = source.indexOf("if (isActiveGmClient(globalThis.game))", gear);
-  const catalogGuard = source.indexOf("if (model.source?.alchemyProductsAvailable !== false)", activeGmGuard);
-  const alchemy = source.indexOf("await this.alchemyCompendium.sync(model.alchemyProducts)", gear);
-  const isolatedWarning = source.indexOf("Failed to sync alchemy compendium.", alchemy);
-  const magic = source.indexOf("await this.magicItemsCompendium.syncOwnedMagicItems", alchemy);
-  assert.ok(gear >= 0 && gear < activeGmGuard && activeGmGuard < catalogGuard && catalogGuard < alchemy && alchemy < isolatedWarning && isolatedWarning < magic);
-
-  const alchemyBlock = source.slice(activeGmGuard, magic);
-  assert.match(alchemyBlock, /try\s*\{[\s\S]*alchemyCompendium\.sync[\s\S]*\}\s*catch \(error\)/u);
-  assert.doesNotMatch(alchemyBlock, /register\(|Hooks\.|socket|api\.|Application|Dialog/u);
+  assert.match(source, /const active = \(\) => isActiveGmClient\(globalThis\.game\) && game\.system\?\.id === "dnd5e"/u);
+  assert.match(source, /id !== "alchemy" \|\| alchemyAvailable/u);
+  assert.match(source, /if \(alchemyAvailable\) await this\.alchemyCompendium\.syncOwnedPotionActivities/u);
+  assert.match(source, /reloadData\([\s\S]*?await this\.#syncManagedCompendia\(model, \{ force: true \}\)/u);
 });
 
 test("composition root wires one alchemy bomb runtime and its typed command", async () => {
@@ -511,9 +503,10 @@ test("ready composes spell automation on one registry alongside legacy hook regi
 test("composition root synchronizes the managed transport Actor compendium", async () => {
   const source = await readFile(new URL("../scripts/main.js", import.meta.url), "utf8");
 
-  assert.match(source, /import\s+\{\s*TransportCompendiumService\s*\}\s+from\s+"\.\/data\/transport-compendium\.js\?v=1\.5\.61";/u);
+  assert.match(source, /import\s+\{\s*TransportCompendiumService\s*\}\s+from\s+"\.\/data\/transport-compendium\.js\?v=1\.6\.22";/u);
   assert.match(source, /this\.transportCompendium\s*=\s*new TransportCompendiumService/u);
-  assert.match(source, /await this\.transportCompendium\.sync\(\);/u);
+  assert.match(source, /transport: \(\) => this\.transportCompendium\.sync\(null, \{ syncWorldActors: false \}\)/u);
+  assert.match(source, /\(\) => this\.transportCompendium\.syncWorldActors\(\)/u);
   assert.match(source, /registerTransportGroupDropHooks\(moduleApi,\s*\{\s*Hooks\s*\}\);/u);
   assert.match(source, /registerTransportVehicleSheetHooks\(moduleApi,\s*\{\s*Hooks\s*\}\);/u);
 });

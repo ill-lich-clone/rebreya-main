@@ -1,5 +1,5 @@
 import { escapeFoundryHtml as escape } from "../shared/foundry-values.js";
-import { HARVEST_DCS, harvestChecks } from "../data/creature-harvesting.js?v=1.5.75";
+import { HARVEST_DCS, harvestChecks } from "../data/creature-harvesting.js?v=1.6.22";
 import { harvestCheckLabel, promptHarvestRoll } from "../integrations/creature-harvesting-chat.js?v=1.5.77";
 
 const button = (action, label, callback = () => ({ action })) => ({ action, label, callback });

@@ -21,7 +21,13 @@ import {
   prepareCompendiumBadgeImages
 } from "./data/icon-badge-build.js?v=1.4.330";
 import { setManagedIconProjection } from "./data/managed-compendium-sync.js?v=1.4.330";
-import { MaterialsCompendiumService } from "./data/materials-compendium.js?v=1.5.72";
+import { COMPENDIUM_SYNC_GROUPS } from "./data/compendium-sync-groups.js?v=1.6.22";
+import {
+  COMPENDIUM_CHECKPOINT_SETTING,
+  compendiumFingerprint,
+  syncChangedCompendia
+} from "./data/compendium-startup-sync.js?v=1.6.22";
+import { MaterialsCompendiumService } from "./data/materials-compendium.js?v=1.6.22";
 import { applyItemCompendiumBanners } from "./data/item-compendium-banners.js?v=1.5.95";
 import { syncHolyWeaponSpells } from "./data/holy-weapon-spell-item.js?v=1.5.95";
 import { registerHolyWeaponHooks } from "./integrations/holy-weapon-hooks.js?v=1.5.95";
@@ -34,15 +40,15 @@ import { ALCHEMY_EXTRACTION_COMMAND, registerAlchemyExtractionCommands } from ".
 import { AlchemyReagentService, registerAlchemyReagentSettings } from "./data/alchemy-reagent-service.js?v=1.5.72";
 import { repairWorldAmmunitionCompatibility } from "./data/ammunition-compatibility.js?v=1.5.31";
 import { repairDfredsExhaustionIcons } from "./integrations/dfreds-exhaustion-icons.js?v=1.5.69";
-import { MagicItemsCompendiumService } from "./data/magic-items-compendium.js?v=1.6.20";
-import { FeatsCompendiumService } from "./data/feats-compendium.js?v=1.5.102";
+import { MagicItemsCompendiumService } from "./data/magic-items-compendium.js?v=1.6.22";
+import { FeatsCompendiumService } from "./data/feats-compendium.js?v=1.6.22";
 import { GlossaryCompendiumService } from "./data/glossary-compendium.js?v=1.4.330";
 import { BackgroundsCompendiumService } from "./data/backgrounds-compendium.js?v=1.4.330";
 import { StatesCompendiumService } from "./data/states-compendium.js?v=1.4.330";
 import { RacesCompendiumService } from "./data/races-compendium.js?v=1.4.330";
 import { ClassesCompendiumService } from "./data/classes-compendium.js?v=1.6.13";
-import { CraftsmanConstructCompendiumService } from "./data/craftsman-construct-compendium.js?v=1.4.330";
-import { TransportCompendiumService } from "./data/transport-compendium.js?v=1.5.61";
+import { CraftsmanConstructCompendiumService } from "./data/craftsman-construct-compendium.js?v=1.6.22";
+import { TransportCompendiumService } from "./data/transport-compendium.js?v=1.6.22";
 import {
   TRANSPORT_IMPORT_COMMAND,
   TRANSPORT_SELECT_FUEL_COMMAND,
@@ -54,7 +60,7 @@ import {
 import { TransportFuelService } from "./data/transport-fuel-service.js?v=1.4.377";
 import { SpellsCompendiumService } from "./data/spells-compendium.js?v=1.5.102";
 import { ensureWorldShieldSpell } from "./data/shield-spell-item.js?v=1.5.102";
-import { ActionsCompendiumService } from "./data/actions-compendium.js?v=1.5.102";
+import { ActionsCompendiumService } from "./data/actions-compendium.js?v=1.6.22";
 import { DowntimeCompendiumService } from "./data/downtime-compendium.js?v=1.4.330";
 import { FeatChoiceAutomationService, registerFeatChoiceAutomationHooks } from "./automation/feat-choice-service.js";
 import { EconomyRepository } from "./data/repository.js?v=1.6.0";
@@ -330,7 +336,7 @@ import {
   isValidStorageRestorePortablePayload,
   isValidStorageTokenCharacterPayload,
   storageCharacterTokenUuidForClaim
-} from "./data/storage-command-service.js?v=1.5.91";
+} from "./data/storage-command-service.js?v=1.6.22";
 import { registerCombatHooks } from "./combat/hooks.js?v=1.6.16";
 import { SandChildService } from "./combat/sand-child-service.js?v=1.6.16";
 import { SandChildPlacement } from "./ui/sand-child-placement.js?v=1.6.16";
@@ -386,7 +392,7 @@ import { RogueAutomationService } from "./combat/rogue-automation-service.js?v=1
 import {
   PERFORMER_APPLY_RESULT_COMMAND,
   PerformerAutomationService
-} from "./combat/performer-automation-service.js?v=1.5.61";
+} from "./combat/performer-automation-service.js?v=1.6.22";
 import { BardicInspirationCompatService } from "./combat/bardic-inspiration-compat-service.js?v=1.5.60";
 import { registerBardicInspirationCommand, registerBladeFlourishCommand, registerBladeFlourishSpeedCommand } from "./infrastructure/foundry/bardic-inspiration-command.js?v=1.5.56";
 import { MOUNTED_TOGGLE_COMMAND, registerMountedToggleCommand, registerMountedChargeDamageCommand } from "./infrastructure/foundry/mounted-charge-command.js?v=1.5.58";
@@ -438,7 +444,7 @@ import { refreshSmallTimeDateDisplay, registerSmallTimeIntegration, syncSmallTim
 import { registerRationFoodConversionHook } from "./integrations/ration-food-conversion.js";
 import { promptPurchasedMagicEquipment, registerMagicWeaponTemplateHook } from "./integrations/magic-weapon-template.js?v=1.5.97";
 import { registerStorageTokenHooks } from "./integrations/storage-token-hooks.js?v=1.5.68";
-import { getHarvestMaterialIcons, repairHarvestIcons } from "./data/creature-harvesting.js?v=1.5.75";
+import { getHarvestMaterialIcons, repairHarvestIcons } from "./data/creature-harvesting.js?v=1.6.22";
 import { renderHarvestChat } from "./integrations/creature-harvesting-chat.js?v=1.5.77";
 import { CREATURE_HARVEST_SETTING, CreatureHarvestRepository } from "./infrastructure/foundry/creature-harvest-repository.js?v=1.5.73";
 import { registerDoorTriggerHooks } from "./integrations/door-trigger-hooks.js?v=1.5.95";
@@ -647,12 +653,18 @@ function registerDurabilitySettings() {
   });
 }
 
-function registerIconBadgeSettings() {
+function registerManagedCompendiumSettings() {
   game.settings.register(MODULE_ID, BADGE_BUILD_SETTING, {
     scope: "world",
     config: false,
     type: Object,
     default: { markers: {}, packs: {} }
+  });
+  game.settings.register(MODULE_ID, COMPENDIUM_CHECKPOINT_SETTING, {
+    scope: "world",
+    config: false,
+    type: Object,
+    default: {}
   });
 }
 
@@ -4859,149 +4871,161 @@ export class RebreyaMainModule {
     return true;
   }
 
-  async #syncManagedCompendia(model) {
-    if (isActiveGmClient(globalThis.game)) {
+  async #syncManagedCompendia(model, options = {}) {
+    const previous = this.managedCompendiumSync;
+    const operation = Promise.resolve(previous).catch(() => {}).then(
+      () => this.#runManagedCompendiumSync(model, options)
+    );
+    this.managedCompendiumSync = operation;
+    try {
+      await operation;
+    }
+    finally {
+      if (this.managedCompendiumSync === operation) this.managedCompendiumSync = null;
+    }
+  }
+
+  async #runManagedCompendiumSync(model, { force = false } = {}) {
+    const active = () => isActiveGmClient(globalThis.game) && game.system?.id === "dnd5e";
+    const alchemyAvailable = model.source?.alchemyProductsAvailable !== false;
+    const reportError = (label, error) => {
+      console.error(`${MODULE_ID} | Failed to sync ${label}.`, error);
+      ui.notifications?.warn(`Ребрея: не удалось синхронизировать ${label}.`);
+    };
+    const refreshWeaponBaseItems = async () => {
+      try { await registerRebreyaWeaponBaseItemsFromGearPack(); }
+      catch (error) { reportError("реестр базового оружия", error); }
+    };
+    if (!active()) {
+      await refreshWeaponBaseItems();
+      return;
+    }
+
+    if (active()) {
+      const [revisions, failedBadges] = await Promise.all([
+        this.#readCompendiumRevisions(),
+        this.#prepareCompendiumIcons(active)
+      ]);
+      const badges = game.settings.get(MODULE_ID, BADGE_BUILD_SETTING)?.packs ?? {};
+      const groups = COMPENDIUM_SYNC_GROUPS.filter(({ id }) => id !== "alchemy" || alchemyAvailable);
+      const publish = {
+        materials: () => this.materialsCompendium.sync(model.materials, { syncPartyItems: false }),
+        gear: () => this.gearCompendium.sync(model.gear),
+        alchemy: () => this.alchemyCompendium.sync(model.alchemyProducts),
+        spells: () => this.spellsCompendium.sync(),
+        "magic-items": () => this.magicItemsCompendium.sync(),
+        actions: () => this.actionsCompendium.sync({ syncWorldItems: false }),
+        glossary: () => this.glossaryCompendium.sync(),
+        feats: () => this.featsCompendium.sync(),
+        states: () => this.statesCompendium.sync(),
+        backgrounds: () => this.backgroundsCompendium.sync(),
+        races: () => this.racesCompendium.sync(),
+        transport: () => this.transportCompendium.sync(null, { syncWorldActors: false }),
+        "craftsman-construct": () => this.craftsmanConstructCompendium.sync({ syncWorldActor: false }),
+        classes: () => this.classesCompendium.sync(),
+        downtime: () => this.downtimeCompendium.sync()
+      };
+      let cacheCleared = false;
+      let weaponBaseItemsReady = false;
+      const ensureWeaponBaseItems = async () => {
+        if (weaponBaseItemsReady) return;
+        await refreshWeaponBaseItems();
+        weaponBaseItemsReady = true;
+      };
       try {
-        const response = await fetch(`modules/${MODULE_ID}/data/icon-badge-targets.json`, { cache: "no-store" });
-        if (!response.ok) throw new Error(`Icon badge target manifest returned HTTP ${response.status}`);
-        const manifest = await response.json();
-        const result = await prepareCompendiumBadgeImages({
-          game: globalThis.game,
-          manifest,
-          isActiveGm: () => isActiveGmClient(globalThis.game)
+        await syncChangedCompendia({
+          groups, force, isActive: active,
+          previous: game.settings.get(MODULE_ID, COMPENDIUM_CHECKPOINT_SETTING),
+          getIndex: async (id) => {
+            const pack = game.packs.get(id);
+            const index = await pack?.getIndex({ fields: ["_stats.modifiedTime", "folder"] });
+            return index?.contents ?? index?.values() ?? null;
+          },
+          sourceRevision: async (id, packs, { catalogs = [], liveAsset }) => {
+            const revision = revisions?.[id];
+            if (!revision || !failedBadges || packs.some((pack) => failedBadges.has(pack))) return null;
+            let override = null;
+            if (liveAsset) {
+              const response = await fetch(`modules/${MODULE_ID}/${liveAsset}`, { cache: "no-store" });
+              if (response.ok) override = await response.text();
+              else if (response.status !== 404) throw new Error(`Catalog override returned ${response.status}`);
+            }
+            return compendiumFingerprint([
+              revision, game.version, game.system.version,
+              catalogs.map((key) => model[key]),
+              packs.map((pack) => badges[pack]?.fingerprint ?? null), override
+            ]);
+          },
+          sync: async (id) => {
+            if (!cacheCleared) {
+              clearNamedIconCache();
+              this.traderService.invalidatePackCache();
+              cacheCleared = true;
+            }
+            if (id !== "materials" && id !== "gear") await ensureWeaponBaseItems();
+            return publish[id]();
+          },
+          save: (checkpoint) => game.settings.set(MODULE_ID, COMPENDIUM_CHECKPOINT_SETTING, checkpoint),
+          onError: reportError
         });
-        setManagedIconProjection(buildManagedIconProjection(manifest, result.images));
-        if (result.failures.length) {
-          console.warn(`${MODULE_ID} | Icon badge build failed for ${result.failures.length} compendiums.`, result.failures);
-          ui.notifications?.warn(`Не удалось собрать маркеры для ${result.failures.length} компендиумов Rebreya.`);
-        }
       }
       catch (error) {
-        console.error(`${MODULE_ID} | Failed to prepare compendium icon badges.`, error);
-        ui.notifications?.warn("Не удалось подготовить маркеры компендиумов Rebreya.");
+        reportError("контрольные точки компендиумов", error);
+      }
+      await ensureWeaponBaseItems();
+
+      const repairs = [
+        ["материалы в партийном инвентаре", () => this.materialsCompendium.syncPartyItemIcons(model.materials)],
+        ["алхимию у персонажей", async () => {
+          if (alchemyAvailable) await this.alchemyCompendium.syncOwnedPotionActivities(model.alchemyProducts);
+        }],
+        ["магические предметы у персонажей", () => this.magicItemsCompendium.syncOwnedMagicItems({
+          reportToConsole: false, syncCompendium: false
+        })],
+        ["мировые реакции", () => this.actionsCompendium.ensureWorldReactions()],
+        ["экземпляры транспорта", () => this.transportCompendium.syncWorldActors()],
+        ["Конструкт Ремесленника", () => this.craftsmanConstructCompendium.syncWorldActor()],
+        ["Дитя Песков", () => this.sandChildService.initializeWorld()]
+      ];
+      for (const [label, reconcile] of repairs) {
+        if (!active()) break;
+        try { await reconcile(); }
+        catch (error) { reportError(label, error); }
       }
     }
-    clearNamedIconCache();
-    this.traderService.invalidatePackCache();
+  }
 
+  async #readCompendiumRevisions() {
     try {
-      await this.materialsCompendium.sync(model.materials);
+      const response = await fetch(`modules/${MODULE_ID}/data/compendium-revisions.json`, { cache: "no-store" });
+      if (!response.ok) throw new Error(`Compendium revisions returned HTTP ${response.status}`);
+      const manifest = await response.json();
+      if (manifest?.version !== 1) throw new Error("Unknown compendium revision format");
+      return manifest.revisions;
     }
     catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync materials compendium.`, error);
-      ui.notifications?.warn(game.i18n.localize("REBREYA_MAIN.Notifications.CompendiumSyncFailed"));
+      console.warn(`${MODULE_ID} | Compendium revisions unavailable. Using full reconciliation.`, error);
+      return null;
     }
+  }
 
+  async #prepareCompendiumIcons(active) {
     try {
-      await this.gearCompendium.sync(model.gear);
-      await registerRebreyaWeaponBaseItemsFromGearPack();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync gear compendium.`, error);
-      ui.notifications?.warn(game.i18n.localize("REBREYA_MAIN.Notifications.GearCompendiumSyncFailed"));
-    }
-
-    if (isActiveGmClient(globalThis.game)) {
-      try {
-        if (model.source?.alchemyProductsAvailable !== false) {
-          await this.alchemyCompendium.sync(model.alchemyProducts);
-          await this.alchemyCompendium.syncOwnedPotionActivities(model.alchemyProducts);
-        }
+      const response = await fetch(`modules/${MODULE_ID}/data/icon-badge-targets.json`, { cache: "no-store" });
+      if (!response.ok) throw new Error(`Icon badge target manifest returned HTTP ${response.status}`);
+      const manifest = await response.json();
+      const result = await prepareCompendiumBadgeImages({ game, manifest, isActiveGm: active });
+      setManagedIconProjection(buildManagedIconProjection(manifest, result.images));
+      if (result.failures.length) {
+        console.warn(`${MODULE_ID} | Icon badge build failed for ${result.failures.length} compendiums.`, result.failures);
+        ui.notifications?.warn(`Не удалось собрать маркеры для ${result.failures.length} компендиумов Rebreya.`);
       }
-      catch (error) {
-        console.error(`${MODULE_ID} | Failed to sync alchemy compendium.`, error);
-        ui.notifications?.warn("Не удалось синхронизировать компендиум алхимии Ребреи.");
-      }
-    }
-
-    try {
-      await this.spellsCompendium.sync();
+      return new Set(result.failures.map(({ packId }) => packId));
     }
     catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync spells compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум заклинаний Rebreya.");
-    }
-
-    try {
-      await this.magicItemsCompendium.syncOwnedMagicItems({ reportToConsole: false });
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync magic items compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум магических предметов.");
-    }
-
-    try {
-      await this.actionsCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync actions compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум действий.");
-    }
-
-    try {
-      await this.glossaryCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync glossary compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум терминов Rebreya.");
-    }
-
-    try {
-      await this.featsCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync feats compendium.`, error);
-      ui.notifications?.warn(game.i18n.localize("REBREYA_MAIN.Notifications.FeatsCompendiumSyncFailed"));
-    }
-
-    try {
-      await this.statesCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync states compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум государств.");
-    }
-
-    try {
-      await this.backgroundsCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync backgrounds compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум предысторий.");
-    }
-
-    try {
-      await this.racesCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync races compendium.`, error);
-      ui.notifications?.warn(game.i18n.localize("REBREYA_MAIN.Notifications.RacesCompendiumSyncFailed"));
-    }
-
-    try {
-      await this.transportCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync transport compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум транспорта Ребреи.");
-    }
-
-    try {
-      await this.craftsmanConstructCompendium.sync();
-      await this.classesCompendium.sync();
-      await this.sandChildService.initializeWorld();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync classes or Craftsman construct compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиумы классов, архетипов или Конструкта.");
-    }
-
-    try {
-      await this.downtimeCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync downtime compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум простоя.");
+      console.error(`${MODULE_ID} | Failed to prepare compendium icon badges.`, error);
+      ui.notifications?.warn("Не удалось подготовить маркеры компендиумов Rebreya.");
+      return null;
     }
   }
 
@@ -6395,7 +6419,7 @@ export class RebreyaMainModule {
         characterTokenUuid: safeCharacterTokenUuid
       });
     }
-    const { StorageApp } = await import("./ui/storage-app.js?v=1.6.21");
+    const { StorageApp } = await import("./ui/storage-app.js?v=1.6.22");
     const key = `${safeTokenUuid}:${configure ? "configure" : "open"}`;
     let app = this.storageApps.get(key);
     if (!app) {
@@ -7908,7 +7932,7 @@ export class RebreyaMainModule {
 
   async reloadData({ notify = false, rerender = true } = {}) {
     const model = await this.repository.reload();
-    await this.#syncManagedCompendia(model);
+    await this.#syncManagedCompendia(model, { force: true });
 
     if (notify) {
       ui.notifications?.info(game.i18n.format("REBREYA_MAIN.Notifications.DataReloaded", { count: model.cities.length }));
@@ -8734,7 +8758,7 @@ Hooks.once("init", () => {
     registerAlchemyCraftingSettings();
     registerDurabilitySettings();
     game.settings.register(MODULE_ID, CREATURE_HARVEST_SETTING, { scope: "world", config: false, type: Object, default: {} });
-    registerIconBadgeSettings();
+    registerManagedCompendiumSettings();
   }
   catch (error) {
     console.error(`${MODULE_ID} | Failed to register settings.`, error);

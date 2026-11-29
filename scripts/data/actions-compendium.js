@@ -445,6 +445,18 @@ async function ensureManagedIdentifiers(pack, documents) {
 }
 
 export class ActionsCompendiumService {
+  async ensureWorldReactions() {
+    if (!isActiveGmClient(game) || !isDnd5eWorld()) return;
+    const worldItems = game.items?.contents ?? [];
+    const identifiers = new Set(worldItems.filter((item) => item.type === ACTION_ITEM_TYPE)
+      .map((item) => item.system.identifier));
+    const missing = ACTION_DEFINITIONS.some(({ key, name }) => WORLD_REACTIONS.has(key)
+      && !identifiers.has(buildAsciiIdentifier(`glossary-${key}`, name)));
+    if (!missing) return;
+    const entries = extractActionEntries(await loadGlossaryText());
+    await this.syncWorldReactions(entries, await buildNamedIconLookup(ACTION_ICON_SEARCH_PATHS));
+  }
+
   async syncWorldReactions(entries, iconLookup) {
     if (!isActiveGmClient(game)) return;
     if (this._worldReactionsSync) return this._worldReactionsSync;
@@ -460,7 +472,7 @@ export class ActionsCompendiumService {
     finally { this._worldReactionsSync = null; }
   }
 
-  async sync() {
+  async sync({ syncWorldItems = true } = {}) {
     if (!game.user?.isGM || !isDnd5eWorld()) {
       return null;
     }
@@ -471,7 +483,7 @@ export class ActionsCompendiumService {
     await deduplicateCompendiumFolders(pack, [ACTION_ROOT_FOLDER, "Действия", "Реакции"]);
     const documents = await getPackDocuments(pack);
     const iconLookup = await buildNamedIconLookup(ACTION_ICON_SEARCH_PATHS);
-    await this.syncWorldReactions(entries, iconLookup);
+    if (syncWorldItems) await this.syncWorldReactions(entries, iconLookup);
 
     if (!entries.length) {
       await ensureManagedIdentifiers(pack, documents);

@@ -4347,7 +4347,7 @@ export class MagicItemsCompendiumService {
     return this.syncOwnedMagicItems(options);
   }
 
-  async syncOwnedMagicItems({ dryRun = false, reportToConsole = true } = {}) {
+  async syncOwnedMagicItems({ dryRun = false, reportToConsole = true, syncCompendium = true } = {}) {
     const foundryGame = this.gameProvider?.() ?? globalThis.game;
     const report = {
       dryRun: dryRun === true,
@@ -4377,7 +4377,7 @@ export class MagicItemsCompendiumService {
       return report;
     }
 
-    const syncedPack = await this.sync();
+    const syncedPack = syncCompendium ? await this.sync() : null;
     const pack = foundryGame.packs?.get?.(PACK_ID) ?? syncedPack;
     if (!pack) {
       throw new Error(`Magic items compendium '${PACK_ID}' is unavailable after sync.`);

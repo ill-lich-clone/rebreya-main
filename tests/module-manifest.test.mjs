@@ -21,7 +21,7 @@ test("current release advances the module cache version", async () => {
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   assert.ok(readme.includes(`- Версия: \`${manifest.version}\`.`), "README release must match module.json");
   assert.ok(readme.includes(`\`${manifest.esmodules[0]}\``), "README entrypoint must match module.json");
-  assert.equal(manifest.version, "1.6.21");
+  assert.equal(manifest.version, "1.6.22");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   for (const entry of [manifest.esmodules[0], "scripts/main-1.6.16.js", "scripts/main-1.6.11.js", "scripts/main-1.6.3.js", "scripts/main-1.6.2.js", "scripts/main-1.5.107.js", "scripts/main-1.5.99.js", "scripts/main-1.5.86.js", "scripts/main-1.5.85.js", "scripts/main-1.5.84.js"]) {
     assert.equal((await readFile(new URL(`../${entry}`, import.meta.url), "utf8")).trim(), 'import "./main.js";');
@@ -148,7 +148,7 @@ test("module manifest loads an unpinned canonical entrypoint for page-refresh up
   const manifest = JSON.parse(await readFile(manifestUrl, "utf8"));
   const [entrypoint] = manifest.esmodules;
 
-  assert.equal(manifest.version, "1.6.21");
+  assert.equal(manifest.version, "1.6.22");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.doesNotMatch(entrypoint, /[?#]/u);
 
@@ -184,12 +184,12 @@ test("glossary and feat-link owners preserve their released cache key", async ()
   ]);
 
   for (const [source, owner, ownerVersion = version] of [
-    [mainSource, "feats-compendium", "1\\.5\\.102"],
+    [mainSource, "feats-compendium", "1\\.6\\.22"],
     [mainSource, "glossary-compendium", "1\\.4\\.330"],
-    [mainSource, "actions-compendium", "1\\.5\\.102"],
+    [mainSource, "actions-compendium", "1\\.6\\.22"],
     [featsSource, "compendium-item-reference-index"],
     [featsSource, "feat-reference-linker"],
-    [featsSource, "actions-compendium", "1\\.5\\.102"],
+    [featsSource, "actions-compendium", "1\\.6\\.22"],
     [featsSource, "glossary-compendium"],
     [featsSource, "constants"],
     [indexSource, "feat-reference-linker"],
@@ -198,7 +198,7 @@ test("glossary and feat-link owners preserve their released cache key", async ()
     [glossarySource, "constants"],
     [sheetSource, "dnd5e-sheet-status-references"],
     [statusPresentationSource, "status-reference-data"],
-    [performerSource, "feats-compendium", "1\\.5\\.102"]
+    [performerSource, "feats-compendium", "1\\.6\\.22"]
   ]) {
     assert.match(source, new RegExp(`${owner}\\.js\\?v=${ownerVersion}`, "u"), owner);
   }
@@ -389,7 +389,7 @@ test("current entrypoint cache-busts the changed craft durability and transfer g
     "data/storage-ground-pile-service.js?v=1.5.91",
     "data/storage-container-item-service.js?v=1.5.91",
     "data/storage-deposit-source.js?v=1.5.91",
-    "data/storage-command-service.js?v=1.5.91",
+    "data/storage-command-service.js?v=1.6.22",
     "integrations/storage-transfer-drop.js?v=1.4.396",
     "integrations/storage-token-drop.js?v=1.5.91"
   ]) {
@@ -440,7 +440,7 @@ test("current entrypoint cache-busts the changed craft durability and transfer g
   );
   assert.match(
     canonicalSource,
-    /storage-app\.js\?v=1\.6\.21/u
+    /storage-app\.js\?v=1\.6\.22/u
   );
   assert.match(storageCommandSource, /journal-record-item\.js\?v=1\.4\.217-journal-record-items/u);
   assert.match(storageAppSource, /storage-journal-viewer\.js\?v=1\.4\.221-journal-readonly-dialog/u);
@@ -802,7 +802,7 @@ test("automatic owned magic item sync cache-busts its live service graph", async
 
   assert.match(
     entrypointSource,
-    /magic-items-compendium\.js\?v=1\.6\.20/u
+    /magic-items-compendium\.js\?v=1\.6\.22/u
   );
   assert.match(
     entrypointSource,

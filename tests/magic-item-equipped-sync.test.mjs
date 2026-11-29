@@ -1033,9 +1033,9 @@ test("owned sync isolates embedded Item updates so dnd5e cached-spell cleanup ca
     consoleProvider: () => ({ table() {}, warn() {} }),
     isActiveGm: () => true
   });
-  service.sync = async () => pack;
+  service.sync = async () => assert.fail("owned repairs must not publish the pack");
 
-  const report = await service.syncOwnedMagicItems();
+  const report = await service.syncOwnedMagicItems({ syncCompendium: false });
 
   assert.deepEqual(report.errors, []);
   assert.deepEqual(actor.writes.map(({ updates }) => updates[0]._id), ["night-owned", "luck-owned"]);

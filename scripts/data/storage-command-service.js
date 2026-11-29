@@ -12,7 +12,7 @@ import { isStorageContainerRow, isStorageJournalRow } from "./storage-container-
 import { MODULE_ID } from "../constants.js";
 import { escapeFoundryHtml } from "../shared/foundry-values.js";
 import { harvestReplyTotal } from "../integrations/creature-harvesting-chat.js?v=1.5.77";
-import { DEFAULT_HARVEST_CHECK, harvestAvailability, harvestChecks, harvestDc, harvestHasBlood, harvestItem, harvestRewards, matchHarvestMonster } from "./creature-harvesting.js?v=1.5.75";
+import { DEFAULT_HARVEST_CHECK, harvestAvailability, harvestChecks, harvestDc, harvestHasBlood, harvestItem, harvestRewards, matchHarvestMonster } from "./creature-harvesting.js?v=1.6.22";
 import {
   isCorpseStorageTarget,
   isMaterializedCorpseStorageState
