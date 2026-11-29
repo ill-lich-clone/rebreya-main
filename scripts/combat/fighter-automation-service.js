@@ -12,7 +12,7 @@ import { getActiveGm } from "../infrastructure/foundry/active-gm.js";
 import {
   BAIT_AND_SWITCH, MANEUVERING_ATTACK, INTERCEPTION_MANEUVERS, FighterMovementManeuvers,
   canPrepareBaitAndSwitch, resolveFighterSourceToken
-} from "./fighter-movement-maneuvers.js?v=1.6.23";
+} from "./fighter-movement-maneuvers.js?v=1.6.24";
 
 const LAST_ATTACK_MAX_AGE_MS = 120000;
 const SUBSEQUENT_ATTACK_MANEUVERS = new Set(["атака с финтом", "быстрый бросок", "готовность", "ответный удар", "удар командующего", "широкая атака"]);

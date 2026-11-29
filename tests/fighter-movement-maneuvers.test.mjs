@@ -96,6 +96,15 @@ test("Bait and Switch preserves the die on refusal, a wall or a prevented second
   assert.equal(f.promptCalls.length, 0);
 });
 
+test("Bait and Switch adds to the final armor class of a recipient with an override", async () => {
+  const f = fixture();
+  f.ally.actor.system.attributes.ac = { value: 12, override: 12 };
+  assert.equal(await f.swap(), true);
+  assert.deepEqual(f.effects[0].system.changes, [{
+    key: "system.attributes.ac.value", type: "add", phase: "final", value: 4, priority: 20
+  }]);
+});
+
 test("Maneuvering Attack moves only a consenting ally within half speed and spends their reaction", async () => {
   const use = (f, point) => f.service.moveAlly({ source: f.source, ally: f.ally, destination: point, useId: "hit" });
   const ok = fixture();
@@ -112,4 +121,28 @@ test("Maneuvering Attack moves only a consenting ally within half speed and spen
     assert.equal(f.used(), 0);
     assert.equal(f.ally.x, 200);
   }
+});
+
+test("Maneuvering Attack checks hearing through the scene when the ally cannot see the fighter", async () => {
+  let soundBlocked = false;
+  const f = fixture();
+  f.ally.actor.statuses = new Set(["blinded"]);
+  f.ally.object.checkCollision = (_point, { type }) => {
+    assert.notEqual(type, "sound");
+    return false;
+  };
+  f.ally.parent.testSurfaceCollision = (origin, destination, { type, mode }) => {
+    assert.deepEqual(origin, { x: 250, y: 150 });
+    assert.deepEqual(destination, { x: 150, y: 150 });
+    assert.equal(type, "sound");
+    assert.equal(mode, "any");
+    return soundBlocked;
+  };
+  const move = () => f.service.moveAlly({ source: f.source, ally: f.ally, destination: { x: 400, y: 100 }, useId: "hit" });
+  soundBlocked = true;
+  assert.equal(await move(), false);
+  assert.equal(f.used(), 0);
+  soundBlocked = false;
+  assert.equal(await move(), true);
+  assert.equal(f.used(), 1);
 });

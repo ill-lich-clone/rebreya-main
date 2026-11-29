@@ -81,9 +81,13 @@ function canPerceive(source, ally) {
   const blinded = ally.actor.statuses?.has?.("blinded");
   const deafened = ally.actor.statuses?.has?.("deafened");
   const center = source.getCenterPoint?.();
-  const canSee = !blinded && (!center || ally.object?.checkCollision?.(center, { type: "sight", mode: "any" }) !== true);
-  const canHear = !deafened && (!center || ally.object?.checkCollision?.(center, { type: "sound", mode: "any" }) !== true);
-  return canSee || canHear;
+  if (!blinded && (!center || ally.object?.checkCollision?.(center, { type: "sight", mode: "any" }) !== true)) return true;
+  if (deafened) return false;
+  const origin = ally.getCenterPoint?.();
+  if (!origin || !center) return true;
+  const options = { type: "sound", mode: "any", level: globalThis.canvas?.level?.id };
+  return !globalThis.CONFIG?.Canvas?.polygonBackends?.sound?.testCollision(origin, center, options)
+    && !ally.parent.testSurfaceCollision?.(origin, center, options);
 }
 
 function speed(token) {
@@ -277,9 +281,12 @@ export class FighterMovementManeuvers {
       }, MOVEMENT_OPTIONS);
       if (!result[source.id] || !result[ally.id]) return false;
       const combat = combatFor(source);
+      const armorClass = Number.isFinite(bonusActor.system?.attributes?.ac?.override)
+        ? { system: { changes: [{ key: "system.attributes.ac.value", type: "add", phase: "final", value: bonus, priority: 20 }] } }
+        : { changes: [{ key: "system.attributes.ac.bonus", mode: globalThis.CONST?.ACTIVE_EFFECT_MODES?.ADD ?? 2, value: String(bonus), priority: 20 }] };
       created = await bonusActor.createEmbeddedDocuments("ActiveEffect", [{
         name: "Подмена · КД",
-        changes: [{ key: "system.attributes.ac.bonus", mode: globalThis.CONST?.ACTIVE_EFFECT_MODES?.ADD ?? 2, value: String(bonus), priority: 20 }],
+        ...armorClass,
         duration: combat?.started ? { rounds: 1, startRound: combat.round, startTurn: combat.turn } : { seconds: 6 },
         origin: source.actor.uuid,
         flags: { dae: { specialDuration: ["turnStartSource"] }, [MODULE_ID]: { fighterAutomation: {
