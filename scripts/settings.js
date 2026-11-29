@@ -1,6 +1,6 @@
 import { DATA_SOURCE_MODES, DEFAULT_DISPLAY_PRECISION, DEFAULT_SITE_BASE_URL, MODULE_ID, SETTINGS_KEYS, SITE_CATALOG_MODES, SITE_CHARACTER_SYNC_MODES } from "./constants.js?v=1.5.90";
 import { getSiteCatalogSyncAppClass } from "./ui/site-catalog-sync-app.js";
-import { refreshEconomyLauncher } from "./hooks.js?v=1.5.71";
+import { refreshEconomyLauncher } from "./hooks.js?v=1.6.25";
 export {
   SOCKET_EVENT_SET_SETTING,
   SOCKET_EVENT_SET_SETTING_RESULT,

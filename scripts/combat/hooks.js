@@ -6,6 +6,8 @@ import { registerGrappleHooks } from "./grapple-hooks.js?v=1.5.81";
 import { expireV13ShieldAtTurnStart, normalizeAppliedShield } from "../data/shield-spell-item.js?v=1.5.102";
 import { ignoreProneFireDisadvantage } from "./prone-fire.js?v=1.5.61";
 import { canApplyFirearmTuning, allowMagicalFirearmTuning, startTuningForAreaFire } from "./firearm-tuning.js?v=1.5.61";
+import { applyHardySpiritHealing, prepareHardySpiritUse } from "./hardy-spirit.js?v=1.6.25";
+import { changesUserAccess } from "../infrastructure/foundry/user-access-change.js?v=1.6.25";
 
 const HOOKS_REGISTERED_KEY = `${MODULE_ID}.combatHooksRegistered`;
 const CHARACTER_SHEET_RENDER_HOOKS = Object.freeze([
@@ -174,6 +176,12 @@ export function registerCombatHooks(moduleApi) {
     return;
   }
   game[HOOKS_REGISTERED_KEY] = true;
+  if (game.system?.id === "dnd5e") {
+    Hooks.on("dnd5e.preUseActivity", prepareHardySpiritUse);
+    Hooks.on("dnd5e.postUseActivity", (activity, _usage, results) => {
+      void applyHardySpiritHealing(activity, results).catch(error => console.error(`${MODULE_ID} | Hardy Spirit healing failed.`, error));
+    });
+  }
 
   if (hasPaladinService) moduleApi.paladinAutomationService.registerMagistrateEffectIndex?.(Hooks);
 
@@ -495,7 +503,9 @@ export function registerCombatHooks(moduleApi) {
     Hooks.on("deleteToken", (tokenDocument) => {
       index.removeToken(tokenDocument?.uuid ?? tokenDocument?.document?.uuid ?? tokenDocument?.id);
     });
-    Hooks.on("updateUser", () => index.rebuildScene(globalThis.canvas?.scene));
+    Hooks.on("updateUser", (_user, changes) => {
+      if (changesUserAccess(changes)) index.rebuildScene(globalThis.canvas?.scene);
+    });
   }
 
   const clearCombatReaction = (combat, combatant) => moduleApi.combatAttackService?.handleReactionCombatEnd?.(combat, combatant);

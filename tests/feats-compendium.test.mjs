@@ -34,6 +34,18 @@ function loadBundleItems() {
   return JSON.parse(readFileSync(bundleUrl, "utf8")).items;
 }
 
+test("Hardy Spirit shows one long-rest charge on the item, shared by its existing activity", () => {
+  const raw = loadBundleItems().find(item => item.system.identifier === "krepkiy-duh");
+  const feat = normalizeFeatItems([raw])[0];
+  const activity = feat.system.activities["67f38e58a4380c5f"];
+  assert.equal(feat.system.uses.max, "1");
+  assert.deepEqual(feat.system.uses.recovery.map(({ period, type }) => [period, type]), [["lr", "recoverAll"]]);
+  assert.equal(activity.activation.type, "bonus");
+  assert.equal(activity.consumption.targets[0].type, "itemUses");
+  assert.equal(activity.uses.max, "");
+  assert.doesNotMatch(activity.description.chatFlavor, /вручную/u);
+});
+
 test("firearm master tuning is an item enchantment, keeps other feat effects, and does not grant a global ranged bonus",()=>{
   const raw=loadBundleItems().find(item=>item.system?.identifier==="master-ognestrelnogo-oruzhiya");
   const extra={_id:"manualEffect0001",name:"Другое",changes:[{key:"system.abilities.str.value",mode:2,value:"1"}]};

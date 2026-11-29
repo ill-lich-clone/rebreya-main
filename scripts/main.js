@@ -41,7 +41,7 @@ import { AlchemyReagentService, registerAlchemyReagentSettings } from "./data/al
 import { repairWorldAmmunitionCompatibility } from "./data/ammunition-compatibility.js?v=1.5.31";
 import { repairDfredsExhaustionIcons } from "./integrations/dfreds-exhaustion-icons.js?v=1.5.69";
 import { MagicItemsCompendiumService } from "./data/magic-items-compendium.js?v=1.6.22";
-import { FeatsCompendiumService } from "./data/feats-compendium.js?v=1.6.22";
+import { FeatsCompendiumService, repairOwnedHardySpirit, syncOwnedHardySpirit } from "./data/feats-compendium.js?v=1.6.25";
 import { GlossaryCompendiumService } from "./data/glossary-compendium.js?v=1.4.330";
 import { BackgroundsCompendiumService } from "./data/backgrounds-compendium.js?v=1.4.330";
 import { StatesCompendiumService } from "./data/states-compendium.js?v=1.4.330";
@@ -337,7 +337,7 @@ import {
   isValidStorageTokenCharacterPayload,
   storageCharacterTokenUuidForClaim
 } from "./data/storage-command-service.js?v=1.6.22";
-import { registerCombatHooks } from "./combat/hooks.js?v=1.6.16";
+import { registerCombatHooks } from "./combat/hooks.js?v=1.6.25";
 import { SandChildService } from "./combat/sand-child-service.js?v=1.6.16";
 import { SandChildPlacement } from "./ui/sand-child-placement.js?v=1.6.16";
 import { registerSandChildCommands } from "./infrastructure/foundry/sand-child-command.js?v=1.6.16";
@@ -393,7 +393,7 @@ import { RogueAutomationService } from "./combat/rogue-automation-service.js?v=1
 import {
   PERFORMER_APPLY_RESULT_COMMAND,
   PerformerAutomationService
-} from "./combat/performer-automation-service.js?v=1.6.22";
+} from "./combat/performer-automation-service.js?v=1.6.25";
 import { BardicInspirationCompatService } from "./combat/bardic-inspiration-compat-service.js?v=1.5.60";
 import { registerBardicInspirationCommand, registerBladeFlourishCommand, registerBladeFlourishSpeedCommand } from "./infrastructure/foundry/bardic-inspiration-command.js?v=1.5.56";
 import { MOUNTED_TOGGLE_COMMAND, registerMountedToggleCommand, registerMountedChargeDamageCommand } from "./infrastructure/foundry/mounted-charge-command.js?v=1.5.58";
@@ -413,7 +413,7 @@ import {
   refreshPlayerInventoryQuickButton,
   registerSceneControlsHook,
   unregisterExternalPanelTool
-} from "./hooks.js?v=1.5.71";
+} from "./hooks.js?v=1.6.25";
 import {
   extendDnd5eItemTypes,
   registerDnd5eSheetExtensions,
@@ -490,7 +490,7 @@ import {
   SOCKET_EVENT_SET_SETTING_RESULT,
   handleSettingsUpdateSocketResponse,
   registerSettings
-} from "./settings.js?v=1.5.90";
+} from "./settings.js?v=1.6.25";
 import { buildLootgenChatContent, buildLootgenStatusContent, registerLootgenChatHooks } from "./ui/lootgen-chat.js?v=1.5.69";
 import { bringAppToFront, notifyUser, registerHandlebarsHelpers, rerenderApp } from "./ui.js";
 import { promptDurabilityOutcome } from "./ui/durability-outcome-dialog.js";
@@ -3564,7 +3564,8 @@ export class RebreyaMainModule {
   }
 
   listSceneActivityGroups(){
-    return this.groupContextService.getManagedGroupActors().filter(group=>this.#canSenderManageGroup(game.user,group.id))
+    const registeredGroupIds = this.groupStateRepository.readGroupIndex().groupActorIds;
+    return this.groupContextService.getManagedGroupActors().filter(group=>this.#canSenderManageGroup(game.user,group.id,registeredGroupIds))
       .map(group=>({id:group.id,name:group.name??"Группа"}));
   }
   async #getSceneActivityController(){
@@ -3599,7 +3600,7 @@ export class RebreyaMainModule {
     return this.sceneActivityService.getSnapshot({groupActorId:selected,viewer:game.user});
   }
 
-  #canSenderManageGroup(sender, groupActorId) {
+  #canSenderManageGroup(sender, groupActorId, registeredGroupIds) {
     const normalizedGroupActorId = String(groupActorId ?? "").trim();
     const groupActor = globalThis.game?.actors?.get?.(normalizedGroupActorId)
       ?? globalThis.game?.actors?.contents?.find?.((actor) => String(actor?.id) === normalizedGroupActorId)
@@ -3607,8 +3608,8 @@ export class RebreyaMainModule {
     if (!isManagedPartyGroup(groupActor)) {
       return false;
     }
-    const registry = this.groupContextService.getRegistry();
-    if (!registry.groupsById[normalizedGroupActorId]) {
+    const groupIds = registeredGroupIds ?? this.groupStateRepository.readGroupIndex().groupActorIds;
+    if (!groupIds.includes(normalizedGroupActorId)) {
       return false;
     }
     if (sender?.isGM) {
@@ -4986,6 +4987,7 @@ export class RebreyaMainModule {
         ["мировые реакции", () => this.actionsCompendium.ensureWorldReactions()],
         ["экземпляры транспорта", () => this.transportCompendium.syncWorldActors()],
         ["Конструкт Ремесленника", () => this.craftsmanConstructCompendium.syncWorldActor()],
+        ["Крепкий дух", () => syncOwnedHardySpirit(game)],
         ["Дитя Песков", () => this.sandChildService.initializeWorld()]
       ];
       for (const [label, reconcile] of repairs) {
@@ -8962,6 +8964,9 @@ Hooks.once("ready", async () => {
 
   try {
     registerCombatHooks(moduleApi);
+    Hooks.on("createItem", item => {
+      void repairOwnedHardySpirit(item, game).catch(error => console.error(`${MODULE_ID} | Hardy Spirit item repair failed.`, error));
+    });
     registerSpikedTrimHooks(Hooks, moduleApi.spikedTrimService);
     installDnd5eRoundRecoveryOptimization();
     registerImplantAutomationHooks(moduleApi);

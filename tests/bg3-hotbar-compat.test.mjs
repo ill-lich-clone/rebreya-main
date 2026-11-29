@@ -75,6 +75,23 @@ function withSceneControlsHandler(callback) {
   }
 }
 
+test("scene activity controls ignore user heartbeat flags and still refresh on role changes", t => {
+  const callbacks = new Map();
+  let refreshes = 0;
+  const original = { Hooks: globalThis.Hooks, game: globalThis.game };
+  t.after(() => Object.assign(globalThis, original));
+  globalThis.Hooks = { on: (name, callback) => callbacks.set(name, callback) };
+  globalThis.game = { rebreyaMain: { async refreshSceneActivityApps() { refreshes++; } } };
+  registerSceneControlsHook();
+  const update = callbacks.get("updateUser");
+  update({}, { flags: { "rebreya-auto-tycoon": { sharedAuthorityLease: { expiresAt: 7 } } } });
+  assert.equal(refreshes, 0);
+  update({}, { role: 1 });
+  assert.equal(refreshes, 1);
+  update({}, { character: "new-character" });
+  assert.equal(refreshes, 2);
+});
+
 function withSceneControlsHandlerForUser(user, callback) {
   const previousHooks = globalThis.Hooks;
   const previousGame = globalThis.game;

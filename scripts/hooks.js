@@ -3,6 +3,7 @@ import { registerPlayerHeroicInspirationHooks } from "./integrations/player-hero
 
 import { isNativeStorageObject } from "./data/storage-object-kind.js?v=1.5.19";
 import { PanelToolRegistry } from "./ui/panel-tool-registry.js";
+import { changesUserAccess } from "./infrastructure/foundry/user-access-change.js?v=1.6.25";
 
 let bg3HotbarSuppressionHookRegistered = false;
 let bg3HotbarDeathSavesCompatRegistered = false;
@@ -850,7 +851,9 @@ export function registerSceneControlsHook() {
     refreshSceneActivities();
   });
   const refreshSceneActivities=()=>game.rebreyaMain?.refreshSceneActivityApps?.()?.catch(error=>console.warn(`${MODULE_ID} | Scene activity refresh failed.`,error));
-  Hooks.on("updateUser",refreshSceneActivities);
+  Hooks.on("updateUser", (_user, changes) => {
+    if (changesUserAccess(changes)) refreshSceneActivities();
+  });
   Hooks.on("deleteActor",refreshSceneActivities);
   Hooks.on("updateActor",(_actor,changes)=>{
     if(Object.keys(changes??{}).some(key=>key==="ownership"||key.startsWith("ownership.")||key==="system.members")||changes?.system?.members)refreshSceneActivities();

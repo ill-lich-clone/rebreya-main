@@ -477,7 +477,8 @@ test("reaction capability index receives targeted document invalidation hooks", 
     listeners.get("updateActiveEffect")(effect);
     listeners.get("createToken")(tokenDocument);
     listeners.get("deleteToken")(tokenDocument);
-    listeners.get("updateUser")({ id: "owner" });
+    listeners.get("updateUser")({ id: "owner" }, { "flags.rebreya-auto-tycoon.sharedAuthorityLease.expiresAt": 44 });
+    listeners.get("updateUser")({ id: "owner" }, { character: "hero" });
     listeners.get("deleteCombat")({ scene: { id: "scene-1" } });
 
     assert.deepEqual(calls, [

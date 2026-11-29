@@ -3585,6 +3585,17 @@ test("scene activity ready bootstrap restores projections before Foundry sets ga
   }finally{fixture.restore();}
 });
 
+test("scene activity authorizes registered groups without reading the full registry", async () => {
+  const fixture = installFixture({ includeGroupB: true });
+  try {
+    const api = new RebreyaMainModule();
+    api.groupContextService.getRegistry = () => { throw new Error("full registry read"); };
+    assert.deepEqual(api.listSceneActivityGroups().map(group => group.id).sort(), ["group-a", "group-b"]);
+    assert.equal((await api.getSceneActivitySnapshot({ groupActorId: "group-a" })).groupActorId, "group-a");
+    await assert.rejects(api.getSceneActivitySnapshot({ groupActorId: "unknown" }), { code: "unauthorized" });
+  } finally { fixture.restore(); }
+});
+
 test("scene activity gateway authenticates participants, persists choices and never touches actor resources",async()=>{
   const fixture=installFixture({includeGroupB:true});let forbidden=0;
   try{

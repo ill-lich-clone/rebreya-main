@@ -1,4 +1,5 @@
 import { isPlainFirearmBonus } from "./firearm-mastery.js";
+import { buildHardySpiritPatch, HARDY_SPIRIT_ACTIVITY_ID, isHardySpirit } from "./hardy-spirit.js?v=1.6.25";
 import {
   ACTIONS_COMPENDIUM_NAME,
   FEATS_COMPENDIUM_LABEL,
@@ -332,6 +333,8 @@ function sharesLegacyMasteryEffect(activities) {
 }
 
 function applyFeatAutomationOverrides(feat) {
+  const hardySpirit = buildHardySpiritPatch(feat);
+  if (hardySpirit) return { ...feat, system: { ...feat.system, ...hardySpirit.system } };
   if (feat.featId === "master-ognestrelnogo-oruzhiya") {
     const activityId="2dde62360d721684",legacyEffectId="f7ea1e0efb14c7e8",effectId="rmFirearmTune001",old=feat.system.activities?.[activityId] ?? {};
     if(old.type!=="utility" || old.flags?.[MODULE_ID]?.automation!==true || !old.effects?.some(effect=>effect._id===legacyEffectId) || sharesLegacyMasteryEffect(feat.system.activities))return feat;
@@ -436,6 +439,26 @@ export async function syncLegacyFirearmMastery(gameState) {
       if(!isActiveGmClient(gameState))return;
       delete patch._id;await item.update(patch);
     }catch(error){console.error(`${MODULE_ID} | Failed to migrate firearm mastery on ${actor.name ?? actor.id}.`,error);}
+  }
+}
+
+export async function repairOwnedHardySpirit(item, gameState = globalThis.game) {
+  if (!isHardySpirit(item) || !item.actor || !isActiveGmClient(gameState)) return false;
+  const patch = buildHardySpiritPatch(item);
+  if (!patch) return false;
+  await item.update({
+    "system.uses": patch.system.uses,
+    [`system.activities.${HARDY_SPIRIT_ACTIVITY_ID}`]: patch.system.activities[HARDY_SPIRIT_ACTIVITY_ID]
+  }, { render: false });
+  return true;
+}
+
+export async function syncOwnedHardySpirit(gameState = globalThis.game) {
+  if (!isActiveGmClient(gameState)) return;
+  for (const actor of gameState.actors?.contents ?? []) {
+    for (const item of actor.items?.contents ?? []) {
+      if (isHardySpirit(item)) await repairOwnedHardySpirit(item, gameState);
+    }
   }
 }
 

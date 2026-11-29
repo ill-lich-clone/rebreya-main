@@ -21,7 +21,7 @@ test("current release advances the module cache version", async () => {
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   assert.ok(readme.includes(`- Версия: \`${manifest.version}\`.`), "README release must match module.json");
   assert.ok(readme.includes(`\`${manifest.esmodules[0]}\``), "README entrypoint must match module.json");
-  assert.equal(manifest.version, "1.6.24");
+  assert.equal(manifest.version, "1.6.25");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   for (const entry of [manifest.esmodules[0], "scripts/main-1.6.16.js", "scripts/main-1.6.11.js", "scripts/main-1.6.3.js", "scripts/main-1.6.2.js", "scripts/main-1.5.107.js", "scripts/main-1.5.99.js", "scripts/main-1.5.86.js", "scripts/main-1.5.85.js", "scripts/main-1.5.84.js"]) {
     assert.equal((await readFile(new URL(`../${entry}`, import.meta.url), "utf8")).trim(), 'import "./main.js";');
@@ -33,7 +33,7 @@ test("BG3 compatibility hook imports share the updated runtime cache key", async
     const source = await readFile(new URL(`../scripts/${file}`, import.meta.url), "utf8");
     const specifier = source.match(/from ["'](\.\/hooks\.js\?[^"']+)["']/u)?.[1];
     assert.ok(specifier, `${file} imports canonical hooks`);
-    assert.equal(new URL(specifier, "file:///scripts/").searchParams.get("v"), "1.5.71");
+    assert.equal(new URL(specifier, "file:///scripts/").searchParams.get("v"), "1.6.25");
   }
 });
 
@@ -148,7 +148,7 @@ test("module manifest loads an unpinned canonical entrypoint for page-refresh up
   const manifest = JSON.parse(await readFile(manifestUrl, "utf8"));
   const [entrypoint] = manifest.esmodules;
 
-  assert.equal(manifest.version, "1.6.24");
+  assert.equal(manifest.version, "1.6.25");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.doesNotMatch(entrypoint, /[?#]/u);
 
@@ -184,7 +184,7 @@ test("glossary and feat-link owners preserve their released cache key", async ()
   ]);
 
   for (const [source, owner, ownerVersion = version] of [
-    [mainSource, "feats-compendium", "1\\.6\\.22"],
+    [mainSource, "feats-compendium", "1\\.6\\.25"],
     [mainSource, "glossary-compendium", "1\\.4\\.330"],
     [mainSource, "actions-compendium", "1\\.6\\.22"],
     [featsSource, "compendium-item-reference-index"],
@@ -198,7 +198,7 @@ test("glossary and feat-link owners preserve their released cache key", async ()
     [glossarySource, "constants"],
     [sheetSource, "dnd5e-sheet-status-references"],
     [statusPresentationSource, "status-reference-data"],
-    [performerSource, "feats-compendium", "1\\.6\\.22"]
+    [performerSource, "feats-compendium", "1\\.6\\.25"]
   ]) {
     assert.match(source, new RegExp(`${owner}\\.js\\?v=${ownerVersion}`, "u"), owner);
   }
@@ -209,7 +209,7 @@ test("canonical entrypoint cache-busts the player-list inventory token launcher"
 
   assert.match(
     entrypointSource,
-    /from "\.\/hooks\.js\?v=1\.5\.71";/u
+    /from "\.\/hooks\.js\?v=1\.6\.25";/u
   );
   assert.match(
     entrypointSource,
@@ -675,7 +675,7 @@ test("combat automation imports preserve their released cache busts", async () =
 
   assert.match(
     entrypointSource,
-    /combat\/hooks\.js\?v=1\.6\.16(?=["'])/u,
+    /combat\/hooks\.js\?v=1\.6\.25(?=["'])/u,
   );
   assert.match(
     entrypointSource,
@@ -734,7 +734,7 @@ test("paladin dogma automation is constructed and routed through the current com
   );
   assert.match(
     entrypointSource,
-    /combat\/hooks\.js\?v=1\.6\.16(?=["'])/u
+    /combat\/hooks\.js\?v=1\.6\.25(?=["'])/u
   );
   assert.match(
     entrypointSource,
