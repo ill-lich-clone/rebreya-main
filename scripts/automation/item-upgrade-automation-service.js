@@ -501,6 +501,8 @@ export class ItemUpgradeAutomationService {
     for (const [uuid, actor] of actors) {
       const queued = this.#startupSyncs.delete(uuid);
       if (!queued && !lightActors.has(uuid) && !this.#needsStartupSync(actor)) continue;
+      try { await this.moduleApi.spikedTrimService?.repairLegacyInstalledTrim(actor, manifest); }
+      catch (error) { console.warn(MODULE_ID + " | Failed to repair legacy spiked trim.", error); }
       // Native dnd5e final preparation appends base damage parts. Reset the models first.
       actor.reset?.();
       await this.requestSync(actor);

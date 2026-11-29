@@ -1,13 +1,17 @@
 import { MODULE_ID } from "../constants.js";
 import { aggregateKey, keyedMutationScheduling } from "../application/socket-command-scheduling.js?v=1.5.3";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
-import { getItemUpgradeCategory, getItemUpgradeHostState } from "../data/item-upgrade-service.js?v=1.6.9";
+import { getItemUpgradeCategory, getItemUpgradeHostState, profileSignature } from "../data/item-upgrade-service.js?v=1.6.9";
+import { createStableGearDocumentId } from "../data/gear-document-ids.js";
+import { resolveUpgradeCatalogEntry } from "../data/upgrade-automation-manifest.js?v=1.6.9";
 import { isItemEquipped } from "../integrations/held-items.js?v=1.5.29";
 import { flushCardDamage } from "../integrations/midi-usage-card.js?v=1.5.61";
 
 const COMMAND = "item-upgrade.spiked-trim";
 const PRODUCT_ID = "шипастая-отделка-доспеха";
 const NORMALIZED_ID = "shipastaya-otdelka-dospekha";
+const LEGACY_HORN_ID = "rog-chudovishcha";
+const LEGACY_HORN_UUID = "Compendium.world.rebreya-gear.Item." + createStableGearDocumentId(LEGACY_HORN_ID);
 const RECEIPTS = "spikedTrimReceipts";
 const CHAT_UUID = /^ChatMessage\.[A-Za-z0-9_-]{1,64}$/u;
 const TOKEN_UUID = /^Scene\.[A-Za-z0-9_-]{1,64}\.Token\.[A-Za-z0-9_-]{1,64}$/u;
@@ -62,6 +66,57 @@ export class SpikedTrimService {
     isAuthority = () => isActiveGmClient(game())
   } = {}) {
     Object.assign(this, { moduleApi, game, resolveToken, isAuthority });
+  }
+
+  async repairLegacyInstalledTrim(actor, manifest) {
+    if (!this.isAuthority() || !actor?.items?.get || !actor.updateEmbeddedDocuments) return 0;
+    const links = new Map();
+    for (const host of values(actor.items)) {
+      const installed = flag(host, "itemUpgrades")?.installed;
+      if (!Array.isArray(installed)) continue;
+      for (const link of installed) {
+        const trim = actor.items.get(link?.itemId);
+        if (flag(trim, "gearId") !== LEGACY_HORN_ID || trim.name !== "Шипастая отделка доспеха") continue;
+        links.set(trim.id, links.has(trim.id) ? null : { host, trim, link, installed });
+      }
+    }
+    if (!links.size) return 0;
+
+    const { entry: canonical } = resolveUpgradeCatalogEntry(PRODUCT_ID, manifest);
+    const { entry: horn } = resolveUpgradeCatalogEntry(LEGACY_HORN_ID, manifest);
+    if (canonical?.decision !== "event-implemented" || !canonical.profile?.effect || !horn?.profile) return 0;
+    const hornSignature = profileSignature(horn.profile);
+
+    const updates = [];
+    for (const binding of links.values()) {
+      if (!binding) continue;
+      const { host, trim, link, installed } = binding;
+      const { capacity } = getItemUpgradeHostState(host);
+      const reverse = flag(trim, "installedUpgrade");
+      const source = trim._source ?? trim;
+      const container = source.system?.container;
+      if (getItemUpgradeCategory(host) !== "outerwear" || Number(host.system?.quantity ?? 1) !== 1
+        || !Number.isInteger(link.slotIndex) || link.slotIndex < 1 || link.slotIndex > capacity
+        || installed.filter(other => other?.slotIndex === link.slotIndex).length !== 1
+        || trim.type !== "loot" || trim.system?.quantity !== 1
+        || flag(trim, "managed") !== true || flag(trim, "sourceType") !== "gear"
+        || source._stats?.compendiumSource !== LEGACY_HORN_UUID
+        || !source.system?.description?.value?.includes(canonical.profile.effect)
+        || profileSignature(flag(trim, "upgrade")) !== hornSignature
+        || !reverse || reverse.hostActorId !== actor.id || reverse.category !== "outerwear" || reverse.slotIndex !== link.slotIndex
+        || !reverse.hostItemId || (container !== reverse.hostItemId && container !== host.id)
+        || (reverse.hostItemId !== host.id && actor.items.get(reverse.hostItemId))) continue;
+      updates.push({
+        _id: trim.id, "system.container": host.id,
+        ["flags." + MODULE_ID + ".gearId"]: PRODUCT_ID,
+        ["flags." + MODULE_ID + ".upgrade"]: canonical.profile,
+        ["flags." + MODULE_ID + ".installedUpgrade"]: { ...reverse, hostItemId: host.id }
+      });
+    }
+
+    if (!updates.length || !this.isAuthority()) return 0;
+    await actor.updateEmbeddedDocuments("Item", updates, { rebreyaSimpleUpgradeSync: true });
+    return updates.length;
   }
 
   #card(uuid) {

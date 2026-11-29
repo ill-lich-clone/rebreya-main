@@ -297,17 +297,25 @@ test("native preparation repeats without accumulating weight and honors a source
   } finally { globalThis.CONFIG = previous; }
 });
 
-test("initialize resets native actor models before preparing existing activities", async () => {
+test("initialize repairs legacy trim before resetting and synchronizing the actor", async () => {
   const previous = globalThis.game;
-  let resets = 0;
+  const events = [];
   const actor = { uuid: "Actor.ready", items: [{ flags: { "rebreya-main": { itemUpgrades: { installed: [{}] } } } }],
-    reset() { resets++; }, prepareData() { assert.fail("Direct prepareData duplicates native base damage parts"); } };
-  const service = new ItemUpgradeAutomationService({}, { getManifest: async () => [], getWeaponModCatalog:async()=>({rows:[],hosts:[]}), isAuthority: () => false });
+    reset() { events.push("reset"); }, prepareData() { assert.fail("Direct prepareData duplicates native base damage parts"); } };
+  const manifest = [];
+  const service = new ItemUpgradeAutomationService({
+    spikedTrimService: { async repairLegacyInstalledTrim(target, catalog) {
+      assert.equal(target, actor);
+      assert.equal(catalog, manifest);
+      events.push("repair");
+    } }
+  }, { getManifest: async () => manifest, getWeaponModCatalog: async () => ({rows:[],hosts:[]}), isAuthority: () => true });
   service.registerItemDataPatch = () => false;
+  service.requestSync = async () => { events.push("sync"); };
   try {
     globalThis.game = { system: { id: "dnd5e" }, actors: { contents: [actor] } };
     await service.initialize();
-    assert.equal(resets, 1);
+    assert.deepEqual(events, ["repair", "reset", "sync"]);
   } finally { globalThis.game = previous; }
 });
 

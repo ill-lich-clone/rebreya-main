@@ -1,4 +1,7 @@
 import test from "node:test";
+import { readFile } from "node:fs/promises";
+import { buildUpgradeAutomationManifest } from "../scripts/data/upgrade-automation-manifest.js";
+import { ItemUpgradeService } from "../scripts/data/item-upgrade-service.js";
 import assert from "node:assert/strict";
 import { SpikedTrimService, registerSpikedTrimHooks } from "../scripts/combat/spiked-trim-service.js";
 
@@ -26,7 +29,7 @@ function setup({ midi = true, hitClass = "success", mode = "oneHanded", equipped
   };
   const host = { id: "armor", type: "equipment", system: { equipped, quantity: 1, type: { value: "heavy" } },
     flags: { [moduleId]: { itemUpgrades: { capacity: 1, installed: [{ itemId: "trim", slotIndex: 1 }] } } } };
-  const trim = { id: "trim", system: { container: host.id, quantity: 1 }, flags: { [moduleId]: {
+  const trim = { id: "trim", type: "loot", system: { container: host.id, quantity: 1 }, flags: { [moduleId]: {
     gearId: "shipastaya-otdelka-dospekha", installedUpgrade: { hostItemId: host.id, slotIndex: 1 }
   } } };
   const defender = { uuid: "Actor.defender", items: new Map([[host.id, host], [trim.id, trim]]) };
@@ -52,7 +55,7 @@ function setup({ midi = true, hitClass = "success", mode = "oneHanded", equipped
   }, { game: () => game, resolveToken: uuid => uuid === defenderUuid ? token : null, isAuthority: () => !midi });
   registerSpikedTrimHooks({ on: (event, handler) => hooks.set(event, handler) }, service);
   const workflow = { itemCardUuid: cardUuid, attackRoll: roll, activity, targets: new Set([token]), chatCard: card };
-  return { hooks, applied, requests, attacker, trim, activity, roll, card, workflow, service, context,
+  return { hooks, applied, requests, attacker, defender, host, trim, activity, roll, card, workflow, service, context,
     payload: { cardUuid, targetUuid: defenderUuid } };
 }
 
@@ -89,6 +92,58 @@ test("native dnd5e attack card applies the same retaliation when MIDI is disable
   const { hooks, card, applied } = setup({ midi: false });
   await hooks.get("createChatMessage")(card);
   assert.equal(applied.length, 1);
+});
+
+test("startup repairs catalog evidence and the orphaned reverse link before melee retaliation", async () => {
+  const catalog = await Promise.all(["upgrades", "gear", "upgrade-automation-manifest"].map(async name =>
+    JSON.parse(await readFile(new URL("../data/" + name + ".json", import.meta.url), "utf8"))));
+  const manifest = buildUpgradeAutomationManifest(...catalog);
+  const horn = manifest.find(entry => entry.normalizedGearId === "rog-chudovishcha");
+  const canonical = manifest.find(entry => entry.productId === productId);
+  const upgrades = new ItemUpgradeService(null, {getManifest: async () => manifest});
+
+  for (const invalid of ["custom-profile", "existing-old-host", "duplicate", "wrong-description", null]) {
+    const {service, defender, host, trim, hooks, workflow, applied} = setup({midi:false});
+    service.moduleApi.itemUpgradeService = upgrades;
+    defender.id = "defender";
+    trim.name = "Шипастая отделка доспеха";
+    trim._stats = {compendiumSource:"Compendium.world.rebreya-gear.Item.r14b254fe37b2eca"};
+    trim.system.container = "old-armor";
+    trim.system.description = {value: invalid === "wrong-description" ? "Other" : "<li>" + canonical.profile.effect + "</li>"};
+    Object.assign(trim.flags[moduleId], {
+      managed:true, sourceType:"gear", gearId:"rog-chudovishcha",
+      upgrade:invalid === "custom-profile" ? {...horn.profile, effect:"Custom"} : horn.profile,
+      installedUpgrade:{hostActorId:defender.id, hostItemId:"old-armor", category:"outerwear", slotIndex:1, installedAt:"original"}
+    });
+    if (invalid === "existing-old-host") defender.items.set("old-armor", {id:"old-armor"});
+    if (invalid === "duplicate") defender.items.set("second-armor", {
+      ...host, id: "second-armor", flags:structuredClone(host.flags)
+    });
+    const writes = [];
+    defender.updateEmbeddedDocuments = async (kind, patches) => {
+      assert.equal(kind, "Item");
+      const [patch] = patches;
+      assert.equal(patch._id, trim.id);
+      assert.deepEqual(Object.keys(patch).sort(), [
+        "_id", "flags.rebreya-main.gearId", "flags.rebreya-main.installedUpgrade", "flags.rebreya-main.upgrade", "system.container"
+      ]);
+      for (const field of ["gearId", "installedUpgrade", "upgrade"]) {
+        trim.flags[moduleId][field] = patch["flags.rebreya-main." + field];
+      }
+      trim.system.container = patch["system.container"];
+      writes.push(patch);
+    };
+    assert.equal(await service.repairLegacyInstalledTrim(defender, manifest), invalid === null ? 1 : 0, invalid);
+    assert.equal(await service.repairLegacyInstalledTrim(defender, manifest), 0);
+    if (invalid === null) assert.deepEqual(trim.flags[moduleId].installedUpgrade, {
+      hostActorId:defender.id, hostItemId:host.id, category:"outerwear", slotIndex:1, installedAt:"original"
+    });
+    await hooks.get("createChatMessage")(workflow.chatCard);
+    await hooks.get("createChatMessage")(workflow.chatCard);
+    assert.equal(applied.length, invalid === null ? 1 : 0);
+    if (applied.length) assert.deepEqual(applied[0], [{value:2,type:"piercing",properties:new Set()}]);
+    assert.equal(writes.length, invalid === null ? 1 : 0);
+  }
 });
 
 test("the typed command accepts card and target references only and locks the attacker actor", () => {

@@ -101,7 +101,7 @@ test("pearl restores the selected expended slot and lantern restores prior token
 test("wound-closure medallion doubles Hit Die healing without exceeding effective maximum", () => {
   const actor = {
     items: { contents: [{
-      system: { equipped: true },
+      system: { equipped: true, attunement: "", attuned: false },
       flags: { "rebreya-main": { magicItemId: "медальон-затягивающихся-ран" } }
     }] },
     system: { attributes: { hp: { value: 10, max: 30, effectiveMax: 30 } } }
@@ -119,7 +119,7 @@ test("wound-closure medallion doubles Hit Die healing without exceeding effectiv
 test("unattuned wound-closure medallion does not alter Hit Die healing", () => {
   const actor = {
     items: { contents: [{
-      system: { equipped: true, attuned: false },
+      system: { equipped: true, attunement: "required", attuned: false },
       flags: { "rebreya-main": { magicItemId: "медальон-затягивающихся-ран" } }
     }] },
     system: { attributes: { hp: { value: 10, max: 30 } } }
@@ -132,6 +132,26 @@ test("unattuned wound-closure medallion does not alter Hit Die healing", () => {
   new MagicItemsCompendiumService().applyDnd5eRollHitDie([{ total: 8 }], context);
 
   assert.equal(context.updates.actor["system.attributes.hp.value"], 18);
+});
+
+test("the medallion only doubles healing the Hit Die is about to apply", () => {
+  const medallion = {
+    system: { equipped: true, attunement: "", attuned: false },
+    flags: { "rebreya-main": { magicItemId: "медальон-затягивающихся-ран" } }
+  };
+  const actor = { items: { contents: [medallion] }, system: { attributes: { hp: { value: 20, max: 25, tempmax: 5, effectiveMax: 30 } } } };
+  const service = new MagicItemsCompendiumService();
+  const hp = "system.attributes.hp.value";
+  for (const [initial, expected] of [[{}, {}], [{ [hp]: 20 }, { [hp]: 20 }], [{ [hp]: 24 }, { [hp]: 28 }], [{ [hp]: 28 }, { [hp]: 30 }]]) {
+    const updates = { actor: { ...initial }, class: { "system.hd.spent": 1 } };
+    service.applyDnd5eRollHitDie([{ total: 8 }], { subject: actor, updates });
+    assert.deepEqual(updates.actor, expected);
+    assert.equal(updates.class["system.hd.spent"], 1);
+  }
+  medallion.system.equipped = false;
+  const updates = { actor: { [hp]: 24 } };
+  service.applyDnd5eRollHitDie([{ total: 8 }], { subject: actor, updates });
+  assert.equal(updates.actor[hp], 24);
 });
 
 test("mantle teleport activity uses CPR placement and moves the owner's token", async () => {

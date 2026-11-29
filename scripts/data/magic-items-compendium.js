@@ -1,5 +1,6 @@
 import { ANTAGONIZE_UUID, prepareAntagonizeCastMigration } from "./antagonize-spell-item.js?v=1.5.59";
 import { MAGIC_ITEMS_COMPENDIUM_LABEL, MAGIC_ITEMS_COMPENDIUM_NAME, MODULE_ID } from "../constants.js";
+import { isItemEquipped } from "../integrations/held-items.js?v=1.5.29";
 import { ITEM_COMPENDIUM_BANNERS } from "./item-compendium-banners.js?v=1.5.95";
 import {
   buildNamedIconLookup,
@@ -4085,24 +4086,21 @@ export class MagicItemsCompendiumService {
     return true;
   }
 
-  applyDnd5eRollHitDie(rolls, context = {}) {
-    const actor = context?.subject ?? context?.actor ?? null;
-    const medallion = collectionValues(actor?.items).find((item) => (
-      magicItemIdOf(item) === "медальон-затягивающихся-ран"
-      && item?.system?.equipped !== false
-      && item?.system?.attuned !== false
-    ));
-    if (!medallion) return true;
-    const rolledHealing = collectionValues(rolls)
-      .reduce((total, roll) => total + Math.max(0, toNumber(roll?.total, 0)), 0);
-    const current = toNumber(actor?.system?.attributes?.hp?.value, 0);
-    const maximum = toNumber(
-      actor?.system?.attributes?.hp?.effectiveMax ?? actor?.system?.attributes?.hp?.max,
-      current
+  applyDnd5eRollHitDie(_rolls, context = {}) {
+    const actor = context?.subject ?? context?.actor;
+    const hp = actor?.system?.attributes?.hp;
+    const updates = context?.updates?.actor;
+    const key = "system.attributes.hp.value";
+    const prepared = updates?.[key];
+    if (!Number.isFinite(prepared) || !(prepared > hp?.value)) return true;
+
+    const wearsMedallion = collectionValues(actor.items).some(item =>
+      magicItemIdOf(item) === "медальон-затягивающихся-ран" && isItemEquipped(item)
+      && (item.system.attunement !== "required" || item.system.attuned === true)
     );
-    const prepared = toNumber(context?.updates?.actor?.["system.attributes.hp.value"], current);
-    if (rolledHealing > 0 && context?.updates?.actor) {
-      context.updates.actor["system.attributes.hp.value"] = Math.min(maximum, prepared + rolledHealing);
+    if (wearsMedallion) {
+      const maximum = hp.effectiveMax ?? Math.max(0, hp.max + (hp.tempmax ?? 0));
+      if (Number.isFinite(maximum)) updates[key] = Math.min(maximum, prepared + (prepared - hp.value));
     }
     return true;
   }
