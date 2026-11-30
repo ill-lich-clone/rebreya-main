@@ -100,9 +100,11 @@ function forceBrokenArmorUnequipped(item, update) {
 }
 
 export function isBrokenDurabilityItem(item) {
-  if (!item || typeof item !== "object" || isNaturalWeapon(item) || !isDurabilityEligible(item)) return false;
+  if (!item || typeof item !== "object") return false;
   const durability = durabilityOf(item);
-  return durability?.eligible !== false && ["broken", "destroyed"].includes(cleanText(durability?.state));
+  if (!durability || durability.eligible === false) return false;
+  const state = cleanText(durability.state);
+  return (state === "broken" || state === "destroyed") && !isNaturalWeapon(item) && isDurabilityEligible(item);
 }
 
 export function canUseDurabilityItem(item) {
