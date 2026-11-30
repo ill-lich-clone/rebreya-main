@@ -1,5 +1,5 @@
 import { movementReceiptPatch, withMovementReceipt } from "../../movement-receipts.js";
-import { Crosshairs, validCardDestination } from "./crosshairs.js";
+import { Crosshairs, validCardDestination } from "./crosshairs.js?v=1.5.59";
 import { releaseMovedCardGrapples } from "../../grapple-release.js";
 import { escapeFoundryHtml as escape } from "../../../../shared/foundry-values.js";
 

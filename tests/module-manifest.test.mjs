@@ -4,6 +4,44 @@ import { readdir, readFile } from "node:fs/promises";
 
 const RELEASED_CACHE_VERSION = "1\\.4\\.96";
 
+test("shared files observed twice during startup use one runtime URL", async () => {
+  const owners = new Set([
+    "constants", "sha256", "item-value", "storage-trigger-service", "compendium-utils",
+    "storage-transfer-ui", "storage-token-overlay", "durability-rules", "durability-item-presentation",
+    "inventory-material-quantity", "weapon-mod-activities", "item-classification",
+    "item-instance-documents", "storage-access", "active-effect-changes", "map-object-token-service",
+    "durable-mutation-journal", "races-compendium", "midi-usage-card", "magic-item-classification",
+    "glossary-compendium", "crosshairs"
+  ]);
+  const seen = new Map();
+  for (const { path, source } of await readJavaScriptTree("../scripts/")) {
+    for (const [, specifier, owner] of source.matchAll(/["'](\.{1,2}\/[^"'\n]*?([\w-]+)\.js(?:\?[^"'\n]*)?)["']/gu)) {
+      if (!owners.has(owner)) continue;
+      const url = new URL(specifier, `file:///module/${path}`);
+      if (!seen.has(url.pathname)) seen.set(url.pathname, new Set());
+      seen.get(url.pathname).add(url.search);
+    }
+  }
+  assert.deepEqual(new Set([...seen.keys()].map(path => path.split("/").at(-1).slice(0, -3))), owners);
+  const aliases = [...seen.entries()].filter(([, queries]) => queries.size !== 1)
+    .map(([path, queries]) => [path, [...queries]]);
+  assert.deepEqual(aliases, []);
+});
+
+test("manual dialogs load from the action which opens them", async () => {
+  for (const [file, name] of [
+    ["main.js", "durability-outcome-dialog"],
+    ["data/implant-service.js", "implant-loadout-dialog"],
+    ["integrations/dnd5e-sheet-extensions.js", "storage-journal-viewer"]
+  ]) {
+    const source = await readFile(new URL(`../scripts/${file}`, import.meta.url), "utf8");
+    const imports = new RegExp(`import\\(\\s*["'][^"'\\n]*/${name}\\.js(?:\\?[^"'\\n]*)?["']\\s*\\)`, "u");
+    const staticImports = new RegExp(`from\\s+["'][^"'\\n]*/${name}\\.js`, "u");
+    assert.ok(imports.test(source), `${file}: load ${name} on demand`);
+    assert.ok(!staticImports.test(source), `${file}: ${name} must be absent from the static imports`);
+  }
+});
+
 test("player sync owners share the released cache key at every runtime import", async () => {
   const owners = new Set(["hero-doll-service", "socket-command-bus", "socket-command-scheduling", "privileged-mutation-gateway", "ui-refresh-coordinator"]);
   const seen = new Set();
@@ -21,7 +59,7 @@ test("current release advances the module cache version", async () => {
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   assert.ok(readme.includes(`- Версия: \`${manifest.version}\`.`), "README release must match module.json");
   assert.ok(readme.includes(`\`${manifest.esmodules[0]}\``), "README entrypoint must match module.json");
-  assert.equal(manifest.version, "1.6.26");
+  assert.equal(manifest.version, "1.6.27");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   for (const entry of [manifest.esmodules[0], "scripts/main-1.6.16.js", "scripts/main-1.6.11.js", "scripts/main-1.6.3.js", "scripts/main-1.6.2.js", "scripts/main-1.5.107.js", "scripts/main-1.5.99.js", "scripts/main-1.5.86.js", "scripts/main-1.5.85.js", "scripts/main-1.5.84.js"]) {
     assert.equal((await readFile(new URL(`../${entry}`, import.meta.url), "utf8")).trim(), 'import "./main.js";');
@@ -55,7 +93,7 @@ test("clock, inventory and implant runtime owners each share one canonical modul
     ["inventory-app.js", "1.6.26"],
     ["inventory-service.js", "1.6.21"],
     ["inventory-sync.js", "1.6.26"],
-    ["implant-service.js", "1.6.21"],
+    ["implant-service.js", "1.6.27"],
     ["implant-loadout-dialog.js", "1.6.21"],
     ["group-context-service.js", "1.5.90"],
     ["group-state-repository.js", "1.5.90"],
@@ -148,7 +186,7 @@ test("module manifest loads an unpinned canonical entrypoint for page-refresh up
   const manifest = JSON.parse(await readFile(manifestUrl, "utf8"));
   const [entrypoint] = manifest.esmodules;
 
-  assert.equal(manifest.version, "1.6.26");
+  assert.equal(manifest.version, "1.6.27");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.doesNotMatch(entrypoint, /[?#]/u);
 
@@ -190,17 +228,18 @@ test("glossary and feat-link owners preserve their released cache key", async ()
     [featsSource, "compendium-item-reference-index"],
     [featsSource, "feat-reference-linker"],
     [featsSource, "actions-compendium", "1\\.6\\.22"],
-    [featsSource, "glossary-compendium"],
-    [featsSource, "constants"],
+    [featsSource, "glossary-compendium", "1\\.4\\.330"],
+    [featsSource, "constants", null],
     [indexSource, "feat-reference-linker"],
-    [indexSource, "constants"],
+    [indexSource, "constants", null],
     [glossarySource, "status-reference-data"],
-    [glossarySource, "constants"],
+    [glossarySource, "constants", null],
     [sheetSource, "dnd5e-sheet-status-references"],
     [statusPresentationSource, "status-reference-data"],
     [performerSource, "feats-compendium", "1\\.6\\.25"]
   ]) {
-    assert.match(source, new RegExp(`${owner}\\.js\\?v=${ownerVersion}`, "u"), owner);
+    const cacheKey = ownerVersion ? `\\?v=${ownerVersion}` : "";
+    assert.match(source, new RegExp(`${owner}\\.js${cacheKey}["']`, "u"), owner);
   }
 });
 
@@ -271,7 +310,7 @@ test("production registers the hidden GiantTribe advancement before race compend
   );
   assert.match(
     entrypointSource,
-    /dnd5e-sheet-extensions\.js\?v=1\.6\.21/u
+    /dnd5e-sheet-extensions\.js\?v=1\.6\.27/u
   );
   assert.match(
     entrypointSource,
@@ -283,7 +322,7 @@ test("production registers the hidden GiantTribe advancement before race compend
   );
   assert.match(
     automationSource,
-    /data\/races-compendium\.js\?v=1\.4\.110-giant-tribe-cache-fixes-2/u
+    /data\/races-compendium\.js\?v=1\.4\.330/u
   );
 });
 
@@ -360,7 +399,7 @@ test("current entrypoint cache-busts the changed craft durability and transfer g
 
   assert.match(
     canonicalSource,
-    /integrations\/dnd5e-sheet-extensions\.js\?v=1\.6\.21/u
+    /integrations\/dnd5e-sheet-extensions\.js\?v=1\.6\.27/u
   );
   assert.match(sheetSource, /\.\/universal-belt\.js\?v=1\.5\.72/u);
 
@@ -397,7 +436,7 @@ test("current entrypoint cache-busts the changed craft durability and transfer g
   }
   assert.match(traderServiceSource, /gear-icon-resolver\.js\?v=1\.4\.327/u);
   assert.equal(
-    durabilityServiceSource.includes("durability-rules.js?v=1.4.144-spreadsheet-coins-ground-repair"),
+    durabilityServiceSource.includes("durability-rules.js?v=1.4.195-storage-row-broken"),
     true,
     "durability rule changes need their own browser module cache key"
   );
@@ -777,7 +816,7 @@ test("held item integrations preserve their released cache bust", async () => {
 
   assert.match(
     entrypointSource,
-    /dnd5e-sheet-extensions\.js\?v=1\.6\.21/u,
+    /dnd5e-sheet-extensions\.js\?v=1\.6\.27/u,
   );
   assert.match(
     entrypointSource,

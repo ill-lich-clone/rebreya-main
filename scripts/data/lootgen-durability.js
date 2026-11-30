@@ -3,8 +3,8 @@ import {
   buildInitialDurability,
   isDurabilityEligible,
   resolveDurabilityProfile
-} from "./durability-rules.js";
-import { formatDurabilityItemName } from "./durability-item-presentation.js?v=1.4.154-broken-item-name";
+} from "./durability-rules.js?v=1.4.195-storage-row-broken";
+import { formatDurabilityItemName } from "./durability-item-presentation.js?v=1.4.200-storage-broken-presentation";
 
 function clone(value) {
   if (value == null) {

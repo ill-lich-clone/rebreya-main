@@ -5,7 +5,7 @@ import { isValidAlchemyExtractionIntent } from "../application/alchemy-extractio
 import { ALCHEMY_CRAFT_JOURNAL } from "./alchemy-crafting-service.js?v=1.5.72";
 import { ALCHEMY_ASPECTS, calculateAspectExtraction, createAlchemyAspectItemData, getAlchemyAspectKind, readPlantAspectYield } from "./alchemy-aspects.js";
 import { resolveAlchemyToolRank } from "./alchemy-crafting-rules.js?v=1.5.72";
-import { captureInventoryItemQuantityState, isInventoryMaterialItemData, readInventoryItemQuantity } from "./inventory-material-quantity.js";
+import { captureInventoryItemQuantityState, isInventoryMaterialItemData, readInventoryItemQuantity } from "./inventory-material-quantity.js?v=1.4.377";
 import { createStableGearDocumentId } from "./gear-document-ids.js";
 
 const flagsOf = (item) => item?.flags?.[MODULE_ID] ?? {};

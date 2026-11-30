@@ -1,6 +1,6 @@
 import { MODULE_ID, SETTINGS_KEYS } from "../constants.js";
 
-import { DurableMutationJournal } from "../application/durable-mutation-journal.js";
+import { DurableMutationJournal } from "../application/durable-mutation-journal.js?v=1.4.249-item-instances";
 import { WorldMutationCoordinator } from "../application/world-mutation-coordinator.js";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import { processCraftProjectWorkday } from "./craft-project-processor.js";

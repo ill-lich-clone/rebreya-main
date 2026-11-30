@@ -1,4 +1,4 @@
-import { DurableMutationJournal } from "../../application/durable-mutation-journal.js";
+import { DurableMutationJournal } from "../../application/durable-mutation-journal.js?v=1.4.249-item-instances";
 import { SETTINGS_KEYS } from "../../constants.js";
 
 function clone(value) {

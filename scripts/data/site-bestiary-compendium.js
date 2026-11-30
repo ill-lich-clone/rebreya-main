@@ -13,7 +13,7 @@
  * drops by default — so the sweep requests `?include=details` to pull it back.
  */
 import { MODULE_ID, SETTINGS_KEYS } from "../constants.js";
-import { ensureCompendiumFolders, ensurePackSidebarFolder } from "./compendium-utils.js";
+import { ensureCompendiumFolders, ensurePackSidebarFolder } from "./compendium-utils.js?v=1.4.327";
 import { buildNpcActorData, folderPathForType } from "./site-monster-mapper.js";
 import { SiteApiCatalogProvider } from "./catalog-providers/site-api-catalog-provider.js";
 

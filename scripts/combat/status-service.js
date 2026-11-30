@@ -1,4 +1,4 @@
-import { activeEffectChanges, comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js";
+import { activeEffectChanges, comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js?v=1.6.3";
 import { MODULE_ID } from "../constants.js";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import {

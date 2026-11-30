@@ -3,10 +3,10 @@ import {
   MODULE_ID,
   SETTINGS_KEYS
 } from "../constants.js";
-import { DurableMutationJournal } from "../application/durable-mutation-journal.js";
+import { DurableMutationJournal } from "../application/durable-mutation-journal.js?v=1.4.249-item-instances";
 import { WorldMutationCoordinator } from "../application/world-mutation-coordinator.js";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
-import { formatDurabilityItemName } from "./durability-item-presentation.js?v=1.4.154-broken-item-name";
+import { formatDurabilityItemName } from "./durability-item-presentation.js?v=1.4.200-storage-broken-presentation";
 import {
   applyDurabilityDamage,
   buildInitialDurability,
@@ -14,7 +14,7 @@ import {
   markDurabilityBroken,
   markDurabilityDestroyed,
   resolveDurabilityProfile
-} from "./durability-rules.js?v=1.4.144-spreadsheet-coins-ground-repair";
+} from "./durability-rules.js?v=1.4.195-storage-row-broken";
 
 const DURABILITY_FLAG_PATH = `flags.${MODULE_ID}.durability`;
 const SIDE_EFFECT_LEASE_MS = 30_000;

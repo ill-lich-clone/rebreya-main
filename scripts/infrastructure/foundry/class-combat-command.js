@@ -1,5 +1,5 @@
 import { keyedMutationScheduling } from "../../application/socket-command-scheduling.js?v=1.5.3";
-import { cardHitEvidence, usageCardData } from "../../integrations/midi-usage-card.js";
+import { cardHitEvidence, usageCardData } from "../../integrations/midi-usage-card.js?v=1.5.61";
 import { MODULE_ID } from "../../constants.js";
 
 export const FIGHTER_MANEUVER_COMMAND = "combat.fighter.maneuver";

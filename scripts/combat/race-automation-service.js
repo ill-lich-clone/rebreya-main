@@ -1,10 +1,10 @@
-import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js";
+import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js?v=1.6.3";
 import { MODULE_ID } from "../constants.js";
 import { whirlwindEffectTargets, isWhirlwindActivity } from "./whirlwind-attack.js?v=1.5.70";
 import {
   buildGiantTribeAdvancement,
   createAutomationActivity
-} from "../data/races-compendium.js?v=1.4.110-giant-tribe-cache-fixes-2";
+} from "../data/races-compendium.js?v=1.4.330";
 
 const SOCKET_CHANNEL = `module.${MODULE_ID}`;
 const SOCKET_EVENT_RACE_AUTOMATION = "race-automation";

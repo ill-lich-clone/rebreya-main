@@ -25,7 +25,6 @@ import { bindSiteSyncPanel } from "./site-sync-panel.js";
 import { buildRebreyaArtisanToolConfig } from "../data/rebreya-tool-proficiencies.js";
 import { isJournalRecordItem } from "../data/journal-record-item.js?v=1.4.217-journal-record-items";
 import { REBREYA_AMMUNITION_SUBTYPES } from "../data/ammunition-types.js";
-import { openStorageJournalViewer } from "../ui/storage-journal-viewer.js?v=1.4.221-journal-readonly-dialog";
 import {
   WEAPON_PROPERTY_GLOSSARY,
   getWeaponPropertyGlossaryEntry
@@ -37,7 +36,7 @@ import {
   mapSlotGroupToHeroDollSlots,
   normalizeHeroDollSlotGroup,
   normalizeHeroDollSlots
-} from "../data/item-classification.js?v=1.5.29";
+} from "../data/item-classification.js?v=1.5.105";
 import {
   bindUniversalBeltSheet,
   registerUniversalBeltItemContextHook
@@ -6469,7 +6468,7 @@ function resolveActorItem(actor, itemId) {
 export function bindJournalRecordInventoryLinks(root, {
   actor,
   moduleApi,
-  openViewer = openStorageJournalViewer
+  openViewer
 } = {}) {
   if (!root?.querySelectorAll || !actor || typeof moduleApi?.readJournalRecord !== "function") {
     return;
@@ -6491,7 +6490,8 @@ export function bindJournalRecordInventoryLinks(root, {
       event.stopImmediatePropagation();
       try {
         const snapshot = await moduleApi.readJournalRecord(item.uuid);
-        await openViewer(snapshot);
+        const view = openViewer ?? (await import("../ui/storage-journal-viewer.js?v=1.4.221-journal-readonly-dialog")).openStorageJournalViewer;
+        await view(snapshot);
       }
       catch (error) {
         console.error(`${MODULE_ID} | Failed to open journal record item.`, error);

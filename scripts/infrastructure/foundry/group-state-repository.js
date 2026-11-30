@@ -1,4 +1,4 @@
-import { MODULE_ID, SETTINGS_KEYS } from "../../constants.js?v=1.5.90";
+import { MODULE_ID, SETTINGS_KEYS } from "../../constants.js";
 
 const GROUP_STATE_QUEUE_KEY = `setting:${SETTINGS_KEYS.GROUP_STATE}`;
 const GROUP_CLOCK_SETTING_ID = `${MODULE_ID}.${SETTINGS_KEYS.GROUP_CLOCK_STATE}`;

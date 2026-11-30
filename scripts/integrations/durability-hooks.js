@@ -4,7 +4,7 @@ import {
   ensureStorageObjectDurability,
   readStorageObjectDurability
 } from "../data/native-object-durability-service.js?v=1.5.48";
-import { isDurabilityEligible } from "../data/durability-rules.js";
+import { isDurabilityEligible } from "../data/durability-rules.js?v=1.4.195-storage-row-broken";
 import {
   isMaterializedCorpseStorageState,
   storageObjectKind

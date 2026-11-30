@@ -1,5 +1,5 @@
 import { normalizeLootgenItemDescriptor } from "./lootgen-item-descriptor.js?v=1.4.396";
-import { evaluateItemValue } from "./item-value.js";
+import { evaluateItemValue } from "./item-value.js?v=1.4.393";
 import { validateUpgradeInstallation } from "./item-upgrade-rules.js?v=1.6.9";
 import { getUpgradeChoiceOptions, validateUpgradeChoices } from "./item-upgrade-choices.js?v=1.4.255";
 

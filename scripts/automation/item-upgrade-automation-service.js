@@ -9,11 +9,11 @@ import { loadWeaponModCatalog } from "../data/weapon-mod-catalog.js?v=1.5.23";
 import { readWeaponMods } from "../data/weapon-mod-rules.js?v=1.5.23";
 import { buildWeaponModContributions, projectWeaponModItem } from "./weapon-mod-projections.js?v=1.4.383";
 import { getWeaponModAimState, evaluateWeaponModAttack } from "./weapon-mod-roll-modifiers.js?v=1.5.87";
-import { buildWeaponModActivities, buildWeaponModBayonetProfile, reconcileWeaponModActivities } from "../data/weapon-mod-activities.js?v=1.5.23";
+import { buildWeaponModActivities, buildWeaponModBayonetProfile, reconcileWeaponModActivities } from "../data/weapon-mod-activities.js?v=1.5.95";
 import { getItemHeldHands } from "../integrations/held-items.js?v=1.5.29";
 import { createStableGearDocumentId } from "../data/gear-document-ids.js";
-import { storageTokenCenter } from "../data/storage-access.js";
-import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js";
+import { storageTokenCenter } from "../data/storage-access.js?v=1.4.197-door-trigger-target";
+import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js?v=1.6.3";
 
 const FLAG = "simpleItemUpgrade", PATCH = Symbol.for("rebreya-main.simple-upgrade-item-effects");
 const values = collection => Array.from(collection?.contents ?? collection?.values?.() ?? collection ?? []);

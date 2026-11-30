@@ -6,7 +6,7 @@ import {
   buildInventoryItemQuantityPatch, buildInventoryItemQuantityRestorePatch,
   captureInventoryItemQuantityState, isInventoryMaterialItemData, readInventoryItemQuantity,
   withInventoryItemQuantity
-} from "./inventory-material-quantity.js";
+} from "./inventory-material-quantity.js?v=1.4.377";
 import {
   applyCraftedPotionHealing, buildPotionCraftQuote, canUseCraftedPotion, describePotionOption, normalizePotionRecipeCatalog, planPotionStock,
   resolveAlchemyToolRank, resolveCraftedPotionProduct

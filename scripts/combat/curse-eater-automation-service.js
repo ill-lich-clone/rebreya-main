@@ -1,4 +1,4 @@
-import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js";
+import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js?v=1.6.3";
 import { MODULE_ID } from "../constants.js";
 import { getInstalledUpgradeItems } from "../data/item-upgrade-service.js?v=1.6.9";
 

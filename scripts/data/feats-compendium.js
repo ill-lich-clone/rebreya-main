@@ -6,7 +6,7 @@ import {
   FEATS_COMPENDIUM_NAME,
   GLOSSARY_COMPENDIUM_NAME,
   MODULE_ID
-} from "../constants.js?v=1.4.317";
+} from "../constants.js";
 import { bringAppToFront } from "../ui.js";
 import {
   buildNamedIconLookup,
@@ -18,10 +18,10 @@ import {
 } from "./compendium-utils.js?v=1.4.327";
 import { syncManagedDocumentsOnActiveGm } from "./managed-compendium-sync.js?v=1.4.330";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
-import { buildSlug } from "./item-classification.js?v=1.5.29";
+import { buildSlug } from "./item-classification.js?v=1.5.105";
 import { renderDescriptionMarkdown } from "./markdown-description.js";
 import { getActionReferenceDefinitions } from "./actions-compendium.js?v=1.6.22";
-import { loadGlossaryReferenceDefinitions } from "./glossary-compendium.js?v=1.4.317";
+import { loadGlossaryReferenceDefinitions } from "./glossary-compendium.js?v=1.4.330";
 import { buildCompendiumItemReferenceIndex } from "./compendium-item-reference-index.js?v=1.4.317";
 import { linkFeatDescriptionHtml } from "./feat-reference-linker.js?v=1.4.317";
 

@@ -1,5 +1,5 @@
 import { MODULE_ID } from "../constants.js";
-import { IMPLANT_REST_OPTION } from "../data/implant-service.js?v=1.6.21";
+import { IMPLANT_REST_OPTION } from "../data/implant-service.js?v=1.6.27";
 
 const HOOKS_REGISTERED_KEY = `${MODULE_ID}.longRestHooksRegistered`;
 

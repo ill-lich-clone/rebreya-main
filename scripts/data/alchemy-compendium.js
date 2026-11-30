@@ -2,7 +2,7 @@ import {
   ALCHEMY_COMPENDIUM_LABEL,
   ALCHEMY_COMPENDIUM_NAME,
   MODULE_ID
-} from "../constants.js?v=1.4.344";
+} from "../constants.js";
 import {
   ensureCompendiumFolders,
   ensurePackSidebarFolder

@@ -1,6 +1,5 @@
 import { MODULE_ID } from "../constants.js";
-import { promptImplantLoadout } from "../ui/implant-loadout-dialog.js?v=1.6.21";
-import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js";
+import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js?v=1.6.3";
 import {
   compileMechanicalImplants,
   getMechanicalImplantDefinition
@@ -730,6 +729,7 @@ export class ImplantService {
     const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2 ?? globalThis.DialogV2;
     if (typeof DialogV2?.wait !== "function") return null;
 
+    const { promptImplantLoadout } = await import("../ui/implant-loadout-dialog.js?v=1.6.21");
     return promptImplantLoadout(DialogV2, snapshot, progress);
   }
 }

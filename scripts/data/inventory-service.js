@@ -37,7 +37,7 @@ import { DurableMutationJournal } from "../application/durable-mutation-journal.
 import { WorldMutationCoordinator } from "../application/world-mutation-coordinator.js";
 import { finiteNumber as toNumber } from "../shared/foundry-values.js";
 import { buildActorInventoryWeightSnapshot, buildInventoryStorageProfile } from "./inventory-weight.js?v=1.5.94";
-import { buildDurabilitySignature, isDurabilityEligible } from "./durability-rules.js";
+import { buildDurabilitySignature, isDurabilityEligible } from "./durability-rules.js?v=1.4.195-storage-row-broken";
 import {
   getInventoryDismantleBlockReason,
   resolveInventoryDismantleMinimumQuantity,
@@ -51,9 +51,9 @@ import {
 } from "./inventory-ingress-rules.js";
 import { applyLootgenRowDurability } from "./lootgen-durability.js?v=1.4.154-corpse-storage-broken-name";
 import { applyLootgenNarrativeVariant, hasLootgenNarrative } from "./lootgen-narrative-catalog.js?v=1.4.396";
-import { formatDurabilityItemName } from "./durability-item-presentation.js?v=1.4.154-broken-item-name";
+import { formatDurabilityItemName } from "./durability-item-presentation.js?v=1.4.200-storage-broken-presentation";
 import { isJournalRecordItem } from "./journal-record-item.js?v=1.4.217-journal-record-items";
-import { isImplantItem } from "./implant-service.js?v=1.6.21";
+import { isImplantItem } from "./implant-service.js?v=1.6.27";
 import {
   buildTransportFuelInventorySnapshot,
   normalizeTransportFuelSelector

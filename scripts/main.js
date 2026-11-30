@@ -12,7 +12,7 @@ import { storageCoinRowDenomination } from "./data/storage-service.js?v=1.5.75";
 import { buildJournalRecordItemData } from "./data/journal-record-item.js?v=1.4.217-journal-record-items";
 // @rebreya-role canonical-composition-root
 import { LootgenSourceCatalog } from "./data/lootgen-source-catalog.js?v=1.6.9";
-import { MODULE_ID, MODULE_TITLE, SETTINGS_KEYS } from "./constants.js?v=1.4.397";
+import { MODULE_ID, MODULE_TITLE, SETTINGS_KEYS } from "./constants.js";
 import { escapeFoundryHtml } from "./shared/foundry-values.js";
 import { clearNamedIconCache } from "./data/compendium-utils.js?v=1.4.327";
 import {
@@ -132,7 +132,7 @@ import {
 import { DurabilityService } from "./data/durability-service.js?v=1.4.154-corpse-storage-broken-name";
 import { MapObjectTokenService } from "./data/map-object-token-service.js?v=1.4.97-map-object-token";
 import { HeroDollService, HERO_DOLL_ASSIGN_COMMAND, HERO_DOLL_NORMALIZE_COMMAND, HERO_DOLL_CLEAR_COMMAND, HERO_DOLL_PRESET_COMMAND, isValidHeroDollAssignPayload, isValidHeroDollPresetPayload } from "./data/hero-doll-service.js?v=1.5.105";
-import { ImplantService } from "./data/implant-service.js?v=1.6.21";
+import { ImplantService } from "./data/implant-service.js?v=1.6.27";
 import { CraftingService } from "./data/crafting-service.js?v=1.4.377";
 import { CraftDowntimeService } from "./data/craft-downtime-service.js?v=1.4.96-craft-calendar";
 import { ItemUpgradeService } from "./data/item-upgrade-service.js?v=1.6.9";
@@ -418,7 +418,7 @@ import {
   extendDnd5eItemTypes,
   registerDnd5eSheetExtensions,
   registerRebreyaWeaponBaseItemsFromGearPack
-} from "./integrations/dnd5e-sheet-extensions.js?v=1.6.21";
+} from "./integrations/dnd5e-sheet-extensions.js?v=1.6.27";
 import { registerHeldShieldArmorClassPatch } from "./integrations/held-shield-ac.js?v=1.5.48";
 import { registerEquipmentBonusPatches } from "./integrations/equipment-bonuses.js?v=1.5.59";
 import { registerTravelMapHooks } from "./integrations/travel-map-hooks.js?v=1.4.141-auraeffects-inactive-scene";
@@ -493,7 +493,6 @@ import {
 } from "./settings.js?v=1.6.25";
 import { buildLootgenChatContent, buildLootgenStatusContent, registerLootgenChatHooks } from "./ui/lootgen-chat.js?v=1.5.69";
 import { bringAppToFront, notifyUser, registerHandlebarsHelpers, rerenderApp } from "./ui.js";
-import { promptDurabilityOutcome } from "./ui/durability-outcome-dialog.js";
 
 const SOCKET_CHANNEL = `module.${MODULE_ID}`;
 const SOCKET_EVENT_LOOTGEN_SHOW = "lootgen-show-result";
@@ -1872,7 +1871,10 @@ export class RebreyaMainModule {
       isActiveGm: () => isActiveGmClient(globalThis.game),
       resolveUuid: (uuid) => globalThis.fromUuid?.(uuid)
     });
-    this.promptDurabilityOutcome = promptDurabilityOutcome;
+    this.promptDurabilityOutcome = async (options) => {
+      const { promptDurabilityOutcome } = await import("./ui/durability-outcome-dialog.js");
+      return promptDurabilityOutcome(options);
+    };
     this.durabilityOutcomeTasks = new Map();
     const disarmCapability = Object.freeze({});
     this.treatWoundsAdapter = new TreatWoundsDnd5eAdapter();

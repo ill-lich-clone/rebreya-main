@@ -6,13 +6,13 @@ import { applyFirearmTuning, startFirearmTuning, getFirearmTuningBonus } from ".
 import { isCombatActorActive, combatantsOf } from "./turn-group-rules.js?v=1.5.87";
 import { getFighterManeuverAutomation } from "../data/fighter-automation.js?v=1.5.70";
 import { getWeaponModAmmoConfiguration, readWeaponMods, weaponModProfileSignature } from "../data/weapon-mod-rules.js?v=1.5.23";
-import { resolveWeaponModActivity, getWeaponModGrenadeCandidate } from "../data/weapon-mod-activities.js?v=1.5.23";
+import { resolveWeaponModActivity, getWeaponModGrenadeCandidate } from "../data/weapon-mod-activities.js?v=1.5.95";
 import { evaluateWeaponModAttack, getWeaponModAimState, resolveWeaponModConditions, WEAPON_MOD_CONDITION_FIELDS, buildWeaponModTargetDecision, resolveWeaponModTargetConditions, WEAPON_MOD_TARGET_FIELDS, buildWeaponModScatterPlan, isValidWeaponModScatterDecision } from "../automation/weapon-mod-roll-modifiers.js?v=1.5.87";
 import { createStableGearDocumentId } from "../data/gear-document-ids.js";
 import { getActiveGm, isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import { MOUNTED_CHARGE_DAMAGE_COMMAND, isValidMountedToggle, isValidMountedChargeDamage } from "../infrastructure/foundry/mounted-charge-command.js?v=1.5.58";
 import { chargeMovement, mountedDamage } from "./mounted-charge-rules.js?v=1.5.58";
-import { measureStorageTokenDistance, storageTokenFootprintCenters, measureStorageGridDistance } from "../data/storage-access.js";
+import { measureStorageTokenDistance, storageTokenFootprintCenters, measureStorageGridDistance } from "../data/storage-access.js?v=1.4.197-door-trigger-target";
 import { inferRebreyaAmmunitionSubtype, inferRebreyaWeaponAmmunitionSubtype } from "../data/ammunition-types.js";
 import {
   hasActiveRepeatingShot,

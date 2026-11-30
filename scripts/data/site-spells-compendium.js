@@ -9,7 +9,7 @@
  * are removed. User-created documents are never touched (ТЗ §7.1).
  */
 import { MODULE_ID, SETTINGS_KEYS } from "../constants.js";
-import { ensureCompendiumFolders, ensurePackSidebarFolder } from "./compendium-utils.js";
+import { ensureCompendiumFolders, ensurePackSidebarFolder } from "./compendium-utils.js?v=1.4.327";
 import { buildSpellItemData, folderPathForLevel } from "./site-spell-mapper.js";
 import { SiteApiCatalogProvider } from "./catalog-providers/site-api-catalog-provider.js";
 

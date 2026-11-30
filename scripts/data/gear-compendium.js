@@ -18,7 +18,7 @@ import {
   inferHeroDollSlotGroupFromSlots,
   mapSlotGroupToHeroDollSlots,
   normalizeHeroDollSlotGroup
-} from "./item-classification.js?v=1.5.29";
+} from "./item-classification.js?v=1.5.105";
 import { createStableGearDocumentId } from "./gear-document-ids.js";
 import { getManagedIconProjection, syncManagedDocuments } from "./managed-compendium-sync.js?v=1.4.330";
 import {

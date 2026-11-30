@@ -1,5 +1,5 @@
 import { MODULE_ID } from "../constants.js";
-import { isImplantItem } from "../data/implant-service.js?v=1.6.21";
+import { isImplantItem } from "../data/implant-service.js?v=1.6.27";
 import { isTurnFlagOnlyUpdate } from "../shared/actor-update.js";
 
 const registeredHookSets = new WeakSet();
