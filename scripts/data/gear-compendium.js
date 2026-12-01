@@ -18,7 +18,7 @@ import {
   inferHeroDollSlotGroupFromSlots,
   mapSlotGroupToHeroDollSlots,
   normalizeHeroDollSlotGroup
-} from "./item-classification.js?v=1.5.105";
+} from "./item-classification.js?v=1.6.29";
 import { createStableGearDocumentId } from "./gear-document-ids.js";
 import { getManagedIconProjection, syncManagedDocuments } from "./managed-compendium-sync.js?v=1.4.330";
 import {
@@ -235,6 +235,10 @@ function parseAmmunitionSourcePack(item, classification) {
     actorWeight: roundDecimal(sourceWeight / quantity),
     actorPriceGoldEquivalent: roundDecimal(sourcePriceGoldEquivalent / quantity)
   };
+}
+
+export function getCraftGearPack(item) {
+  return parseAmmunitionSourcePack(item, classifyGearEntry(item));
 }
 
 function buildDnd5eItemPresentation(item, classification) {
@@ -1110,6 +1114,7 @@ export function createDnd5eItemData(item, folderIdByPath, iconLookup = null) {
         predominantMaterialId: item.predominantMaterialId ?? null,
         predominantMaterialName: item.predominantMaterialName ?? "",
         linkedTool: item.linkedTool ?? "",
+        ...(item.craftToolFamily ? { rebreyaToolId: item.craftToolFamily } : {}),
         value: item.value ?? "",
         priceGoldEquivalent: Number(itemPresentation.priceGoldEquivalent ?? 0),
         sourcePackQuantity: itemPresentation.sourcePack?.quantity ?? null,

@@ -24,7 +24,7 @@ import {
   inferHeroDollSlotGroupFromSlots,
   mapSlotGroupToHeroDollSlots,
   normalizeHeroDollSlotGroup
-} from "./item-classification.js?v=1.5.105";
+} from "./item-classification.js?v=1.6.29";
 import { MAGIC_ITEMS } from "../../magicItem.js?v=1.5.49";
 import { resolveMagicArmorProfile } from "./magic-armor-profile.js?v=1.5.46";
 import { SPELLCASTING_ITEM_FAMILIES, getSpellcastingItemDefinition } from "./equipment-bonuses.js?v=1.5.30";
@@ -4518,6 +4518,19 @@ export class MagicItemsCompendiumService {
       this.consoleProvider?.()?.table?.(tableRows);
     }
     return report;
+  }
+
+  getCraftCatalog() {
+    this.craftCatalog ??= normalizeMagicItems().map((item) => {
+      const spell = /^свиток-заклинания-([1-9])-го-уровня$/u.exec(item.id);
+      const cantrip = item.id === "свиток-заклинания-заговора";
+      return {
+        ...item, sourceType:"magicItem", rarity:normalizeRarity(item.rarity),
+        equipmentType:/свиток/iu.test(item.itemType + " " + item.name) ? "Свиток" : item.itemType,
+        ...(spell || cantrip ? {spellLevel:cantrip ? 0 : Number(spell[1])} : {})
+      };
+    });
+    return this.craftCatalog;
   }
 
   async getMagicItemDocument(magicItemId, fallbackName = "") {

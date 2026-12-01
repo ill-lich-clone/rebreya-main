@@ -1,5 +1,32 @@
 ﻿import { BUILTIN_DATA_PATH, DATA_SOURCE_MODES, MODULE_ID, SETTINGS_KEYS } from "../constants.js";
-import { normalizeEconomyDataset } from "./normalizer.js?v=1.5.31";
+import { normalizeEconomyDataset } from "./normalizer.js?v=1.6.29";
+import { getRebreyaCraftToolFamily } from "./rebreya-tool-proficiencies.js?v=1.6.29";
+
+export function expandRankedTools(gear = [], rankPrices = []) {
+  const existingIds = new Set(gear.map((row) => row.id));
+  const added = [];
+  const authored = gear.map((row) => {
+    const family = getRebreyaCraftToolFamily(row.id);
+    if (!family) return row;
+    if (row.rank === 0) {
+      for (let rank = 1; rank <= 9; rank += 1) {
+        const id = row.id.replace(/-0-y-rang$/u, `-${rank}-y-rang`);
+        const price = rankPrices[rank];
+        if (existingIds.has(id) || !Number.isFinite(price) || price <= 0) continue;
+        existingIds.add(id);
+        added.push({
+          ...row, id, rank, craftToolFamily: family,
+          name: row.name.replace(/\s+0-й ранг$/u, ` ${rank}-й ранг`),
+          priceText: `${price} зм`, priceValue: price, priceDenomination: "gp",
+          priceGoldEquivalent: price, value: String(price * 2),
+          foundryFolder: `Инструменты/${rank}-й ранг`
+        });
+      }
+    }
+    return { ...row, craftToolFamily: family };
+  });
+  return [...authored, ...added];
+}
 
 const LEGACY_IMPLANT_ID_BY_SOURCE_NAME = Object.freeze({
   "Настроенные сервопривод": "nastroennye-servoprivody",
@@ -192,7 +219,7 @@ async function fetchJson(path, { optional = false } = {}) {
 
 async function loadFromBasePath(basePath) {
   const normalizedBasePath = trimTrailingSlash(basePath);
-  const [goods, regions, cities, reference, materials, gear, alchemyProducts, implants, upgrades] = await Promise.all([
+  const [goods, regions, cities, reference, materials, gear, alchemyProducts, implants, upgrades, toolRanks] = await Promise.all([
     fetchJson(`${normalizedBasePath}/goods.json`),
     fetchJson(`${normalizedBasePath}/regions.json`),
     fetchJson(`${normalizedBasePath}/cities.json`),
@@ -201,7 +228,8 @@ async function loadFromBasePath(basePath) {
     fetchJson(`${normalizedBasePath}/gear.json`, { optional: true }),
     fetchJson(`${normalizedBasePath}/alchemy-products.json`, { optional: true }),
     fetchJson(`${normalizedBasePath}/implants.json`, { optional: true }),
-    fetchJson(`${normalizedBasePath}/upgrades.json`, { optional: true })
+    fetchJson(`${normalizedBasePath}/upgrades.json`, { optional: true }),
+    fetchJson(`${BUILTIN_DATA_PATH}/craft-tool-ranks.json`, { optional: true })
   ]);
 
   return normalizeEconomyDataset({
@@ -210,7 +238,7 @@ async function loadFromBasePath(basePath) {
     cities,
     reference,
     materials: Array.isArray(materials) ? materials : [],
-    gear: mergeGearCatalogExtensions(gear, { implants, upgrades }),
+    gear: expandRankedTools(mergeGearCatalogExtensions(gear, { implants, upgrades }), toolRanks ?? []),
     alchemyProducts: Array.isArray(alchemyProducts) ? alchemyProducts : [],
     source: {
       basePath: normalizedBasePath,

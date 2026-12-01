@@ -1,0 +1,968 @@
+{
+  "bonuses": [
+    {
+      "id": "creator-hand",
+      "label": "Рука творца",
+      "operation": "add",
+      "source": "classLevel",
+      "value": 0.5,
+      "key": "craftsman-v01",
+      "roundDown": true,
+      "min": 1,
+      "feature": "creator-hand"
+    },
+    {
+      "id": "tool-rank",
+      "label": "Ранг инструментов",
+      "operation": "add",
+      "source": "toolRank",
+      "value": 1,
+      "table": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        2,
+        2,
+        3,
+        3
+      ]
+    },
+    {
+      "id": "workshop-rank",
+      "label": "Ранг мастерской",
+      "operation": "add",
+      "source": "workshopRank",
+      "value": 1,
+      "table": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        2,
+        2
+      ]
+    },
+    {
+      "id": "god-hand",
+      "label": "Рука Бога",
+      "operation": "add",
+      "source": "constant",
+      "value": 5,
+      "implant": "ruka-boga"
+    },
+    {
+      "id": "war-architect",
+      "label": "Архитектор Войны",
+      "operation": "multiply",
+      "source": "constant",
+      "value": 2,
+      "feature": "war-architect"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "ordinary",
+      "label": "Обычное снаряжение",
+      "revision": 1,
+      "priority": 0,
+      "match": {
+        "sourceType": "gear",
+        "excludeCategories": [
+          "Огнестрельное оружие",
+          "Обвес",
+          "Обвесы",
+          "Боеприпасы",
+          "Боеприпас",
+          "Инструменты",
+          "Имплант",
+          "Усовершенствование",
+          "Зелье",
+          "Взрывчатка",
+          "Конструкт"
+        ]
+      },
+      "rate": {
+        "unit": "day",
+        "gold": 5,
+        "multiplier": 1
+      },
+      "goal": {
+        "kind": "price",
+        "multiplier": 1
+      },
+      "cost": {
+        "kind": "materials",
+        "fraction": 0.5
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true
+      },
+      "commonBonuses": true,
+      "minimumMinutes": 30,
+      "materialVariants": {
+        "laty": [
+          "zhelezo"
+        ]
+      }
+    },
+    {
+      "id": "firearm",
+      "label": "Огнестрел и обвесы",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "gear",
+        "categories": [
+          "Огнестрельное оружие",
+          "Обвес",
+          "Обвесы"
+        ]
+      },
+      "rate": {
+        "unit": "day",
+        "gold": 5,
+        "multiplier": 5
+      },
+      "goal": {
+        "kind": "price",
+        "multiplier": 1
+      },
+      "cost": {
+        "kind": "materials",
+        "fraction": 0.5
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true,
+        "blueprint": true
+      },
+      "commonBonuses": true,
+      "bonuses": [
+        {
+          "id": "firearm-proficiency",
+          "label": "Владение предметом",
+          "operation": "goal",
+          "source": "constant",
+          "value": 0.5,
+          "itemProficiency": true
+        }
+      ]
+    },
+    {
+      "id": "ammo",
+      "label": "Боеприпасы",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "gear",
+        "categories": [
+          "Боеприпасы",
+          "Боеприпас"
+        ]
+      },
+      "rate": {
+        "unit": "day",
+        "gold": 5,
+        "multiplier": 1
+      },
+      "goal": {
+        "kind": "price",
+        "multiplier": 1
+      },
+      "cost": {
+        "kind": "materials",
+        "fraction": 0.5
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true
+      },
+      "commonBonuses": true,
+      "bonuses": [
+        {
+          "id": "cartridge-rate",
+          "label": "Создатель патронов",
+          "operation": "multiply",
+          "source": "constant",
+          "value": 24,
+          "feature": "cartridge-maker"
+        },
+        {
+          "id": "cartridge-goal",
+          "label": "Создатель патронов",
+          "operation": "goal",
+          "source": "constant",
+          "value": 0.5,
+          "feature": "cartridge-maker"
+        },
+        {
+          "id": "ammo-proficiency",
+          "label": "Владение предметом",
+          "operation": "goal",
+          "source": "constant",
+          "value": 0.5,
+          "itemProficiency": true
+        }
+      ]
+    },
+    {
+      "id": "tools",
+      "label": "Ремесленные инструменты",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "gear",
+        "categories": [
+          "Инструменты"
+        ]
+      },
+      "rate": {
+        "unit": "hour",
+        "gold": 100,
+        "multiplier": 1
+      },
+      "goal": {
+        "kind": "price",
+        "multiplier": 1
+      },
+      "cost": {
+        "kind": "materials",
+        "fraction": 0.5
+      },
+      "requirements": {
+        "tool": "recipe",
+        "rankOffset": -1
+      },
+      "commonBonuses": true
+    },
+    {
+      "id": "magic-home",
+      "label": "Магический предмет · домашний способ",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "magicItem",
+        "excludeCategories": [
+          "Свиток",
+          "Родовой предмет"
+        ]
+      },
+      "rate": {
+        "unit": "day",
+        "gold": 5,
+        "multiplier": 5
+      },
+      "goal": {
+        "kind": "rarity",
+        "rarities": {
+          "common": {
+            "gold": 50,
+            "level": 3,
+            "rank": 2
+          },
+          "uncommon": {
+            "gold": 250,
+            "level": 5,
+            "rank": 3
+          },
+          "rare": {
+            "gold": 2500,
+            "level": 7,
+            "rank": 5
+          },
+          "veryRare": {
+            "gold": 25000,
+            "level": 13,
+            "rank": 7
+          },
+          "legendary": {
+            "gold": 250000,
+            "level": 17,
+            "rank": 9
+          }
+        }
+      },
+      "cost": {
+        "kind": "gold",
+        "fraction": 1
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true,
+        "blueprint": true,
+        "spell": true
+      },
+      "commonBonuses": true
+    },
+    {
+      "id": "magic-soul",
+      "label": "Магический предмет · опыт души",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "magicItem"
+      },
+      "rate": {
+        "unit": "day",
+        "gold": 5,
+        "multiplier": 5
+      },
+      "goal": {
+        "kind": "rarity",
+        "rarities": {
+          "common": {
+            "gold": 50,
+            "level": 3,
+            "rank": 2
+          },
+          "uncommon": {
+            "gold": 250,
+            "level": 5,
+            "rank": 3
+          },
+          "rare": {
+            "gold": 2500,
+            "level": 7,
+            "rank": 5
+          },
+          "veryRare": {
+            "gold": 25000,
+            "level": 13,
+            "rank": 7
+          },
+          "legendary": {
+            "gold": 250000,
+            "level": 17,
+            "rank": 9
+          }
+        }
+      },
+      "cost": {
+        "kind": "gold",
+        "fraction": 1,
+        "experienceFractions": {
+          "common": 1,
+          "uncommon": 1,
+          "rare": 1,
+          "veryRare": 0.5
+        }
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true,
+        "blueprint": true,
+        "spell": true
+      },
+      "commonBonuses": true,
+      "mode": "preview",
+      "rarityMultipliers": {
+        "common": 2,
+        "uncommon": 4,
+        "rare": 20,
+        "veryRare": 100
+      }
+    },
+    {
+      "id": "magic-scroll",
+      "label": "Свиток",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "magicItem",
+        "categories": [
+          "Свиток"
+        ]
+      },
+      "rate": {
+        "unit": "day",
+        "gold": 5,
+        "multiplier": 5
+      },
+      "goal": {
+        "kind": "fixed",
+        "spellLevels": [
+          {
+            "days": 1,
+            "gold": 15
+          },
+          {
+            "days": 1,
+            "gold": 20
+          },
+          {
+            "days": 3,
+            "gold": 140
+          },
+          {
+            "days": 5,
+            "gold": 200
+          },
+          {
+            "days": 7,
+            "gold": 1400
+          },
+          {
+            "days": 9,
+            "gold": 2000
+          },
+          {
+            "days": 12,
+            "gold": 8000
+          },
+          {
+            "days": 15,
+            "gold": 17000
+          },
+          {
+            "days": 20,
+            "gold": 30000
+          },
+          {
+            "days": 30,
+            "gold": 60000
+          }
+        ]
+      },
+      "cost": {
+        "kind": "gold",
+        "fraction": 1
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true,
+        "blueprint": true,
+        "spell": true
+      },
+      "commonBonuses": true,
+      "mode": "preview"
+    },
+    {
+      "id": "magic-ancestral",
+      "label": "Родовой предмет",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "reference",
+        "categories": [
+          "Родовой предмет"
+        ]
+      },
+      "rate": {
+        "unit": "day",
+        "gold": 5,
+        "multiplier": 5
+      },
+      "goal": {
+        "kind": "price",
+        "multiplier": 1
+      },
+      "cost": {
+        "kind": "gold",
+        "fraction": 1
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true,
+        "blueprint": true,
+        "spell": true
+      },
+      "commonBonuses": true,
+      "mode": "preview",
+      "references": [
+        {
+          "id": "ancestral-1",
+          "label": "Родовой предмет · уровень 1",
+          "category": "Родовой предмет",
+          "gold": 300,
+          "tool": "Кузнеца",
+          "timeMultiplier": 1
+        },
+        {
+          "id": "ancestral-2",
+          "label": "Родовой предмет · уровень 2",
+          "category": "Родовой предмет",
+          "gold": 500,
+          "tool": "Кузнеца",
+          "timeMultiplier": 2
+        },
+        {
+          "id": "ancestral-3",
+          "label": "Родовой предмет · уровень 3",
+          "category": "Родовой предмет",
+          "gold": 1000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 2
+        },
+        {
+          "id": "ancestral-4",
+          "label": "Родовой предмет · уровень 4",
+          "category": "Родовой предмет",
+          "gold": 2000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 2.5
+        },
+        {
+          "id": "ancestral-5",
+          "label": "Родовой предмет · уровень 5",
+          "category": "Родовой предмет",
+          "gold": 5000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 5
+        },
+        {
+          "id": "ancestral-6",
+          "label": "Родовой предмет · уровень 6",
+          "category": "Родовой предмет",
+          "gold": 10000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 5
+        },
+        {
+          "id": "ancestral-7",
+          "label": "Родовой предмет · уровень 7",
+          "category": "Родовой предмет",
+          "gold": 15000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 5
+        },
+        {
+          "id": "ancestral-8",
+          "label": "Родовой предмет · уровень 8",
+          "category": "Родовой предмет",
+          "gold": 25000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 8
+        },
+        {
+          "id": "ancestral-9",
+          "label": "Родовой предмет · уровень 9",
+          "category": "Родовой предмет",
+          "gold": 50000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 10
+        },
+        {
+          "id": "ancestral-10",
+          "label": "Родовой предмет · уровень 10",
+          "category": "Родовой предмет",
+          "gold": 100000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 16
+        },
+        {
+          "id": "ancestral-11",
+          "label": "Родовой предмет · уровень 11",
+          "category": "Родовой предмет",
+          "gold": 250000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 20
+        },
+        {
+          "id": "ancestral-12",
+          "label": "Родовой предмет · уровень 12",
+          "category": "Родовой предмет",
+          "gold": 500000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 32
+        },
+        {
+          "id": "ancestral-13",
+          "label": "Родовой предмет · уровень 13",
+          "category": "Родовой предмет",
+          "gold": 2000000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 64
+        },
+        {
+          "id": "ancestral-14",
+          "label": "Родовой предмет · уровень 14",
+          "category": "Родовой предмет",
+          "gold": 5000000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 125
+        },
+        {
+          "id": "ancestral-15",
+          "label": "Родовой предмет · уровень 15",
+          "category": "Родовой предмет",
+          "gold": 50000000,
+          "tool": "Кузнеца",
+          "timeMultiplier": 1,
+          "note": "Для 15-го уровня в таблице не указан коэффициент."
+        }
+      ]
+    },
+    {
+      "id": "implant",
+      "label": "Имплант",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "gear",
+        "categories": [
+          "Имплант"
+        ]
+      },
+      "rate": {
+        "unit": "day",
+        "gold": 5,
+        "multiplier": 1
+      },
+      "goal": {
+        "kind": "price",
+        "multiplier": 1
+      },
+      "cost": {
+        "kind": "materials",
+        "fraction": 0.5
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true
+      },
+      "commonBonuses": true,
+      "mode": "preview"
+    },
+    {
+      "id": "construct",
+      "label": "Конструкт",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "reference",
+        "categories": [
+          "Конструкт"
+        ]
+      },
+      "rate": {
+        "unit": "day",
+        "gold": 5,
+        "multiplier": 1
+      },
+      "goal": {
+        "kind": "price",
+        "multiplier": 1
+      },
+      "cost": {
+        "kind": "none"
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true
+      },
+      "commonBonuses": true,
+      "mode": "preview",
+      "references": [
+        {
+          "id": "construct-0",
+          "label": "Конструкт · ранг 0",
+          "category": "Конструкт",
+          "rank": 0,
+          "gold": 90,
+          "tool": "Жестянщика",
+          "costs": [
+            {
+              "label": "Материалы",
+              "gold": 60
+            },
+            {
+              "label": "Ядро души",
+              "gold": 25
+            }
+          ]
+        },
+        {
+          "id": "construct-1",
+          "label": "Конструкт · ранг 1",
+          "category": "Конструкт",
+          "rank": 1,
+          "gold": 120,
+          "tool": "Жестянщика",
+          "costs": [
+            {
+              "label": "Материалы",
+              "gold": 180
+            },
+            {
+              "label": "Ядро души",
+              "gold": 50
+            }
+          ]
+        },
+        {
+          "id": "construct-2",
+          "label": "Конструкт · ранг 2",
+          "category": "Конструкт",
+          "rank": 2,
+          "gold": 300,
+          "tool": "Жестянщика",
+          "costs": [
+            {
+              "label": "Материалы",
+              "gold": 200
+            },
+            {
+              "label": "Ядро души",
+              "gold": 100
+            }
+          ]
+        },
+        {
+          "id": "construct-3",
+          "label": "Конструкт · ранг 3",
+          "category": "Конструкт",
+          "rank": 3,
+          "gold": 1200,
+          "tool": "Жестянщика",
+          "costs": [
+            {
+              "label": "Материалы",
+              "gold": 800
+            },
+            {
+              "label": "Ядро души",
+              "gold": 200
+            }
+          ]
+        },
+        {
+          "id": "construct-4",
+          "label": "Конструкт · ранг 4",
+          "category": "Конструкт",
+          "rank": 4,
+          "gold": 2250,
+          "tool": "Жестянщика",
+          "costs": [
+            {
+              "label": "Материалы",
+              "gold": 250
+            },
+            {
+              "label": "Ядро души",
+              "gold": 500
+            }
+          ]
+        },
+        {
+          "id": "construct-5",
+          "label": "Конструкт · ранг 5",
+          "category": "Конструкт",
+          "rank": 5,
+          "gold": 3250,
+          "tool": "Жестянщика",
+          "costs": [
+            {
+              "label": "Материалы",
+              "gold": 250
+            },
+            {
+              "label": "Ядро души",
+              "gold": 2500
+            }
+          ]
+        },
+        {
+          "id": "construct-6",
+          "label": "Конструкт · ранг 6",
+          "category": "Конструкт",
+          "rank": 6,
+          "gold": 15000,
+          "tool": "Жестянщика",
+          "costs": [
+            {
+              "label": "Материалы",
+              "gold": 5000
+            },
+            {
+              "label": "Ядро души",
+              "gold": 6000
+            }
+          ]
+        },
+        {
+          "id": "construct-7",
+          "label": "Конструкт · ранг 7",
+          "category": "Конструкт",
+          "rank": 7,
+          "gold": 26000,
+          "tool": "Жестянщика",
+          "costs": [
+            {
+              "label": "Материалы",
+              "gold": 14000
+            },
+            {
+              "label": "Ядро души",
+              "gold": 15000
+            }
+          ]
+        },
+        {
+          "id": "construct-8",
+          "label": "Конструкт · ранг 8",
+          "category": "Конструкт",
+          "rank": 8,
+          "gold": 60000,
+          "tool": "Жестянщика",
+          "costs": [
+            {
+              "label": "Материалы",
+              "gold": 40000
+            },
+            {
+              "label": "Ядро души",
+              "gold": 20000
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "upgrade",
+      "label": "Усовершенствование",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "gear",
+        "categories": [
+          "Усовершенствование"
+        ]
+      },
+      "rate": {
+        "unit": "day",
+        "gold": 5,
+        "multiplier": 25
+      },
+      "goal": {
+        "kind": "price",
+        "multiplier": 1
+      },
+      "cost": {
+        "kind": "materials",
+        "fraction": 0.5
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true
+      },
+      "commonBonuses": true,
+      "mode": "upgrade",
+      "bonuses": [
+        {
+          "id": "advanced-upgrade",
+          "label": "Продвинутое усовершенствование",
+          "operation": "multiply",
+          "source": "constant",
+          "value": 2,
+          "feature": "advanced-upgrade"
+        },
+        {
+          "id": "smith-upgrade",
+          "label": "Ухищрения создателя",
+          "operation": "multiply",
+          "source": "constant",
+          "value": 2,
+          "feature": "smith-upgrade"
+        }
+      ]
+    },
+    {
+      "id": "alchemy",
+      "label": "Алхимия",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "gear",
+        "categories": [
+          "Зелье"
+        ]
+      },
+      "rate": {
+        "unit": "day",
+        "gold": 5,
+        "multiplier": 5
+      },
+      "goal": {
+        "kind": "price",
+        "multiplier": 1
+      },
+      "cost": {
+        "kind": "materials",
+        "fraction": 0.5
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true
+      },
+      "commonBonuses": true,
+      "mode": "alchemy",
+      "minimumMinutes": 480
+    },
+    {
+      "id": "repair",
+      "label": "Починка",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "repair"
+      },
+      "rate": {
+        "unit": "hour",
+        "gold": 5
+      },
+      "goal": {
+        "kind": "price",
+        "multiplier": 0.25
+      },
+      "cost": {
+        "kind": "gold",
+        "fraction": 0.25
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true
+      },
+      "commonBonuses": true,
+      "mode": "preview"
+    },
+    {
+      "id": "explosive",
+      "label": "Взрывчатка",
+      "revision": 1,
+      "priority": 10,
+      "match": {
+        "sourceType": "gear",
+        "categories": [
+          "Взрывчатка"
+        ]
+      },
+      "rate": {
+        "unit": "day",
+        "gold": 5,
+        "multiplier": 1
+      },
+      "goal": {
+        "kind": "price",
+        "multiplier": 1
+      },
+      "cost": {
+        "kind": "materials",
+        "fraction": 0.5
+      },
+      "requirements": {
+        "tool": "recipe",
+        "workshop": true
+      },
+      "commonBonuses": true,
+      "mode": "preview"
+    }
+  ]
+}

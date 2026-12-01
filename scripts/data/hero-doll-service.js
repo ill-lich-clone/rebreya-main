@@ -1,6 +1,6 @@
 import { MODULE_ID, REBREYA_GROUP_FLAGS } from "../constants.js";
 import { isMechanizedClothing } from "./mechanized-clothing.js?v=1.5.29";
-import { getHeroDollBackSlots, getHeroDollSlots, inferHeroDollSlotsFromName, normalizeHeroDollSlots } from "./item-classification.js?v=1.5.105";
+import { getHeroDollBackSlots, getHeroDollSlots, inferHeroDollSlotsFromName, normalizeHeroDollSlots } from "./item-classification.js?v=1.6.29";
 
 import { ItemInstanceWorkflow, itemInstanceFingerprint } from "../application/item-instance-workflow.js?v=1.5.105";
 import { ItemInstanceDocuments } from "../infrastructure/foundry/item-instance-documents.js?v=1.5.10";

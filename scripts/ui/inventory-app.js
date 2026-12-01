@@ -1,5 +1,6 @@
 import { planItemInstanceMutation } from "../data/item-instance-rules.js?v=1.4.379";
 import { ReputationPanel } from "./reputation-panel.js?v=1.4.251";
+import { InventoryCraftingView } from "./inventory-crafting-view.js";
 import { MODULE_ID } from "../constants.js";
 import { canViewItem } from "../infrastructure/foundry/item-source-resolver.js?v=1.4.377";
 import { getPlantExtractionData } from "../data/alchemy-extraction-service.js";
@@ -5244,7 +5245,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
             workshopLabel: request.craftProject?.ownedWorkshop === true ? "Собственная" : "Городская"
           };
         });
-      const craftProjects = (craftSnapshot.projects ?? []).map((project) => {
+      const craftProjects = (craftSnapshot.projects ?? []).filter((project) => !project.queueOrder).map((project) => {
         const targetGold = Math.max(0, toNumber(project.targetGold, 0));
         const progressGold = Math.max(0, toNumber(project.progressGold, 0));
         const progressPercent = targetGold > 0
@@ -5644,10 +5645,10 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
         expectedFromIsoDate,
         processDowntime: true,
         processSupplies,
-        processDailyCycles: processSupplies,
+        processDailyCycles: true,
         consumeSupplies: processSupplies,
         applyEnergy: processSupplies,
-        processCraft: processSupplies,
+        processCraft: true,
         refreshApps: false,
         reason: "calendar-ui"
       };
@@ -7065,6 +7066,13 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.renderListenersAbortController?.abort();
     this.renderListenersAbortController = new AbortController();
     const listenerOptions = { signal: this.renderListenersAbortController.signal };
+    const craftPanel = element.querySelector("[data-craft-order-panel]");
+    if (craftPanel && this.moduleApi.getCraftOrderOptions) {
+      this.craftingView ??= new InventoryCraftingView(this.moduleApi);
+      void this.craftingView.bind(craftPanel, listenerOptions).catch((error) => {
+        if (!listenerOptions.signal.aborted) craftPanel.textContent = error.message;
+      });
+    }
 
     element.querySelectorAll(".is-drop-target-ready").forEach((node) => {
       node.classList.remove("is-drop-target-ready");

@@ -21,7 +21,7 @@ import {
   prepareCompendiumBadgeImages
 } from "./data/icon-badge-build.js?v=1.4.330";
 import { setManagedIconProjection } from "./data/managed-compendium-sync.js?v=1.4.330";
-import { COMPENDIUM_SYNC_GROUPS } from "./data/compendium-sync-groups.js?v=1.6.22";
+import { COMPENDIUM_SYNC_GROUPS } from "./data/compendium-sync-groups.js?v=1.6.29";
 import {
   COMPENDIUM_CHECKPOINT_SETTING,
   compendiumFingerprint,
@@ -31,16 +31,17 @@ import { MaterialsCompendiumService } from "./data/materials-compendium.js?v=1.6
 import { applyItemCompendiumBanners } from "./data/item-compendium-banners.js?v=1.5.95";
 import { syncHolyWeaponSpells } from "./data/holy-weapon-spell-item.js?v=1.5.95";
 import { registerHolyWeaponHooks } from "./integrations/holy-weapon-hooks.js?v=1.5.95";
-import { GearCompendiumService } from "./data/gear-compendium.js?v=1.5.95";
+import { GearCompendiumService } from "./data/gear-compendium.js?v=1.6.29";
 import { AlchemyCompendiumService } from "./data/alchemy-compendium.js?v=1.5.72";
 import { AlchemyCraftingService, registerAlchemyCraftingSettings } from "./data/alchemy-crafting-service.js?v=1.5.72";
 import { alchemyCraftCommand, registerAlchemyCraftingCommands } from "./application/alchemy-crafting-commands.js?v=1.5.71";
+import { registerCraftingCommands } from "./application/crafting-commands.js";
 import { AlchemyExtractionService } from "./data/alchemy-extraction-service.js";
 import { ALCHEMY_EXTRACTION_COMMAND, registerAlchemyExtractionCommands } from "./application/alchemy-extraction-commands.js";
 import { AlchemyReagentService, registerAlchemyReagentSettings } from "./data/alchemy-reagent-service.js?v=1.5.72";
 import { repairWorldAmmunitionCompatibility } from "./data/ammunition-compatibility.js?v=1.5.31";
 import { repairDfredsExhaustionIcons } from "./integrations/dfreds-exhaustion-icons.js?v=1.5.69";
-import { MagicItemsCompendiumService } from "./data/magic-items-compendium.js?v=1.6.22";
+import { MagicItemsCompendiumService } from "./data/magic-items-compendium.js?v=1.6.29";
 import { FeatsCompendiumService, repairOwnedHardySpirit, syncOwnedHardySpirit } from "./data/feats-compendium.js?v=1.6.25";
 import { GlossaryCompendiumService } from "./data/glossary-compendium.js?v=1.4.330";
 import { BackgroundsCompendiumService } from "./data/backgrounds-compendium.js?v=1.4.330";
@@ -63,7 +64,7 @@ import { ensureWorldShieldSpell } from "./data/shield-spell-item.js?v=1.5.102";
 import { ActionsCompendiumService } from "./data/actions-compendium.js?v=1.6.22";
 import { DowntimeCompendiumService } from "./data/downtime-compendium.js?v=1.4.330";
 import { FeatChoiceAutomationService, registerFeatChoiceAutomationHooks } from "./automation/feat-choice-service.js";
-import { EconomyRepository } from "./data/repository.js?v=1.6.0";
+import { EconomyRepository } from "./data/repository.js?v=1.6.29";
 import { TraderService, normalizeTraderState } from "./data/trader-service.js?v=1.5.49";
 import { TradeTransactionService } from "./features/trading/trade-transaction-service.js";
 import { PurchaseBasketService } from "./features/trading/purchase-basket-service.js";
@@ -116,7 +117,7 @@ import {
   SOCKET_EVENT_INVENTORY_SOURCE_DEPLETION_RESULT,
   SOCKET_EVENT_INVENTORY_ITEM_ACTION_REQUEST,
   SOCKET_EVENT_INVENTORY_ITEM_ACTION_RESULT
-} from "./data/inventory-service.js?v=1.6.21";
+} from "./data/inventory-service.js?v=1.6.29";
 import {
   InventoryIngressRuleCompilerCache,
   normalizeInventoryIngressRule
@@ -133,7 +134,7 @@ import { DurabilityService } from "./data/durability-service.js?v=1.4.154-corpse
 import { MapObjectTokenService } from "./data/map-object-token-service.js?v=1.4.97-map-object-token";
 import { HeroDollService, HERO_DOLL_ASSIGN_COMMAND, HERO_DOLL_NORMALIZE_COMMAND, HERO_DOLL_CLEAR_COMMAND, HERO_DOLL_PRESET_COMMAND, isValidHeroDollAssignPayload, isValidHeroDollPresetPayload } from "./data/hero-doll-service.js?v=1.5.105";
 import { ImplantService } from "./data/implant-service.js?v=1.6.27";
-import { CraftingService } from "./data/crafting-service.js?v=1.4.377";
+import { CraftingService } from "./data/crafting-service.js?v=1.6.29";
 import { CraftDowntimeService } from "./data/craft-downtime-service.js?v=1.4.96-craft-calendar";
 import { ItemUpgradeService } from "./data/item-upgrade-service.js?v=1.6.9";
 import { SpikedTrimService, registerSpikedTrimHooks } from "./combat/spiked-trim-service.js?v=1.6.20";
@@ -152,7 +153,7 @@ import { DISARM_ACTIONS, isValidDisarmPayload, authorizeDisarmSender } from "./i
 import { resolveDisarmSelection, promptDisarm, promptDisarmBaseline, buildDisarmChatContent, bindDisarmChat } from "./ui/disarm-dialog.js?v=1.4.281";
 import { REPUTATION_UPDATE_COMMAND, isValidReputationPayload, authorizeReputationUpdate } from "./infrastructure/foundry/reputation-command-contract.js?v=1.4.251";
 import { GROUP_CALENDAR_PATCH_COMMAND, CalendarService } from "./data/calendar-service.js?v=1.5.90";
-import { CalendarTransitionCoordinator } from "./data/calendar-transition-coordinator.js?v=1.4.377";
+import { CalendarTransitionCoordinator } from "./data/calendar-transition-coordinator.js?v=1.6.29";
 import { PrivilegedMutationGateway } from "./application/privileged-mutation-gateway.js?v=1.5.3";
 import {
   EXCLUSIVE_MUTATION_SCHEDULING,
@@ -490,7 +491,7 @@ import {
   SOCKET_EVENT_SET_SETTING_RESULT,
   handleSettingsUpdateSocketResponse,
   registerSettings
-} from "./settings.js?v=1.6.25";
+} from "./settings.js?v=1.6.29";
 import { buildLootgenChatContent, buildLootgenStatusContent, registerLootgenChatHooks } from "./ui/lootgen-chat.js?v=1.5.69";
 import { bringAppToFront, notifyUser, registerHandlebarsHelpers, rerenderApp } from "./ui.js";
 
@@ -1730,7 +1731,7 @@ export class RebreyaMainModule {
       confirm: async (preview) => {
         const moduleVersion = game.modules.get(MODULE_ID)?.version ?? "0";
         const { promptInventoryIngressConfirmation } = await import(
-          "./ui/inventory-app.js?v=1.6.26"
+          "./ui/inventory-app.js?v=1.6.29"
         );
         return promptInventoryIngressConfirmation(preview);
       }
@@ -2088,6 +2089,7 @@ export class RebreyaMainModule {
         this.#applyTraderMonthlyReset(monthResetCount, reason, executionContext)
       ),
       processDayCycles: (days, options) => this.#runDayCycles(days, options),
+      replayNoSupplyDayCycles: true,
       refreshApps: (executionContext) => this.#refreshAppsByCalendarTransition(executionContext),
       refreshSmallTime: (executionContext) => this.#refreshSmallTimeByCalendarTransition(executionContext),
       activityProcessor: (slot, executionContext) => (
@@ -2672,6 +2674,7 @@ export class RebreyaMainModule {
     registerAlchemyBombSocketCommand(this);
     registerAlchemyReagentSocketCommand(this.privilegedMutationGateway, this.alchemyReagentService);
     registerAlchemyCraftingCommands(this.privilegedMutationGateway, this.alchemyCraftingService);
+    registerCraftingCommands(this.privilegedMutationGateway, this.craftingService);
     registerAlchemyExtractionCommands(this.privilegedMutationGateway, this.alchemyExtractionService);
     registerTransportInstanceCommands(this.socketCommandBus, this.transportInstanceService);
     const authorizeGroup = (payload, { sender }) => this.#canSenderManageGroup(sender, payload.groupActorId);
@@ -7419,6 +7422,22 @@ export class RebreyaMainModule {
     return this.craftDowntimeService.getSnapshot(options);
   }
 
+  getCraftOrderOptions(options = {}) {
+    return this.craftingService.getCraftOrderOptions(options);
+  }
+
+  getCraftOrderQuote(input, draftProfile) {
+    return this.craftingService.getCraftOrderQuote(input, draftProfile);
+  }
+
+  mutateCraftRules(action, intent, options) {
+    return this.privilegedMutationGateway.mutate("craft.rules." + action, intent, options);
+  }
+
+  mutateCraftOrder(action, intent, options) {
+    return this.privilegedMutationGateway.mutate("craft.order." + action, intent, options);
+  }
+
   async getCraftApprovalQuote(input = {}) {
     return this.craftDowntimeService.getApprovalQuote(input);
   }
@@ -7677,15 +7696,21 @@ export class RebreyaMainModule {
       waterShortage: 0
     });
 
-    return {
-      days: safeDays,
-      supplies,
-      supplyTotals,
-      craft: {
-        completed: [],
-        completedCount: 0
+    const completed = [];
+    if (!consumeSupplies && options.processCraft !== false) {
+      const downtimeByDate = new Map((options.processedDowntime ?? []).map((entry) => [entry.isoDate, entry]));
+      for (const isoDate of options.crossedDates ?? []) {
+        guard?.();
+        const downtime = downtimeByDate.get(isoDate);
+        if (downtime?.status === "reconciliation-required") throw new Error("Крафт ожидает завершения простоя за " + isoDate + ".");
+        const day = await this.craftingService.processCraftQueueDate({
+          groupId, isoDate, transitionId, processedSlots: downtime?.slots ?? [], guard
+        });
+        completed.push(...day.completed);
       }
-    };
+    }
+
+    return { days:safeDays, supplies, supplyTotals, craft:{completed, completedCount:completed.length} };
   }
 
   async #refreshAppsByCalendarTransition(executionContext = {}) {
@@ -8509,7 +8534,7 @@ export class RebreyaMainModule {
 
   async openInventoryApp(options = {}) {
     try {
-      const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.26");
+      const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.29");
 
       const secondary = options?.newWindow === true;
       const viewKey = "full:secondary";
@@ -8566,7 +8591,7 @@ export class RebreyaMainModule {
     }
 
     const moduleVersion = game.modules?.get?.(MODULE_ID)?.version ?? "1.4.67";
-    const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.26");
+    const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.29");
     const app = new InventoryApp(this, {
       groupActorId: normalizedGroupActorId,
       rootFolderId: normalizedFolderId,

@@ -1,5 +1,6 @@
 import { consumeTreatWoundsKitOnce } from "../application/treat-wounds-kit-consumption.js?v=1.4.372";
 import { getAlchemyAspectKind } from "./alchemy-aspects.js";
+import { getRebreyaCraftToolFamily } from "./rebreya-tool-proficiencies.js?v=1.6.29";
 import { preserveItemSourceUuid } from "./item-source-reference.js?v=1.4.377";
 import { getEquipmentSize, isEquipmentSize } from "./equipment-size-rules.js?v=1.4.393";
 import {
@@ -373,12 +374,21 @@ function normalizeCraftResourceRequest(value = {}, { requireProjectId = true } =
     throw new Error("Base raw material ID is required for reservation quantity.");
   }
 
+  const ingredients = (Array.isArray(source.ingredients) ? source.ingredients : []).map(({ materialId, quantity }) => {
+    const sourceId = cleanId(materialId);
+    if (!sourceId) throw new Error("Craft ingredient requires a material ID.");
+    return { materialId: sourceId, quantity: requireCraftQuantity(quantity, "Ingredient quantity") };
+  });
+  const currencyCopper = Number(source.currencyCopper ?? 0);
+  if (!Number.isSafeInteger(currencyCopper) || currencyCopper < 0) throw new Error("Invalid craft currency cost.");
   return {
     projectId,
     predominantMaterialId,
     predominantMaterialLb,
     baseRawMaterialId,
     baseRawQuantity,
+    ...(ingredients.length ? { ingredients } : {}),
+    ...(currencyCopper ? { currencyCopper } : {}),
     ...(nested.materialAccountingVersion === 2 || source.materialAccountingVersion === 2 ? {
       materialAccountingVersion: 2,
       predominantUnitWeightLb: Number(nested.predominantUnitWeightLb ?? source.predominantUnitWeightLb),
@@ -403,6 +413,12 @@ function normalizeCraftSpendRequest(projectId, spend = {}) {
   };
 }
 
+function craftMaterialWeight(request, sourceId) {
+  if (sourceId === request.predominantMaterialId) return request.predominantUnitWeightLb;
+  if (sourceId === request.baseRawMaterialId) return request.baseRawUnitWeightLb;
+  return null;
+}
+
 function collectCraftMaterialResources(request) {
   if (request.materialAccountingVersion === 2) {
     for (const [amount, weight] of [[request.predominantMaterialLb, request.predominantUnitWeightLb], [request.baseRawQuantity, request.baseRawUnitWeightLb]]) {
@@ -420,7 +436,10 @@ function collectCraftMaterialResources(request) {
       resource: "baseRaw",
       sourceId: request.baseRawMaterialId,
       quantity: request.baseRawQuantity
-    }
+    },
+    ...(request.ingredients ?? []).map((entry) => ({
+      resource: "ingredient", sourceId: entry.materialId, quantity: entry.quantity
+    }))
   ].filter((entry) => entry.quantity > 0);
 
   for (const resource of resources) {
@@ -461,7 +480,7 @@ function takeCraftMaterialComponents(pendingComponents, quantity) {
   return allocated;
 }
 
-function normalizeCraftOutputs(outputs) {
+function normalizeCraftOutputs(outputs, allowMagic) {
   if (!Array.isArray(outputs) || outputs.length === 0) {
     throw new Error("Craft outputs are required.");
   }
@@ -469,7 +488,7 @@ function normalizeCraftOutputs(outputs) {
     const sourceType = normalizeInventorySourceType(output?.sourceType ?? "gear");
     const sourceId = cleanId(output?.sourceId ?? output?.gearId ?? output?.id);
     const quantity = Number(output?.quantity ?? 1);
-    if (sourceType !== "gear") {
+    if (sourceType !== "gear" && !(allowMagic && sourceType === "magicItem")) {
       throw new Error("Magic and non-gear craft outputs are not supported.");
     }
     if (!sourceId) {
@@ -479,10 +498,13 @@ function normalizeCraftOutputs(outputs) {
       throw new Error("Craft output quantity must be a positive integer.");
     }
     return {
-      sourceType: "gear",
+      sourceType,
       sourceId,
       quantity,
-      sourceDocumentId: cleanId(output?.sourceDocumentId ?? output?.gearDocumentId)
+      sourceDocumentId: cleanId(output?.sourceDocumentId ?? output?.gearDocumentId),
+      ...(sourceType === "gear" && output.materialId ? {
+        materialId:cleanId(output.materialId), materialName:String(output.materialName ?? "")
+      } : {})
     };
   });
 }
@@ -2189,10 +2211,15 @@ export class InventoryService {
         this.#inventoryReconciliationError("Craft execution group actor does not match the captured group.")
       );
     }
+    const destinationId = cleanId(source.destinationId);
+    const destination = !destinationId || destinationId === actor.id ? actor
+      : resolved.memberActorIds?.includes(destinationId) ? game.actors?.get?.(destinationId) : null;
+    if (!destination) throw this.#inventoryReconciliationError("Craft destination is unavailable.");
     const execution = Object.freeze({
       groupId,
-      actorId: cleanId(actor.id),
-      actor,
+      groupActorId: cleanId(actor.id),
+      actorId: cleanId(destination.id),
+      actor: destination,
       guards: Object.freeze(guards)
     });
     this.#assertCraftExecutionContext(execution);
@@ -2205,7 +2232,8 @@ export class InventoryService {
       for (const guard of execution.guards) guard();
       const resolved = this.moduleApi.groupContextService.resolveForGroup(execution.groupId);
       if (cleanId(resolved?.groupId ?? resolved?.groupActor?.id) !== execution.groupId
-        || cleanId(resolved?.groupActor?.id) !== execution.actorId) {
+        || cleanId(resolved?.groupActor?.id) !== execution.groupActorId
+        || (execution.actorId !== execution.groupActorId && !resolved.memberActorIds?.includes(execution.actorId))) {
         throw this.#inventoryReconciliationError("Craft execution group changed during mutation.");
       }
     }
@@ -2512,8 +2540,10 @@ export class InventoryService {
     const receipts = [];
     const receiptByItemId = new Map();
     for (const resource of collectCraftMaterialResources(request)) {
-      const unitWeight = request.predominantMaterialId === resource.sourceId ? request.predominantUnitWeightLb : request.baseRawUnitWeightLb;
-      const items = this.#findMaterialInventoryItems(actor, resource.sourceId).filter(item => request.materialAccountingVersion !== 2 || readInventoryItemUnitWeight(item.toObject()) === unitWeight);
+      const unitWeight = craftMaterialWeight(request, resource.sourceId);
+      const pinned = request.materialAccountingVersion === 2 && unitWeight > 0;
+      const items = this.#findMaterialInventoryItems(actor, resource.sourceId)
+        .filter((item) => !pinned || readInventoryItemUnitWeight(item.toObject()) === unitWeight);
       if (!items.length) {
         throw new Error(`Craft material '${resource.sourceId}' was not found in party inventory.`);
       }
@@ -2560,7 +2590,34 @@ export class InventoryService {
         throw new Error(`Not enough craft material '${resource.sourceId}' in party inventory.`);
       }
     }
+    if (request.currencyCopper) receipts.push(this.#craftCurrencyReceipt(actor, -request.currencyCopper));
     return receipts;
+  }
+
+  #craftCurrencyReceipt(actor, delta) {
+    const beforeCopper = actorCurrencyToCopper(actor);
+    const afterCopper = beforeCopper + delta;
+    if (!Number.isSafeInteger(afterCopper) || afterCopper < 0) throw new Error("Недостаточно монет для крафта.");
+    return {
+      sourceType: "currency", beforeCopper, afterCopper,
+      before: buildCurrencySnapshot(actor), after: copperToCurrency(afterCopper)
+    };
+  }
+
+  async #applyCraftCurrencyReceipt(actor, receipt, execution, reverse = false) {
+    const before = reverse ? receipt.afterCopper : receipt.beforeCopper;
+    const after = reverse ? receipt.beforeCopper : receipt.afterCopper;
+    const observed = actorCurrencyToCopper(actor);
+    if (observed === after) return null;
+    if (observed !== before) throw this.#inventoryReconciliationError("Craft currency changed outside the prepared receipt.");
+    try {
+      await this.#awaitCraftExecution(execution, () => actor.update(buildCurrencyUpdatePatch(reverse ? receipt.before : receipt.after)));
+    }
+    catch (error) {
+      if (this.#isCraftExecutionContextError(error) || actorCurrencyToCopper(actor) !== after) throw error;
+    }
+    if (actorCurrencyToCopper(actor) !== after) throw this.#inventoryReconciliationError("Craft currency update was not observed.");
+    return null;
   }
 
   #craftReceiptItem(actor, receipt) {
@@ -2588,6 +2645,7 @@ export class InventoryService {
 
   async #applyCraftDebitReceipt(actor, receipt, execution) {
     this.#assertCraftExecutionContext(execution);
+    if (receipt.sourceType === "currency") return this.#applyCraftCurrencyReceipt(actor, receipt, execution);
     const item = this.#craftReceiptItem(actor, receipt);
     if (!item) {
       throw this.#inventoryReconciliationError("Craft reservation source item disappeared.");
@@ -2608,6 +2666,7 @@ export class InventoryService {
 
   async #compensateCraftDebitReceipt(actor, receipt, execution) {
     this.#assertCraftExecutionContext(execution);
+    if (receipt.sourceType === "currency") return this.#applyCraftCurrencyReceipt(actor, receipt, execution, true);
     const item = this.#craftReceiptItem(actor, receipt);
     if (!item) {
       throw this.#inventoryReconciliationError("Craft reservation source item disappeared before compensation.");
@@ -2696,11 +2755,13 @@ export class InventoryService {
       receipts.push(receipt);
       receiptByTarget.set(targetKey, receipt);
     }
+    if (request.currencyCopper) receipts.push(this.#craftCurrencyReceipt(actor, request.currencyCopper));
     return receipts;
   }
 
   async #applyCraftCreditReceipt(actor, mutationId, receipt, receiptIndex, execution) {
     this.#assertCraftExecutionContext(execution);
+    if (receipt.sourceType === "currency") return this.#applyCraftCurrencyReceipt(actor, receipt, execution);
     let item = receipt.created
       ? this.#findCraftMutationItem(actor, mutationId, receiptIndex)
       : this.#craftReceiptItem(actor, receipt);
@@ -2749,6 +2810,7 @@ export class InventoryService {
 
   async #compensateCraftCreditReceipt(actor, mutationId, receipt, receiptIndex, execution) {
     this.#assertCraftExecutionContext(execution);
+    if (receipt.sourceType === "currency") return this.#applyCraftCurrencyReceipt(actor, receipt, execution, true);
     const item = receipt.created
       ? this.#findCraftMutationItem(actor, mutationId, receiptIndex)
       : this.#craftReceiptItem(actor, receipt);
@@ -2927,7 +2989,10 @@ export class InventoryService {
     const run = (operation) => execution
       ? this.#awaitCraftExecution(execution, operation)
       : operation();
-    const packId = `world.${GEAR_COMPENDIUM_NAME}`;
+    const expectedSourceType = output.sourceType ?? "gear";
+    const isMagic = expectedSourceType === "magicItem";
+    const sourceKey = isMagic ? "magicItemId" : "gearId";
+    const packId = `world.${isMagic ? MAGIC_ITEMS_COMPENDIUM_NAME : GEAR_COMPENDIUM_NAME}`;
     const pack = game.packs?.get?.(packId) ?? null;
     const actualPackId = cleanId(pack?.collection ?? pack?.metadata?.id);
     if (!pack || actualPackId !== packId) {
@@ -2945,17 +3010,17 @@ export class InventoryService {
       const index = await run(() => pack.getIndex({
         fields: [
           `flags.${MODULE_ID}.managed`,
-          `flags.${MODULE_ID}.gearId`,
+          `flags.${MODULE_ID}.${sourceKey}`,
           `flags.${MODULE_ID}.sourceId`,
           `flags.${MODULE_ID}.sourceType`
         ]
       }));
       const entry = collectionValues(index).find((candidate) => {
-        const flags = foundry.utils.deepClone(candidate?.flags?.[MODULE_ID] ?? {});
+        const flags = candidate?.flags?.[MODULE_ID] ?? {};
         const sourceType = normalizeInventorySourceType(flags.sourceType);
-        const sourceIds = [flags.gearId, flags.sourceId].map(cleanId).filter(Boolean);
+        const sourceIds = [flags[sourceKey], flags.sourceId].map(cleanId).filter(Boolean);
         return flags.managed === true
-          && sourceType === "gear"
+          && sourceType === expectedSourceType
           && sourceIds.length > 0
           && sourceIds.every((sourceId) => sourceId === output.sourceId);
       }) ?? null;
@@ -2967,17 +3032,17 @@ export class InventoryService {
 
     const sourceData = document.toObject?.() ?? null;
     const flags = foundry.utils.deepClone(sourceData?.flags?.[MODULE_ID] ?? {});
-    const sourceIds = [flags.gearId, flags.sourceId].map(cleanId).filter(Boolean);
+    const sourceIds = [flags[sourceKey], flags.sourceId].map(cleanId).filter(Boolean);
     const documentUuid = cleanId(document.uuid);
     if (!sourceData
       || flags.managed !== true
-      || normalizeInventorySourceType(flags.sourceType) !== "gear"
+      || normalizeInventorySourceType(flags.sourceType) !== expectedSourceType
       || sourceIds.length === 0
       || sourceIds.some((sourceId) => sourceId !== output.sourceId)
       || (documentUuid && !documentUuid.startsWith(`Compendium.${packId}.`))) {
       throw new Error(`Craft gear '${output.sourceId}' requires a matching managed canonical source document.`);
     }
-    if (isMagicalInventoryItem(sourceData)) {
+    if (!isMagic && isMagicalInventoryItem(sourceData)) {
       throw new Error("Magic items cannot be created as craft outputs.");
     }
     return preserveItemSourceUuid(sourceData, { sourceUuid: documentUuid });
@@ -2994,9 +3059,10 @@ export class InventoryService {
     itemData.flags = itemData.flags && typeof itemData.flags === "object" ? itemData.flags : {};
     const moduleFlags = {
       ...(itemData.flags[MODULE_ID] ?? {}),
-      sourceType: "gear",
+      sourceType: output.sourceType,
       sourceId: output.sourceId,
-      gearId: output.sourceId,
+      [output.sourceType === "magicItem" ? "magicItemId" : "gearId"]: output.sourceId,
+      ...(output.materialId ? {predominantMaterialId:output.materialId, predominantMaterialName:output.materialName} : {}),
       crafted: true,
       [INVENTORY_MUTATION_FLAG]: {
         id: mutationId,
@@ -8001,8 +8067,9 @@ export class InventoryService {
       : await this.getInventoryActor({ create: false });
     const stockRequest = await this.#craftStockRequest(normalizedRequest, request, null, actor);
     const rows = collectCraftMaterialResources(stockRequest).map((resource) => {
+      const unitWeight = craftMaterialWeight(stockRequest, resource.sourceId);
       const available = actor
-        ? this.#findMaterialInventoryItems(actor, resource.sourceId).filter(item => stockRequest.materialAccountingVersion !== 2 || readInventoryItemUnitWeight(item.toObject()) === (stockRequest.predominantMaterialId === resource.sourceId ? stockRequest.predominantUnitWeightLb : stockRequest.baseRawUnitWeightLb)).reduce((total, item) => (
+        ? this.#findMaterialInventoryItems(actor, resource.sourceId).filter(item => stockRequest.materialAccountingVersion !== 2 || !(unitWeight > 0) || readInventoryItemUnitWeight(item.toObject()) === unitWeight).reduce((total, item) => (
           roundStockQuantity(total + Math.max(0, getRawQuantity(item.toObject())))
         ), 0)
         : 0;
@@ -8015,7 +8082,8 @@ export class InventoryService {
       };
     });
     return {
-      sufficient: rows.every((row) => row.sufficient),
+      sufficient: rows.every((row) => row.sufficient) && (normalizedRequest.currencyCopper ?? 0) <= actorCurrencyToCopper(actor),
+      ...(normalizedRequest.currencyCopper ? { currencyCopper: actorCurrencyToCopper(actor) } : {}),
       inventoryActorId: cleanId(actor?.id),
       rows
     };
@@ -8241,11 +8309,11 @@ export class InventoryService {
   async #executeCreateCraftOutputsOnce(outputs, mutationId, options) {
     const execution = this.#resolveCraftExecutionContext(options);
     const stableMutationId = requireCraftMutationId(mutationId);
-    const request = normalizeCraftOutputs(outputs);
+    const request = normalizeCraftOutputs(outputs, options.allowMagic === true);
     const operationId = createInventoryMutationId("craft-output", stableMutationId);
     let record = await this.#findCraftMutationRecord(execution, operationId);
     const actor = execution.actor;
-    this.#assertCanManagePartyInventory(actor);
+    if (execution.actorId === execution.groupActorId) this.#assertCanManagePartyInventory(actor);
     if (!actor) {
       throw new Error("Party inventory is unavailable for craft output.");
     }
@@ -8832,60 +8900,39 @@ export class InventoryService {
     return normalizeToolId(value);
   }
 
+  async listCraftToolChoices(actorId, toolId) {
+    const safeActorId = cleanId(actorId);
+    const required = this.resolveRebreyaToolId(toolId);
+    if (!safeActorId) return [];
+    const actor = game.actors?.get?.(safeActorId)
+      ?? collectionValues(game.actors).find((candidate) => candidate?.id === safeActorId);
+    const choices = [];
+    for (const item of collectionValues(actor?.items)) {
+      if (item?.type !== "tool") continue;
+      const flags = item.flags?.[MODULE_ID] ?? {};
+      const state = normalizeText(flags.durability?.state);
+      if (["broken", "destroyed"].includes(state) || getRawQuantity(item) <= 0) continue;
+      const family = this.resolveRebreyaToolId(flags.rebreyaToolId)
+        || this.resolveRebreyaToolId(flags.rebreyaToolLabel)
+        || getRebreyaCraftToolFamily(flags.gearId || flags.sourceId, item.system?.type?.baseItem)
+        || this.resolveRebreyaToolId(flags.linkedTool);
+      if (!family || (required && family !== required)) continue;
+      choices.push({
+        itemId: cleanId(item.id ?? item._id), itemUuid: cleanId(item.uuid),
+        name: String(item.name ?? ""), toolId: family, source: "item",
+        rank: Math.max(0, Math.floor(toNumber(flags.rank, 0)))
+      });
+    }
+    return choices.sort((left, right) => right.rank - left.rank);
+  }
+
   async resolveMemberToolAccess(actorId, toolId) {
     const safeActorId = cleanId(actorId);
     const normalizedToolId = this.resolveRebreyaToolId(toolId);
-    if (!safeActorId || !normalizedToolId) {
-      return null;
-    }
-
-    const actor = game.actors?.get?.(safeActorId)
-      ?? collectionValues(game.actors).find((candidate) => candidate?.id === safeActorId)
-      ?? null;
-    const itemCandidates = collectionValues(actor?.items)
-      .filter((item) => item?.type === "tool")
-      .map((item) => {
-        const itemData = item?.toObject?.() ?? item;
-        const flags = foundry.utils.deepClone(itemData?.flags?.[MODULE_ID] ?? {});
-        const durabilityState = normalizeText(flags.durability?.state);
-        if (getRawQuantity(itemData) <= 0 || ["broken", "destroyed"].includes(durabilityState)) {
-          return null;
-        }
-        const hasRebreyaMetadata = Boolean(
-          flags.managed
-          || flags.sourceType
-          || flags.sourceId
-          || flags.gearId
-          || flags.rebreyaToolId
-          || flags.rebreyaToolLabel
-          || flags.linkedTool
-        );
-        if (!hasRebreyaMetadata) {
-          return null;
-        }
-
-        const candidateToolId = [
-          flags.rebreyaToolId,
-          flags.rebreyaToolLabel,
-          flags.linkedTool,
-          foundry.utils.getProperty(item, "system.type.baseItem")
-        ]
-          .map((value) => this.resolveRebreyaToolId(value))
-          .find(Boolean) ?? "";
-        if (candidateToolId !== normalizedToolId) {
-          return null;
-        }
-
-        return {
-          rank: Math.max(0, Math.floor(toNumber(flags.rank, 0))),
-          source: "item",
-          itemUuid: cleanId(item.uuid)
-        };
-      })
-      .filter(Boolean)
-      .sort((left, right) => right.rank - left.rank);
-    if (itemCandidates.length) {
-      return foundry.utils.deepClone(itemCandidates[0]);
+    if (!safeActorId || !normalizedToolId) return null;
+    const [best] = await this.listCraftToolChoices(safeActorId, normalizedToolId);
+    if (best) {
+      return { rank: best.rank, source: best.source, itemUuid: best.itemUuid };
     }
 
     const memberTool = normalizeToolState(this.#getState().members?.[safeActorId]?.tools?.[normalizedToolId]);

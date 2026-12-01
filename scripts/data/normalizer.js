@@ -664,6 +664,7 @@ function normalizeGear(rawGear, materialAliasMap, materials) {
         ? (materialsById.get(predominantMaterialId)?.name ?? predominantMaterialName)
         : predominantMaterialName,
       linkedTool: cleanString(getValue(record, GEAR_FIELD_ALIASES.linkedTool)),
+      ...(record.craftToolFamily ? { craftToolFamily: cleanString(record.craftToolFamily) } : {}),
       value: cleanString(getValue(record, GEAR_FIELD_ALIASES.value)),
       multipleAppearance: cleanString(getValue(record, GEAR_FIELD_ALIASES.multipleAppearance, "1")) || "1",
       foundryType: cleanString(getValue(record, GEAR_FIELD_ALIASES.foundryType)),

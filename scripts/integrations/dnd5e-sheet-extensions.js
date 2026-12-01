@@ -22,7 +22,7 @@ import { bringAppToFront } from "../ui.js";
 import { bindAnchoredTooltips } from "../ui/anchored-overlay.js?v=1.4.392";
 import { createStableGearDocumentId } from "../data/gear-document-ids.js";
 import { bindSiteSyncPanel } from "./site-sync-panel.js";
-import { buildRebreyaArtisanToolConfig } from "../data/rebreya-tool-proficiencies.js";
+import { buildRebreyaArtisanToolConfig } from "../data/rebreya-tool-proficiencies.js?v=1.6.29";
 import { isJournalRecordItem } from "../data/journal-record-item.js?v=1.4.217-journal-record-items";
 import { REBREYA_AMMUNITION_SUBTYPES } from "../data/ammunition-types.js";
 import {
@@ -36,7 +36,7 @@ import {
   mapSlotGroupToHeroDollSlots,
   normalizeHeroDollSlotGroup,
   normalizeHeroDollSlots
-} from "../data/item-classification.js?v=1.5.105";
+} from "../data/item-classification.js?v=1.6.29";
 import {
   bindUniversalBeltSheet,
   registerUniversalBeltItemContextHook

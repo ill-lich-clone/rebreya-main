@@ -1,5 +1,5 @@
 import { GEAR_COMPENDIUM_NAME, MODULE_ID } from "../constants.js";
-import { resolveRebreyaOrdinaryWeaponGearId } from "./item-classification.js?v=1.5.105";
+import { resolveRebreyaOrdinaryWeaponGearId } from "./item-classification.js?v=1.6.29";
 import { formatDurabilityItemName } from "./durability-item-presentation.js?v=1.4.200-storage-broken-presentation";
 import { preserveItemSourceUuid } from "./item-source-reference.js?v=1.4.377";
 import { isMagicItem } from "../shared/magic-item-classification.js?v=1.5.47";

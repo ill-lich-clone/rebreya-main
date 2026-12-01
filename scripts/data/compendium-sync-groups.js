@@ -1,7 +1,7 @@
 // Groups are ordered by the pack references their publishers need.
 export const COMPENDIUM_SYNC_GROUPS = [
   { id: "materials", catalogs: ["materials"], icons: true },
-  { id: "gear", catalogs: ["gear"], icons: true },
+  { id: "gear", catalogs: ["gear"], assets: ["data/craft-tool-ranks.json"], icons: true },
   { id: "alchemy", catalogs: ["alchemyProducts"] },
   { id: "spells", assets: ["data/rebreya-spells-v01.json"] },
   { id: "magic-items", dependsOn: ["gear", "spells"], icons: true },

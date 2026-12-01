@@ -1,4 +1,4 @@
-﻿import { getRebreyaArtisanToolByGearId } from "./rebreya-tool-proficiencies.js";
+﻿import { getRebreyaArtisanToolByGearId } from "./rebreya-tool-proficiencies.js?v=1.6.29";
 
 import { inferRebreyaAmmunitionSubtype } from "./ammunition-types.js";
 
@@ -853,7 +853,7 @@ export function classifyGearEntry(item = {}) {
       systemTypeSubtype: "",
       baseItem: toolProfile.baseItem,
       toolAbility: toolProfile.ability,
-      folderPath: "Инструменты",
+      folderPath: explicitFolder || "Инструменты",
       heroDollSlots: [],
       firearmClass: "",
       sourceCategory: "Инструменты"

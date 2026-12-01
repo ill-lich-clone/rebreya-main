@@ -1,0 +1,220 @@
+<section class="rm-crafting">
+  <nav class="rm-crafting__nav" aria-label="Режим крафта">
+    <button type="button" data-craft-action="order" {{#unless rulesMode}}aria-current="page"{{/unless}}>Новый заказ</button>
+    {{#if isGM}}
+    <button type="button" data-craft-action="rules" {{#if rulesMode}}aria-current="page"{{/if}}>Правила крафта</button>
+    {{/if}}
+  </nav>
+  {{#if error}}<p class="rm-crafting__warning" role="alert">{{error}}</p>{{/if}}
+  {{#if message}}<p class="rm-crafting__notice" role="status">{{message}}</p>{{/if}}
+
+  <form data-craft-form="search" class="rm-crafting__fields">
+    <label>Ремесленник
+      <select name="actorId" {{#unless canOrder}}disabled{{/unless}}>
+        {{#each actors}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+      </select>
+    </label>
+    {{#unless rulesMode}}
+    <label>Тип крафта
+      <select name="profileId">{{#each profiles}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select>
+    </label>
+    <label>Поиск рецепта<input type="search" name="search" value="{{search}}" placeholder="Например, латы"></label>
+    <button type="submit">Найти</button>
+    {{/unless}}
+  </form>
+
+  {{#if rulesMode}}
+    {{#if isGM}}
+      <form data-craft-form="editor">
+        <div class="rm-crafting__actions">
+          <label>Редактируемый тип
+            <select name="showRule">
+              <option value="">Новый тип</option>
+              {{#each ruleOptions}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+            </select>
+          </label>
+          <button type="button" data-craft-action="new-rule">Добавить тип</button>
+          {{#if saved}}<button type="button" data-craft-action="duplicate">Дублировать</button>{{/if}}
+        </div>
+        <fieldset class="rm-crafting__fields">
+          <legend>Применение</legend>
+          <label>Название<input name="label" required maxlength="120" value="{{editor.label}}"></label>
+          <label>ID<input name="id" required pattern="[a-z0-9][a-z0-9-]{0,63}" value="{{editor.id}}" {{#if saved}}readonly{{/if}} autocomplete="off"></label>
+          <label>Действие<select name="mode">{{#each modeOptions}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+          <label>Каталог<select name="sourceType">{{#each sourceOptions}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+          <label>Категории<input name="categories" value="{{categories}}" placeholder="Через запятую"></label>
+          <label>ID предметов<input name="ids" value="{{ids}}" placeholder="Через запятую"></label>
+          <label>Исключить категории<input name="excludeCategories" value="{{excludes}}"></label>
+          <label>Приоритет<input name="priority" type="number" step="1" value="{{editor.priority}}"></label>
+        </fieldset>
+        <fieldset class="rm-crafting__fields">
+          <legend>Ставка и цель</legend>
+          <label>Базовая ставка, зм<input name="rate" type="number" min="0.00001" step="any" value="{{editor.rate.gold}}" required></label>
+          <label>Единица ставки<select name="unit">{{#each units}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+          <label>Множитель прогресса<input name="multiplier" type="number" min="0.00001" step="any" value="{{editor.rate.multiplier}}" required></label>
+          <label>Минимум минут<input name="minimum" type="number" min="0" max="960" step="any" value="{{editor.minimumMinutes}}"></label>
+          <label>Цель<select name="goalKind">{{#each goals}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+          <label>Заданная цель, зм<input name="goalGold" type="number" min="0" step="any" value="{{editor.goal.gold}}"></label>
+          <label>Множитель цели<input name="goalMultiplier" type="number" min="0.00001" step="any" value="{{editor.goal.multiplier}}" required></label>
+          <label class="rm-crafting__check"><input name="overtime" type="checkbox" value="yes" {{#if editor.rate.overtime}}checked{{/if}}>Таблица дополнительных часов</label>
+        </fieldset>
+        <details>
+          <summary>Цель по редкости</summary>
+          {{#each rarityRows}}
+          <fieldset class="rm-crafting__fields">
+            <legend>{{label}}</legend>
+            <label>Цель, зм<input name="rarity-{{key}}-gold" type="number" min="0" step="any" value="{{gold}}"></label>
+            <label>Ранг мастерской<input name="rarity-{{key}}-rank" type="number" min="0" max="9" value="{{rank}}"></label>
+            <label>Мин. уровень персонажа<input name="rarity-{{key}}-level" type="number" min="0" max="20" value="{{level}}"></label>
+          </fieldset>
+          {{/each}}
+        </details>
+        <fieldset class="rm-crafting__fields">
+          <legend>Расход и требования</legend>
+          <label>Расход<select name="costKind">{{#each costs}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+          <label>Доля цены или цели<input name="costFraction" type="number" min="0" step="any" value="{{editor.cost.fraction}}"></label>
+          <label>Дополнительные монеты, зм<input name="cashGold" type="number" min="0" step="any" value="{{editor.cost.gold}}"></label>
+          <label>Ингредиенты<input name="ingredients" value="{{ingredients}}" placeholder="zhelezo:2"></label>
+          <label>Допустимые замены материала<input name="substituteIds" value="{{substituteIds}}" placeholder="ID материалов через запятую"></label>
+          <label>Инструмент<select name="toolMode">{{#each toolModes}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+          <label>ID требуемого семейства<input name="requiredTool" value="{{editor.requirements.toolId}}" placeholder="smith"></label>
+          <label>Поправка ранга инструмента<input name="rankOffset" type="number" min="-9" max="9" step="1" value="{{editor.requirements.rankOffset}}"></label>
+          <label>Тип мастерской<input name="workshopType" value="{{editor.requirements.workshopType}}"></label>
+          <label class="rm-crafting__check"><input name="needWorkshop" type="checkbox" value="yes" {{#if editor.requirements.workshop}}checked{{/if}}>Требовать мастерскую</label>
+          <label class="rm-crafting__check"><input name="needBlueprint" type="checkbox" value="yes" {{#if editor.requirements.blueprint}}checked{{/if}}>Требовать чертёж</label>
+          <label class="rm-crafting__check"><input name="needSpell" type="checkbox" value="yes" {{#if editor.requirements.spell}}checked{{/if}}>Проверять заклинания</label>
+        </fieldset>
+        <fieldset class="rm-crafting__bonuses">
+          <legend>Бонусы</legend>
+          {{#each bonuses}}
+          <section class="rm-crafting__bonus">
+            <div class="rm-crafting__fields">
+              <label>Название<input name="bonus-label" required value="{{label}}"></label>
+              <label>Операция<select name="bonus-operation">{{#each operations}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+              <label>Источник<select name="bonus-source">{{#each sources}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+              <label>Число или коэффициент<input name="bonus-value" type="number" step="any" value="{{value}}" required></label>
+              <label>Значения по рангам<input name="bonus-table" value="{{tableText}}" placeholder="От ранга 0, через запятую"></label>
+              <label>ID класса<input name="bonus-key" value="{{key}}" placeholder="craftsman-v01"></label>
+              <label>Нужное умение<input name="bonus-feature" value="{{feature}}"></label>
+              <label>Нужный имплант<input name="bonus-implant" value="{{implant}}"></label>
+              <label>Минимум<input name="bonus-min" type="number" step="any" value="{{min}}"></label>
+              <label>Округление<select name="bonus-round">{{#each round}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+              <label>Владение предметом<select name="bonus-proficiency">{{#each proficiency}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+              <input name="bonus-id" type="hidden" value="{{id}}">
+              <button type="button" data-craft-action="remove-bonus" data-index="{{index}}">Убрать бонус</button>
+            </div>
+          </section>
+          {{/each}}
+          <button type="button" data-craft-action="add-bonus">Добавить бонус</button>
+        </fieldset>
+        <div class="rm-crafting__actions">
+          <button type="submit">Сохранить правило</button>
+          <button type="button" data-craft-action="try-rule">Пробный расчёт</button>
+          {{#if saved}}<button type="button" data-craft-action="archive">В архив</button>{{/if}}
+        </div>
+        {{#if testQuote}}
+          <div class="rm-crafting__quote"><strong>{{testQuote.label}}</strong> · {{testQuote.rate}} зм/день · {{testQuote.hours}} ч.
+          {{#each testQuote.errors}}<p class="rm-crafting__warning">{{this}}</p>{{/each}}
+          </div>
+        {{/if}}
+      </form>
+      {{#if canOrder}}
+      <form data-craft-form="access">
+        <fieldset class="rm-crafting__fields">
+          <legend>Доступ к мастерской и чертежам</legend>
+          {{#each confirmedWorkshops}}<span>{{label}} · ранг {{rank}} · ID {{id}} {{#if blueprintList}}· {{blueprintList}}{{/if}}</span>{{/each}}
+          <label>ID мастерской<input name="workshopId" required pattern="[A-Za-z0-9_:-]+" placeholder="guild"></label>
+          <label>Название<input name="label" maxlength="100" placeholder="Городская кузня"></label>
+          <label>Тип<input name="type" maxlength="100" placeholder="Кузница"></label>
+          <label>Ранг<select name="rank">{{#each ranks}}<option value="{{this}}">{{this}}</option>{{/each}}</select></label>
+          <label>Подтверждённые чертежи<input name="blueprints" placeholder="ID предметов через запятую"></label>
+          <label class="rm-crafting__check"><input type="checkbox" name="revoke" value="yes">Отозвать доступ по ID</label>
+          <button type="submit">Сохранить доступ</button>
+        </fieldset>
+      </form>
+      {{/if}}
+    {{/if}}
+  {{else}}
+    {{#if canOrder}}
+    <form data-craft-form="order">
+      {{#if hiddenResults}}<p class="rm-muted">Показано 150 рецептов. Сузьте поиск или выберите тип.</p>{{/if}}
+      <div class="rm-crafting__fields">
+        <label>Рецепт<select name="recipeKey" required>
+          <option value="">Выберите предмет</option>
+          {{#each recipes}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+        </select></label>
+        <label>Количество<input name="quantity" type="number" min="1" max="1000" value="{{quantity}}" required></label>
+        <label>Часов в день<input name="hoursPerDay" type="number" min="8" max="16" value="{{hours}}" required></label>
+        <label>Инструмент<select name="toolItemId">
+          <option value="">Лучший подходящий</option>
+          {{#each tools}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+        </select></label>
+        <label>Мастерская<select name="workshopId">
+          <option value="">Выберите мастерскую</option>
+          {{#each workshops}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+        </select></label>
+        <label>Куда выдать<select name="destinationId">
+          {{#each destinations}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+        </select></label>
+        {{#if materials.length}}<label>Преобладающий материал<select name="materialId">
+          <option value="">По каталогу</option>
+          {{#each materials}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+        </select></label>{{/if}}
+      </div>
+      {{#if quote}}
+      <section class="rm-crafting__quote">
+        <div class="rm-crafting__quote-head">
+          <div><strong>{{quote.label}}</strong><div>{{quote.profile}}</div></div>
+          <div><strong>{{quote.hours}} ч.</strong><div>{{quote.rate}} зм/день · {{quote.perHour}} зм/ч</div></div>
+        </div>
+        <div class="rm-crafting__details">
+          <div><strong>Работа и бонусы</strong>
+            <p>Цель {{quote.target}} зм · инструмент {{quote.toolRank}}</p>
+            <ul>{{#each quote.rows}}<li>{{label}} <strong>{{prefix}}{{value}}</strong></li>{{/each}}</ul>
+          </div>
+          <div><strong>К списанию</strong>
+            {{#if quote.metalLb}}<p>Преобладающий материал {{quote.metalLb}} фнт · базовое сырьё {{quote.rawLb}} фнт</p>{{/if}}
+            <ul>{{#each quote.resources}}<li class="{{#unless sufficient}}rm-crafting__warning{{/unless}}">{{label}} <strong>{{required}}</strong> / {{available}}</li>{{/each}}</ul>
+            {{#if quote.gold}}<p>Монеты {{quote.gold}} зм</p>{{/if}}
+            {{#each quote.estimateCosts}}<p>{{label}} {{gold}} зм</p>{{/each}}
+            {{#if quote.note}}<p>{{quote.note}}</p>{{/if}}
+            {{#if quote.experience}}<p>Опыт {{quote.experience}}</p>{{/if}}
+          </div>
+        </div>
+        <p>К выдаче {{quote.delivered}} шт.</p>
+        {{#each quote.errors}}<p class="rm-crafting__warning">{{this}}</p>{{/each}}
+      </section>
+      {{/if}}
+      <div class="rm-crafting__actions">
+        {{#if quote}}
+          {{#if quote.alchemy}}<button type="button" data-craft-action="alchemy">Открыть алхимию</button>
+          {{else if quote.upgrade}}<button type="button" data-craft-action="upgrade">Открыть лист для установки</button>
+          {{else}}<button type="submit" {{#unless quote.canQueue}}disabled{{/unless}}>В очередь</button>{{/if}}
+        {{else}}<button type="submit">Рассчитать</button>{{/if}}
+      </div>
+    </form>
+    {{else}}
+      <p class="rm-empty">В этой группе нет доступного ремесленника.</p>
+    {{/if}}
+    {{#if orders.length}}
+    <section>
+      <h4>Очередь ремесленника</h4>
+      <ul class="rm-crafting__orders">
+      {{#each orders}}
+        <li>
+          <div><strong>{{label}}</strong><div>{{statusLabel}} · осталось {{remaining}} зм работы</div>
+            {{#if blockReason}}<p class="rm-crafting__warning">{{blockReason}}</p>{{/if}}
+            <progress value="{{progress}}" max="100" aria-label="Прогресс заказа"></progress>
+          </div>
+          <div class="rm-crafting__actions">
+            {{#if canPause}}<button type="button" data-craft-action="pause" data-project-id="{{id}}">Пауза</button>{{/if}}
+            {{#if canResume}}<button type="button" data-craft-action="resume" data-project-id="{{id}}">Продолжить</button>{{/if}}
+            {{#if canCancel}}<button type="button" data-craft-action="cancel" data-project-id="{{id}}">Отменить</button>{{/if}}
+          </div>
+        </li>
+      {{/each}}
+      </ul>
+    </section>
+    {{/if}}
+  {{/if}}
+</section>

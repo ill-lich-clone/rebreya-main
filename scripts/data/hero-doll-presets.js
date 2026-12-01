@@ -1,4 +1,4 @@
-import { getHeroDollSlots } from "./item-classification.js?v=1.5.105";
+import { getHeroDollSlots } from "./item-classification.js?v=1.6.29";
 
 const slotIds = new Set(getHeroDollSlots().map(slot => slot.id));
 export const HERO_DOLL_GHOST_IMAGE = "icons/svg/item-bag.svg";

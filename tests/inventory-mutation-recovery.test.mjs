@@ -6743,3 +6743,52 @@ test("tiny material credit cannot debit source after a history-only partial targ
     assert.equal(readInventoryItemQuantity(target.toObject()),1.05);
   } finally {fixture.restore();}
 });
+
+test("craft tool picker distinguishes native family from the tool that manufactures it", async () => {
+  const alchemy = createItem({
+    id: "alchemy-nine", type: "tool", name: "Инструменты Алхимические 9-й ранг",
+    system: { type: { baseItem: "rebreyaAlchemy" } },
+    flags: { [MODULE_ID]: { sourceType: "gear", linkedTool: "Кузнеца", rank: 9 } }
+  });
+  const broken = createItem({
+    id: "alchemy-broken", type: "tool",
+    flags: { [MODULE_ID]: { rebreyaToolId: "alchemy", rank: 9, durability: {state: "broken"} } }
+  });
+  const hero = createActor({ id: "hero", items: [alchemy, broken] });
+  const group = createActor({ id: "group", type: "group", managed: true, members: [{ actor: hero }] });
+  const fixture = installFixture({ group, actors: [group, hero] });
+  try {
+    const choices = await fixture.service.listCraftToolChoices("hero", "alchemy");
+    assert.deepEqual(choices.map(({ itemId, rank }) => [itemId, rank]), [["alchemy-nine", 9]]);
+    assert.equal(await fixture.service.resolveMemberToolAccess("hero", "smith"), null);
+  }
+  finally {
+    fixture.restore();
+  }
+});
+
+test("a direct craft reserve debits fixed ingredients and gold exactly once and refunds them", async () => {
+  const iron = createItem({
+    id: "iron-stack", name: "Iron", quantity: 4, system:{weight:{value:2}},
+    flags: { [MODULE_ID]: { sourceType: "material", sourceId: "iron", materialId: "iron" } }
+  });
+  const group = createActor({ id:"group", type:"group", managed:true, items:[iron] });
+  group.system.currency.gp = 10;
+  const fixture = installFixture({ group, actors: [group] });
+  try {
+    const request = {groupId:"group",projectId:"order",ingredients:[{materialId:"iron",quantity:2}],currencyCopper:300};
+    const options = {groupId:"group"};
+    const availability = await fixture.service.getCraftResourceAvailability(request);
+    assert.equal(availability.currencyCopper, 1000);
+    assert.equal(availability.rows[0].required, 2);
+    await fixture.service.reserveCraftResourcesOnce(request, "new-order", options);
+    await fixture.service.reserveCraftResourcesOnce(request, "new-order", options);
+    assert.equal(iron.system.quantity, 2);
+    assert.equal(group.system.currency.gp, 7);
+    await fixture.service.releaseCraftReservationOnce("order", request, "refund-order", options);
+    assert.equal(iron.system.quantity, 4);
+    assert.equal(group.system.currency.gp + 10 * group.system.currency.pp, 10);
+  } finally {
+    fixture.restore();
+  }
+});

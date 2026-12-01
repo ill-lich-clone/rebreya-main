@@ -59,7 +59,7 @@ test("current release advances the module cache version", async () => {
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   assert.ok(readme.includes(`- Версия: \`${manifest.version}\`.`), "README release must match module.json");
   assert.ok(readme.includes(`\`${manifest.esmodules[0]}\``), "README entrypoint must match module.json");
-  assert.equal(manifest.version, "1.6.28");
+  assert.equal(manifest.version, "1.6.29");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   for (const entry of [manifest.esmodules[0], "scripts/main-1.6.16.js", "scripts/main-1.6.11.js", "scripts/main-1.6.3.js", "scripts/main-1.6.2.js", "scripts/main-1.5.107.js", "scripts/main-1.5.99.js", "scripts/main-1.5.86.js", "scripts/main-1.5.85.js", "scripts/main-1.5.84.js"]) {
     assert.equal((await readFile(new URL(`../${entry}`, import.meta.url), "utf8")).trim(), 'import "./main.js";');
@@ -90,14 +90,15 @@ test("clock, inventory and implant runtime owners each share one canonical modul
   }
   assert.ok(imports >= 12);
   const updatedKeys = new Map([
-    ["inventory-app.js", "1.6.26"],
-    ["inventory-service.js", "1.6.21"],
+    ["inventory-app.js", "1.6.29"],
+    ["inventory-service.js", "1.6.29"],
     ["inventory-sync.js", "1.6.26"],
     ["implant-service.js", "1.6.27"],
     ["implant-loadout-dialog.js", "1.6.21"],
     ["group-context-service.js", "1.5.90"],
     ["group-state-repository.js", "1.5.90"],
     ["calendar-service.js", "1.5.90"],
+    ["calendar-transition-coordinator.js", "1.6.29"],
     ["smalltime-compat.js", "1.5.82"]
   ]);
   for (const [owner, keys] of cacheKeys) assert.deepEqual(keys, new Set([updatedKeys.get(owner) ?? "1.4.377"]), owner);
@@ -186,7 +187,7 @@ test("module manifest loads an unpinned canonical entrypoint for page-refresh up
   const manifest = JSON.parse(await readFile(manifestUrl, "utf8"));
   const [entrypoint] = manifest.esmodules;
 
-  assert.equal(manifest.version, "1.6.28");
+  assert.equal(manifest.version, "1.6.29");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.doesNotMatch(entrypoint, /[?#]/u);
 
@@ -406,21 +407,21 @@ test("current entrypoint cache-busts the changed craft durability and transfer g
   for (const importPath of [
     "data/trader-service.js?v=1.5.49",
     "data/downtime-service.js?v=1.5.71",
-    "data/inventory-service.js?v=1.6.21",
+    "data/inventory-service.js?v=1.6.29",
     "data/inventory-ingress-descriptor.js?v=1.4.396",
     "data/durability-service.js?v=1.4.154-corpse-storage-broken-name",
     "data/corpse-storage-materializer.js?v=1.5.74",
     "data/native-object-durability-service.js?v=1.5.48",
-    "data/crafting-service.js?v=1.4.377",
+    "data/crafting-service.js?v=1.6.29",
     "data/craft-downtime-service.js?v=1.4.96-craft-calendar",
-    "data/calendar-transition-coordinator.js?v=1.4.377",
+    "data/calendar-transition-coordinator.js?v=1.6.29",
     "integrations/durability-hooks.js?v=1.6.28",
     "data/storage-trigger-service.js?v=1.4.197-door-trigger-target",
     "integrations/storage-token-hooks.js?v=1.5.68",
     "integrations/inventory-sync.js?v=1.6.26",
     "ui/lootgen-chat.js?v=1.5.69",
     "integrations/dfreds-exhaustion-icons.js?v=1.5.69",
-    "data/gear-compendium.js?v=1.5.95",
+    "data/gear-compendium.js?v=1.6.29",
     "data/storage-open-sound-service.js?v=1.4.145-coin-icons-storage-sound",
     "data/storage-service.js?v=1.5.75",
     "data/storage-access.js?v=1.4.197-door-trigger-target",
@@ -694,7 +695,7 @@ test("module entrypoint cache-busts the shared magic weapon icon graph", async (
     entrypointSource,
     /magic-weapon-template\.js\?v=1\.5\.97/u,
   );
-  assert.match(templateSource, /data\/gear-compendium\.js\?v=1\.5\.95/u);
+  assert.match(templateSource, /data\/gear-compendium\.js\?v=1\.6\.29/u);
   assert.match(entrypointSource, /registerMagicWeaponTemplateHook\(moduleApi\)/u);
 });
 
@@ -703,7 +704,7 @@ test("gear compendium import uses the current clothing projection cache bust", a
 
   assert.match(
     entrypointSource,
-    /gear-compendium\.js\?v=1\.5\.95/u,
+    /gear-compendium\.js\?v=1\.6\.29/u,
   );
 });
 
@@ -841,7 +842,7 @@ test("automatic owned magic item sync cache-busts its live service graph", async
 
   assert.match(
     entrypointSource,
-    /magic-items-compendium\.js\?v=1\.6\.22/u
+    /magic-items-compendium\.js\?v=1\.6\.29/u
   );
   assert.match(
     entrypointSource,

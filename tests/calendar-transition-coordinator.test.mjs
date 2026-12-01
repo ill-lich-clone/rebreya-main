@@ -133,6 +133,7 @@ function createHarness({
     refreshGlobalEvents: callbacks.refreshGlobalEvents,
     resetTraderMonth: callbacks.resetTraderMonth,
     processDayCycles: callbacks.processDayCycles,
+    replayNoSupplyDayCycles: callbacks.replayNoSupplyDayCycles,
     refreshApps: callbacks.refreshApps,
     refreshSmallTime: callbacks.refreshSmallTime,
     ...overrides
@@ -1995,6 +1996,21 @@ test("calendar daily cycles consume supplies without calling the legacy craft da
 
     assert.equal(supplyCalls, 1);
     assert.equal(craftCalls, 0);
+
+    const queueDates = [];
+    moduleApi.craftingService.processCraftQueueDate = async (input) => {
+      queueDates.push(input);
+      return {completed:[{projectId:"craft-project"}],usedMinutesByActor:{}};
+    };
+    const noSupplies = await moduleApi.advanceCalendarDays(2, {
+      processSupplies:false, processDowntime:false, refreshApps:false, refreshSmallTime:false
+    });
+    assert.equal(supplyCalls, 1);
+    assert.equal(craftCalls, 0);
+    assert.equal(queueDates.length, 2);
+    assert.equal(queueDates[0].groupId, queueDates[1].groupId);
+    assert.notEqual(queueDates[0].isoDate, queueDates[1].isoDate);
+    assert.equal(noSupplies.cycles.craft.completedCount, 2);
   }
   finally {
     globalThis.Hooks = previousHooks;
@@ -2107,4 +2123,27 @@ test("calendar daily cycles use batched supply consumption when available", asyn
     globalThis.foundry = previousFoundry;
     globalThis.ui = previousUi;
   }
+});
+
+test("safe no-supply craft day cycles can resume the same calendar transition", async () => {
+  let calls = 0;
+  const harness = createHarness({callbacks:{
+    replayNoSupplyDayCycles:true,
+    processDayCycles:async (_days, options) => {
+      assert.equal(options.consumeSupplies,false);
+      assert.deepEqual(options.crossedDates, ["2026-07-21","2026-07-22"]);
+      if (++calls === 1) throw new Error("lost delivery response");
+      return {craft:{completed:[{projectId:"first"},{projectId:"second"}],completedCount:2}};
+    }
+  }});
+  try {
+    const options = {toIsoDate:"2026-07-22",processDailyCycles:true,processSupplies:false,processDowntime:false};
+    const first = await harness.createCoordinator().moveTo(options);
+    assert.equal(first.status,"reconciliation-required");
+    const resume = await harness.createCoordinator().moveTo(options);
+    assert.equal(resume.transitionId,first.transitionId);
+    assert.equal(resume.status,"completed");
+    assert.equal(resume.cycles.craft.completedCount,2);
+    assert.equal(calls,2);
+  } finally { harness.restore(); }
 });

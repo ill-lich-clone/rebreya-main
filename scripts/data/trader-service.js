@@ -10,7 +10,7 @@ import {
   getTraderPlanByKey
 } from "../engine/trader-engine.js?v=1.5.49";
 import { buildGearIconLookup, resolveGearItemIcon } from "./gear-icon-resolver.js?v=1.4.327";
-import { classifyGearEntry } from "./item-classification.js?v=1.5.105";
+import { classifyGearEntry } from "./item-classification.js?v=1.6.29";
 import { formatPercent, formatSignedPercent } from "../ui.js";
 import {
   isValidTradeTransactionId,

@@ -3,7 +3,7 @@ import { MODULE_ID, SETTINGS_KEYS } from "../constants.js";
 import { DurableMutationJournal } from "../application/durable-mutation-journal.js?v=1.4.249-item-instances";
 import { WorldMutationCoordinator } from "../application/world-mutation-coordinator.js";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
-import { processCraftProjectWorkday } from "./craft-project-processor.js";
+import { processCraftProjectWorkday } from "./craft-project-processor.js?v=1.6.29";
 import {
   buildCraftBatch,
   calculateMaterialReservation,
@@ -12,6 +12,11 @@ import {
   validateCraftEligibility
 } from "./crafting-rules.js";
 import { buildBaseRawMaterialIndex } from "./material-catalog-sync.js";
+import { CraftProfileStore } from "./craft-profile-store.js";
+import { buildDirectCraftQuote, craftActorFacts, craftProficiencyKeys } from "./craft-order-rules.js";
+import { evaluateCraftRate, matchCraftProfiles, normalizeCraftProfile, planCraftQueueWork } from "./craft-profiles.js";
+import { validCraftOrderSelection } from "../application/crafting-commands.js";
+import { createStableGearDocumentId } from "./gear-document-ids.js";
 
 const CRAFT_STATE_VERSION = 2;
 const PROJECT_STATUSES = new Set([
@@ -181,11 +186,11 @@ function normalizeReservation(value = {}) {
   };
 }
 
-function normalizeProjectOutput(value = {}) {
+function normalizeProjectOutput(value = {}, allowMagic = false) {
   const source = asObject(value);
   return {
     ...cloneValue(source),
-    sourceType: "gear",
+    sourceType: allowMagic && source.sourceType === "magicItem" ? "magicItem" : "gear",
     sourceId: cleanText(source.sourceId ?? source.gearId ?? source.id),
     name: cleanText(source.name),
     quantity: Math.max(1, Math.floor(toFiniteNumber(source.quantity, 1))),
@@ -235,7 +240,7 @@ function normalizeProject(value = {}, groupId = "") {
     status,
     operationalStatus,
     profile,
-    outputs: asArray(source.outputs).map((output) => normalizeProjectOutput(output)),
+    outputs: asArray(source.outputs).map((output) => normalizeProjectOutput(output, !!source.queueOrder)),
     targetGold: roundFive(toNonnegativeNumber(source.targetGold ?? source.progressTarget, 0)),
     progressGold: roundFive(toNonnegativeNumber(source.progressGold ?? source.progress, 0)),
     hoursPerDay,
@@ -401,7 +406,8 @@ export function normalizeCraftStateV2(value = {}, {
       ),
       projects,
       audit: asArray(source.audit).map((entry) => cloneValue(entry)),
-      migrationAudit: asArray(source.migrationAudit).map((entry) => cloneValue(entry))
+      migrationAudit: asArray(source.migrationAudit).map((entry) => cloneValue(entry)),
+      ...(source.queueDays ? {queueDays:cloneValue(source.queueDays)} : {})
     };
   }
 
@@ -497,10 +503,18 @@ function projectReservationRemaining(project) {
       reservation.baseRawQuantityReserved - reservation.baseRawQuantitySpent
     ))
   };
+  const unused = project?.queueOrder ? Math.max(0, 1 - project.progressGold / project.targetGold) : 0;
+  if (reservation.currencyCopper) remaining.currencyCopper = Math.floor(reservation.currencyCopper * unused + 1e-7);
+  if (reservation.ingredients?.length) {
+    remaining.ingredients = reservation.ingredients.map(({materialId, quantity}) => ({
+      materialId, quantity: roundFive(quantity * unused)
+    })).filter((row) => row.quantity > 0);
+  }
   if (reservation.materialAccountingVersion === 2 && reservation.receipts.some(receipt => receipt.itemData)) {
     remaining.materialLots = reservation.receipts.filter(receipt => receipt.itemData).map(receipt => ({
       sourceId: receipt.sourceId, itemId: receipt.itemId, itemData: cloneValue(receipt.itemData), capacity: receipt.quantity,
       quantity: Number((receipt.components ?? []).reduce((sum, component) => {
+        if (component.resource === "ingredient") return sum + component.quantity * unused;
         const predominant = component.resource === "predominant";
         const reserved = predominant ? reservation.predominantMaterialLbReserved : reservation.baseRawQuantityReserved;
         const unspent = predominant ? remaining.predominantMaterialLb : remaining.baseRawQuantity;
@@ -511,7 +525,8 @@ function projectReservationRemaining(project) {
     for (const sourceId of new Set(remaining.materialLots.map(lot => lot.sourceId))) {
       const lots = remaining.materialLots.filter(lot => lot.sourceId === sourceId);
       const expected = roundStock((sourceId === remaining.predominantMaterialId ? roundStock(remaining.predominantMaterialLb / remaining.predominantUnitWeightLb) : 0)
-        + (sourceId === remaining.baseRawMaterialId ? remaining.baseRawQuantity : 0));
+        + (sourceId === remaining.baseRawMaterialId ? remaining.baseRawQuantity : 0)
+        + (remaining.ingredients ?? []).filter((row) => row.materialId === sourceId).reduce((sum, row) => sum + row.quantity, 0));
       let difference = roundStock(expected - lots.reduce((sum, lot) => sum + lot.quantity, 0));
       // Rounded source lots and rounded remaining pounds can differ by a stock quantum.
       for (const lot of [...lots].reverse()) {
@@ -531,7 +546,8 @@ function projectMatchesIdentity(left, right) {
   return cleanText(left?.id) === cleanText(right?.id)
     && cleanText(left?.groupId) === cleanText(right?.groupId)
     && cleanText(left?.requestId) === cleanText(right?.requestId)
-    && cleanText(left?.quoteSignature) === cleanText(right?.quoteSignature);
+    && cleanText(left?.quoteSignature) === cleanText(right?.quoteSignature)
+    && (!right.queueOrder || left?.audit?.[0]?.mutationId === right.audit?.[0]?.mutationId);
 }
 
 function outputDocumentIdentity(value) {
@@ -541,6 +557,7 @@ function outputDocumentIdentity(value) {
 export class CraftingService {
   constructor(moduleApi) {
     this.moduleApi = moduleApi;
+    this.profileStore = new CraftProfileStore(moduleApi.worldSettingMutationRepository);
     this.mutationCoordinator = moduleApi.worldMutationCoordinator ?? new WorldMutationCoordinator();
     this.mutationJournal = new DurableMutationJournal({
       readState: () => game.settings.get(MODULE_ID, SETTINGS_KEYS.CRAFT_MUTATION_JOURNAL),
@@ -585,16 +602,20 @@ export class CraftingService {
     return true;
   }
 
-  #inventoryExecutionOptions(groupId) {
+  #inventoryExecutionOptions(groupId, order = null, output = false) {
     const capturedGroupId = cleanText(groupId);
     const capturedUserId = cleanText(globalThis.game?.user?.id);
-    const assertExecutionContext = () => this.#assertCapturedExecutionContext(
-      capturedGroupId,
-      capturedUserId
-    );
+    const assertExecutionContext = () => {
+      if (!order) return this.#assertCapturedExecutionContext(capturedGroupId, capturedUserId);
+      this.#assertCanManage();
+      if (cleanText(globalThis.game?.user?.id) !== capturedUserId) throw codedError("reconciliation-required", "Craft execution authority changed.");
+      this.#resolveFreshContext(capturedGroupId);
+      return true;
+    };
     assertExecutionContext();
     return Object.freeze({
       groupId: capturedGroupId,
+      ...(output && order ? {destinationId: order.destinationId, allowMagic: true} : {}),
       guard: assertExecutionContext,
       assertExecutionContext
     });
@@ -703,8 +724,8 @@ export class CraftingService {
     return context;
   }
 
-  async #ensureState() {
-    const context = this.#resolveContext();
+  async #ensureState(groupId = "") {
+    const context = groupId ? this.#resolveFreshContext(groupId) : this.#resolveContext();
     const normalizationNow = Date.now();
     const localCraftState = asObject(context.groupState?.craftState);
     const hasLocalState = Number(localCraftState.version) === CRAFT_STATE_VERSION
@@ -781,6 +802,247 @@ export class CraftingService {
       throw new Error("Craft project was not found in the active group.");
     }
     return project;
+  }
+
+  #orderActor(context, actorId) {
+    if (!context.memberActorIds?.includes(actorId)) return null;
+    return game.actors?.get?.(actorId) ?? asArray(context.members).find((actor) => actor.id === actorId) ?? null;
+  }
+
+  authorizeOrder(intent, sender) {
+    try {
+      const actor = this.#orderActor(this.#resolveFreshContext(intent.groupId), intent.actorId);
+      return !!actor && !!sender && (sender.isGM || actor.testUserPermission?.(sender, "OWNER") === true);
+    } catch {
+      return false;
+    }
+  }
+
+  #workshopChoices(config, groupId, actorId) {
+    return Object.values(config.access[groupId + ":" + actorId] ?? {});
+  }
+
+  async #orderEntry(model, sourceType, sourceId, profile) {
+    if (sourceType === "reference") return this.#referenceEntries(profile).find((row) => row.id === sourceId);
+    if (sourceType === "magicItem") {
+      const entry = this.moduleApi.magicItemsCompendium?.getCraftCatalog().find((row) => row.id === sourceId);
+      return entry && { ...entry, linkedTool: entry.linkedTool ?? "Кузнеца" };
+    }
+    const entry = model.gearById?.get(sourceId) ?? model.gear.find((row) => row.id === sourceId);
+    return entry && { ...entry, sourceType };
+  }
+
+  #referenceEntries(profile) {
+    return (profile?.references ?? []).map((row) => ({
+      ...row, name:row.label, sourceType:"reference", equipmentType:row.category,
+      priceGoldEquivalent:row.gold, linkedTool:row.tool
+    }));
+  }
+
+  async getCraftOrderOptions({ actorId = "", search = "", profileId = "" } = {}) {
+    const context = this.#resolveContext();
+    const user = game.user;
+    const crafters = (context.memberActorIds ?? []).map((id) => this.#orderActor(context, id))
+      .filter((actor) => actor && (user.isGM || actor.testUserPermission?.(user, "OWNER")))
+      .map(({id, name}) => ({id, name}));
+    const selection = crafters.find((crafter) => crafter.id === actorId) ?? crafters[0];
+    const config = await this.profileStore.snapshot();
+    const model = await this.moduleApi.getModel();
+    const query = normalizeText(search);
+    const matchesQuery = (entry) => !query || normalizeText(entry.name + " " + entry.id).includes(query);
+    const selectedProfile = config.profiles.find((profile) => profile.id === profileId);
+    const profiles = selectedProfile ? [selectedProfile] : config.profiles;
+    const bySource = [
+      ...model.gear.filter(matchesQuery).map((row) => ({...row, sourceType:"gear"})),
+      ...(this.moduleApi.magicItemsCompendium?.getCraftCatalog() ?? []).filter(matchesQuery),
+      ...profiles.flatMap((profile) => this.#referenceEntries(profile)).filter(matchesQuery)
+    ];
+    if (selectedProfile?.match.sourceType === "repair") bySource.push(...model.gear.filter(matchesQuery).map((row) => ({...row, sourceType:"repair"})));
+    const recipes = [];
+    for (const entry of bySource) {
+      for (const profile of matchCraftProfiles(profiles, entry)) {
+        recipes.push({ profileId:profile.id, profileLabel:profile.label, mode:profile.mode,
+          id:entry.id, sourceType:entry.sourceType, label:entry.name, rank:entry.rank ?? 0 });
+      }
+    }
+    recipes.sort((a, b) => a.label.localeCompare(b.label, "ru-RU") || a.rank - b.rank);
+    return {
+      profiles: config.profiles, recipes: recipes.slice(0, 150), resultCount:recipes.length,
+      groupId:context.groupId, crafters, actorId: selection?.id ?? "", isGM: user.isGM === true,
+      workshops: selection ? this.#workshopChoices(config, context.groupId, selection.id) : [],
+      orders: asArray(context.groupState?.craftState?.projects)
+        .filter((project) => project.queueOrder && project.crafterActorId === selection?.id)
+        .map((project) => {
+          const active = ["approved","in-progress"].includes(project.status);
+          const paused = ["paused","blocked"].includes(project.operationalStatus);
+          return {
+            id:project.id, label:project.outputs.map((output) => output.name + " ×" + output.quantity).join(", "),
+            progress:Math.min(100, Math.round(100 * project.progressGold / project.targetGold)),
+            remaining:roundFive(Math.max(0, project.targetGold - project.progressGold)), blockReason:project.blockReason,
+            statusLabel:({completed:"Готово",cancelled:"Отменён"})[project.status]
+              ?? ({blocked:"Заблокирован",paused:"На паузе"})[project.operationalStatus] ?? "В очереди",
+            canPause:active && !paused, canResume:active && paused && !project.reconciliation?.required,
+            canCancel:active
+          };
+        })
+    };
+  }
+
+  async getCraftOrderQuote(input, draftProfile = null) {
+    if (!validCraftOrderSelection(input)) throw new Error("Неверные параметры заказа.");
+    const context = this.#resolveFreshContext(input.groupId);
+    const actor = this.#orderActor(context, input.actorId);
+    if (!actor || (!game.user?.isGM && !actor.testUserPermission?.(game.user, "OWNER"))) {
+      throw new Error("Персонаж недоступен для крафта.");
+    }
+    const destinationId = input.destinationId || context.groupId;
+    if (destinationId !== context.groupId && destinationId !== actor.id) throw new Error("Недоступный инвентарь выдачи.");
+    const config = await this.profileStore.snapshot();
+    const profile = draftProfile && game.user?.isGM ? normalizeCraftProfile(draftProfile)
+      : config.profiles.find((row) => row.id === input.profileId);
+    const model = await this.moduleApi.getModel();
+    const entry = await this.#orderEntry(model, input.sourceType, input.sourceId, profile);
+    if (!entry || !profile || !matchCraftProfiles([profile], entry).length) throw new Error("Рецепт не найден.");
+    const inventory = this.moduleApi.inventoryService;
+    const recipeTool = inventory.resolveRebreyaToolId(entry.linkedTool);
+    const toolId = profile.requirements.tool === "fixed" ? profile.requirements.toolId
+      : profile.requirements.tool === "none" ? "" : recipeTool;
+    const toolChoices = toolId ? await inventory.listCraftToolChoices(actor.id, toolId) : [];
+    const tool = input.toolItemId ? toolChoices.find((row) => row.itemId === input.toolItemId) : toolChoices[0];
+    const workshopOptions = this.#workshopChoices(config, context.groupId, actor.id);
+    const workshop = input.workshopId ? workshopOptions.find((row) => row.id === input.workshopId) : null;
+    const materials = model.materialById ?? new Map(model.materials.map((material) => [material.id, material]));
+    const materialIds = new Set([
+      entry.predominantMaterialId, ...profile.cost.substituteIds, ...(profile.materialVariants[entry.id] ?? [])
+    ].filter(Boolean));
+    const materialId = input.materialId || entry.predominantMaterialId;
+    const materialAllowed = !input.materialId || materialIds.has(input.materialId);
+    const predominantMaterial = materials.get(materialAllowed ? materialId : entry.predominantMaterialId);
+    const baseRawMaterial = profile.cost.kind === "materials"
+      ? materials.get(buildBaseRawMaterialIndex(model.materials).get(toolId || recipeTool)) : null;
+    const magicSource = input.sourceType === "magicItem" && profile.mode === "queue"
+      ? await this.moduleApi.magicItemsCompendium?.getMagicItemDocument(entry.id)
+      : null;
+    const quote = buildDirectCraftQuote(profile, input, {
+      entry, actor, tool, toolId, toolChoices, workshop, workshopOptions, predominantMaterial,
+      baseRawMaterial, magicSource, implantBonus: (await this.moduleApi.resolveCraftProgressBase?.(actor) ?? 5) - 5
+    });
+    if (!materialAllowed) quote.errors.push("Выбранный материал не разрешён для этого рецепта.");
+    else if (input.materialId && !predominantMaterial) quote.errors.push("Выбранный материал недоступен.");
+    const availability = await inventory.getCraftResourceAvailability({ groupId: input.groupId, ...quote.cost });
+    availability.rows = availability.rows.map((row) => ({...row, name:materials.get(row.sourceId)?.name ?? row.sourceId}));
+    if (!availability.sufficient) quote.errors.push("На партийном складе недостаточно ресурсов.");
+    const signature = stableSignature({
+      selection:input, profile, destinationId, costs:quote.cost, target:quote.targetGold,
+      tool:tool?.itemId ?? "", toolRank:tool?.rank, workshop:workshop?.id ?? "", workshopRank:workshop?.rank,
+      hourlyGold:quote.rate.hourlyGold, outputs:quote.outputs
+    });
+    return {
+      ...quote, quoteSignature: signature, signature, profile, entry, destinationId,
+      availability, materialChoices: profile.cost.kind === "materials"
+        ? [...materialIds].map((id) => materials.get(id)).filter(Boolean).map(({id,name}) => ({id,name})) : []
+    };
+  }
+
+  async mutateRules(action, intent) {
+    this.#assertCanManage();
+    if (action === "access" && !this.#orderActor(this.#resolveFreshContext(intent.groupId), intent.actorId)) {
+      throw new Error("Мастерскую можно подтвердить только участнику группы.");
+    }
+    return this.profileStore.mutate(action, intent);
+  }
+
+  mutateOrder(action, intent, execution) {
+    return this.mutationCoordinator.run("crafting", async () => {
+      this.#assertCanManage();
+      const mutationId = requireMutationId(execution?.operationId, "Craft order");
+      if (action === "queue") return this.#queueCraftOrder(intent, mutationId);
+      const project = await this.#readProject(intent.groupId, intent.projectId);
+      if (!project?.queueOrder || project.crafterActorId !== intent.actorId) throw new Error("Заказ недоступен.");
+      if (action === "cancel") return this.#cancelProject(project.id, { mutationId, groupId:intent.groupId });
+      return this.#lifecycleTransition(project.id, {
+        groupId:intent.groupId, mutationId, type:action === "pause" ? "paused" : "resumed",
+        allowedStatuses:action === "pause" ? ["active","blocked"] : ["paused","blocked"],
+        nextStatus:action === "pause" ? "paused" : "active",
+        transform: (current) => {
+          if (current.reconciliation?.required) throw new Error("Сначала нужна сверка с мастером.");
+          return {};
+        }
+      });
+    });
+  }
+
+  async #queueCraftOrder(intent, operationId) {
+    const {context, state} = await this.#ensureState(intent.groupId);
+    const projectId = "craft-order-" + createStableGearDocumentId(context.groupId + ":" + operationId);
+    const prior = state.projects.find((project) => project.id === projectId);
+    if (prior) {
+      if (prior.audit?.[0]?.mutationId !== operationId || prior.quoteSignature !== intent.signature) {
+        throw codedError("mutation-conflict", "Этот ID заказа уже использован.");
+      }
+      const pending = await this.mutationJournal.find(operationId);
+      if (!pending) return prior;
+    }
+    let record = await this.mutationJournal.find(operationId);
+    if (record) this.#assertJournalIdentity(record, "direct-craft-order", context.groupId, intent);
+    else {
+      const {signature, ...input} = intent;
+      const quote = await this.getCraftOrderQuote(input);
+      if (quote.signature !== signature) throw codedError("stale-craft-quote", "Смета изменилась. Обновите расчёт.");
+      if (quote.profile.mode !== "queue" || quote.errors.length) throw new Error(quote.errors[0] || "Используйте профильное действие.");
+      const now = Date.now();
+      const projectCounter = state.counter + 1;
+      const project = normalizeProject({
+        id:projectId, crafterActorId:input.actorId, status:"approved", operationalStatus:"active",
+        outputs:quote.outputs, targetGold:quote.targetGold, progressGold:0,
+        requiredToolId:quote.toolId, requiredToolRank:Math.max(0, quote.toolRank),
+        hoursPerDay:input.hoursPerDay, quoteSignature:signature, queueOrder:{
+          profile:quote.profile, input:{...input, workshopId:quote.workshop?.id ?? "", toolItemId:input.toolItemId ?? ""},
+          destinationId:quote.destinationId, minimumMinutes:quote.minimumMinutes,
+          requiredWorkshopRank:quote.requiredWorkshopRank, requireTool:quote.toolRank >= 0 && !!quote.toolId,
+          rarity:quote.entry.rarity, proficiencyKeys:craftProficiencyKeys(quote.entry)
+        },
+        reservation:quote.cost, workedMinutes:0, revision:1, createdAt:now, updatedAt:now,
+        audit:[buildAuditEntry("queued", {mutationId:operationId, toStatus:"approved", now})]
+      }, context.groupId);
+      record = await this.mutationJournal.start({
+        id:operationId, kind:"direct-craft-order", phase:"prepared", groupId:context.groupId,
+        request:intent, counterBefore:state.counter, projectCounter, project,
+        reservationRequest:{projectId, ...quote.cost}
+      });
+    }
+    const terminal = this.#readTerminal(record);
+    if (terminal.terminal) return this.#readProject(record.groupId, terminal.value.projectId);
+    const inventoryOptions = this.#inventoryExecutionOptions(record.groupId, record.project.queueOrder);
+    if (record.phase === "prepared") {
+      const receipts = await this.moduleApi.inventoryService.reserveCraftResourcesOnce(
+        record.reservationRequest, operationId + ":reserve", inventoryOptions
+      );
+      const project = cloneValue(record.project);
+      project.reservation.receipts = receipts;
+      record = await this.mutationJournal.checkpoint(operationId, "prepared", "resources-reserved", {project});
+    }
+    if (record.phase === "resources-reserved") {
+      try { await this.#persistNewProject(record); }
+      catch (error) {
+        record = await this.mutationJournal.checkpoint(operationId,"resources-reserved","compensating",{failure:error.message});
+      }
+      if (record.phase === "resources-reserved") {
+        record = await this.mutationJournal.checkpoint(operationId, "resources-reserved", "committed");
+      }
+    }
+    if (record.phase === "compensating") {
+      await this.moduleApi.inventoryService.releaseCraftReservationOnce(
+        record.project.id, projectReservationRemaining(record.project), operationId + ":compensate", inventoryOptions
+      );
+      record = await this.mutationJournal.checkpoint(operationId,"compensating","compensated");
+    }
+    if (record.phase === "compensated") {
+      await this.mutationJournal.finish(operationId,{ok:false,code:"craft-project-write-failed",error:record.failure});
+      throw codedError("craft-project-write-failed",record.failure);
+    }
+    await this.mutationJournal.finish(operationId, {ok:true, value:{projectId:record.project.id}});
+    return this.#readProject(record.groupId, record.project.id);
   }
 
   async #readProject(groupId, projectId) {
@@ -1226,10 +1488,10 @@ export class CraftingService {
         if (existingByRequest) {
           throw codedError("request-already-linked", "The downtime request already has a craft project.");
         }
-        if (state.counter !== record.counterBefore) {
+        if (!record.project.queueOrder && state.counter !== record.counterBefore) {
           throw codedError("reconciliation-required", "Craft project counter changed during approval.");
         }
-        state.counter = record.projectCounter;
+        state.counter = Math.max(state.counter, record.projectCounter);
         state.projects.push(cloneValue(record.project));
         state.audit.push(cloneValue(record.project.audit[0]));
         return cloneValue(record.project);
@@ -1459,6 +1721,7 @@ export class CraftingService {
     ) {
       return { project, blockReason: "" };
     }
+    if (project.queueOrder) return this.#preflightQueueWork(project, operationId);
     if (!cleanText(project.workshopApproval?.confirmedByUserId)) {
       const reason = "The craft project has no approved workshop.";
       return {
@@ -1500,6 +1763,7 @@ export class CraftingService {
         projectId: project.id,
         status: project.status,
         progressGold: project.progressGold,
+        ...(project.queueOrder ? { workMinutes: Number(processResult?.project?.processedWorkdays?.at?.(-1)?.minutes ?? 0) } : {}),
         appliedProgressGold: toNonnegativeNumber(
           processResult?.project?.processedWorkdays?.at?.(-1)?.progressGold,
           0
@@ -1511,6 +1775,142 @@ export class CraftingService {
         alreadyCompleted: processResult?.alreadyCompleted === true
       }
     };
+  }
+
+  async #preflightQueueWork(project, operationId) {
+    const order = project.queueOrder;
+    const actor = this.#orderActor(this.#resolveFreshContext(project.groupId), project.crafterActorId);
+    const blocked = async (blockReason) => ({
+      blockReason, project:await this.#blockProject(project, blockReason, operationId + ":block")
+    });
+    if (!actor) return blocked("Ремесленник выбыл из группы.");
+    const choices = project.requiredToolId
+      ? await this.moduleApi.inventoryService.listCraftToolChoices(actor.id, project.requiredToolId) : [];
+    const toolAccess = order.input.toolItemId
+      ? choices.find((row) => row.itemId === order.input.toolItemId) : choices[0];
+    if (order.requireTool && (!toolAccess || toolAccess.rank < project.requiredToolRank)) {
+      return blocked("Подходящий инструмент недоступен.");
+    }
+    const config = await this.profileStore.snapshot();
+    const workshop = this.#workshopChoices(config, project.groupId, actor.id)
+      .find((row) => row.id === order.input.workshopId);
+    const requirements = order.profile.requirements;
+    if (requirements.workshop && (!workshop?.type || workshop.rank < order.requiredWorkshopRank
+      || (requirements.workshopType && workshop.type !== requirements.workshopType))) {
+      return blocked("Подтверждённая мастерская недоступна.");
+    }
+    return {project, actor, toolAccess, workshop};
+  }
+
+  processCraftQueueDate(options) {
+    return this.mutationCoordinator.run("crafting", () => this.#processCraftQueueDate(options));
+  }
+
+  async #processCraftQueueDate({groupId, isoDate, transitionId, processedSlots = [], guard}) {
+    guard?.();
+    const context = this.#resolveFreshContext(groupId);
+    const dayId = "craft-queue-day:" + groupId + ":" + isoDate;
+    const empty = { completed:[], usedMinutesByActor:{} };
+    const receipt = context.groupState?.craftState?.queueDays?.[isoDate];
+    if (receipt) {
+      if (receipt.transitionId !== transitionId) return empty;
+      const pending = await this.mutationJournal.find(dayId);
+      if (pending && !pending.terminal) await this.mutationJournal.finish(dayId, {ok:true,value:receipt.result});
+      return cloneValue(receipt.result);
+    }
+    const projects = asArray(context.groupState?.craftState?.projects);
+    if (!projects.some((project) => project.queueOrder)) return empty;
+
+    let record = await this.mutationJournal.find(dayId);
+    if (record && record.request.transitionId !== transitionId) return empty;
+    const saved = this.#readTerminal(record);
+    if (saved.terminal) return saved.value;
+    if (!record) {
+      const active = projects.filter((project) => project.queueOrder && project.operationalStatus === "active"
+        && ["approved", "in-progress"].includes(project.status))
+        .sort((a,b) => a.createdAt - b.createdAt);
+      if (!active.length) return empty;
+      const prior = {};
+      for (const slot of processedSlots) {
+        if (!slot.actorId || (slot.status && slot.status !== "processed")) continue;
+        prior[slot.actorId] = (prior[slot.actorId] ?? 0) + Number(slot.hours ?? 8) * 60;
+      }
+      record = await this.mutationJournal.start({
+        id:dayId, groupId, kind:"direct-craft-day", phase:"prepared",
+        request:{groupId, isoDate, transitionId},
+        prior, projects:active.map((project) => ({
+          id:project.id, actorId:project.crafterActorId, hours:project.hoursPerDay || 8,
+          label:asArray(project.outputs).map((output) => output.name + " ×" + output.quantity).join(", ")
+        }))
+      });
+    }
+    if (record.phase === "prepared") {
+      const usedMinutesByActor = {};
+      const dayHours = {};
+      const stopped = new Set();
+      const completed = [];
+      for (const project of record.projects) {
+        guard?.();
+        if (stopped.has(project.actorId)) continue;
+        const workdayHours = dayHours[project.actorId] ??= project.hours;
+        const used = usedMinutesByActor[project.actorId] ?? 0;
+        const availableMinutes = workdayHours * 60 - (record.prior[project.actorId] ?? 0) - used;
+        if (availableMinutes <= 1e-7) continue;
+        const outcome = await this.#processProjectWorkday(project.id, {
+          groupId, isoDate, transitionId, workdayHours, availableMinutes,
+          mutationId:dayId + ":" + project.id
+        });
+        if (outcome.blocked) {
+          stopped.add(project.actorId);
+          continue;
+        }
+        usedMinutesByActor[project.actorId] = used + (outcome.result?.workMinutes ?? 0);
+        if (outcome.result?.completion) completed.push({projectId:project.id, actorId:project.actorId, label:project.label});
+      }
+      guard?.();
+      record = await this.mutationJournal.checkpoint(dayId, "prepared", "worked", {
+        dayResult:{completed, usedMinutesByActor}
+      });
+    }
+    if (record.phase === "worked") {
+      await this.#publishQueueDay(record, guard);
+      guard?.();
+      await this.#mutateState(context, (state) => {
+        guard?.();
+        state.queueDays ??= {};
+        state.queueDays[isoDate] ??= {transitionId,result:record.dayResult};
+      });
+      guard?.();
+      record = await this.mutationJournal.checkpoint(dayId, "worked", "committed");
+    }
+    await this.mutationJournal.finish(dayId, {ok:true, value:record.dayResult});
+    return record.dayResult;
+  }
+
+  async #publishQueueDay(record, guard) {
+    if (typeof globalThis.ChatMessage?.create !== "function") return;
+    const byCrafter = new Map();
+    for (const row of record.dayResult.completed) {
+      if (!byCrafter.has(row.actorId)) byCrafter.set(row.actorId, []);
+      byCrafter.get(row.actorId).push(row.label);
+    }
+    for (const [actorId, labels] of byCrafter) {
+      guard?.();
+      const actor = game.actors?.get?.(actorId);
+      if (!actor) continue;
+      const id = createStableGearDocumentId(record.id + ":" + actorId);
+      if (game.messages?.get?.(id)) continue;
+      const whisper = asArray(game.users?.contents).filter((user) =>
+        user.isGM || actor.testUserPermission?.(user, "OWNER")).map((user) => user.id);
+      if (!whisper.length) continue;
+      const escape = (value) => String(value ?? "").replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
+      try {
+        await ChatMessage.create({_id:id, whisper, content:"<p>" + escape(actor.name) + " — готово за день: "
+          + labels.map(escape).join(", ") + ".</p>", flags:{[MODULE_ID]:{craftDay:record.id}}}, {keepId:true});
+      } catch (error) {
+        if (!game.messages?.get?.(id)) throw error;
+      }
+    }
   }
 
   processProjectWorkday(projectId, options = {}) {
@@ -1527,7 +1927,7 @@ export class CraftingService {
       throw new Error("Craft workday processing requires stable isoDate, transitionId, and mutationId values.");
     }
     const operationId = input.mutationId;
-    const { context, state } = await this.#ensureState();
+    const { context, state } = await this.#ensureState(rawOptions.groupId);
     let record = await this.mutationJournal.find(operationId);
     if (record) {
       this.#assertJournalIdentity(record, "process-project-workday", context.groupId, {
@@ -1538,6 +1938,13 @@ export class CraftingService {
     }
     else {
       const project = cloneValue(this.#requireProject(state, projectId));
+      const priorDay = project.queueOrder && project.processedWorkdays.find((entry) => entry.isoDate === input.isoDate);
+      if (priorDay && (project.status !== "completed" || project.completion?.outputStatus === "created")) {
+        return this.#buildProcessedResult(project, {
+          project:{processedWorkdays:[priorDay]}, spend:priorDay.spend, alreadyProcessed:true,
+          completion:project.status === "completed" && priorDay.isoDate === project.processedWorkdays.at(-1)?.isoDate
+        });
+      }
       if (project.status === "completed") {
         return this.#buildProcessedResult(project, {
           spend: { predominantMaterialLb: 0, baseRawQuantity: 0 },
@@ -1562,24 +1969,40 @@ export class CraftingService {
             || `Craft project is ${preflight.project.operationalStatus || preflight.project.status}.`
         };
       }
-      const effectiveBaseResult = typeof this.moduleApi.resolveCraftProgressBase === "function"
-        ? await this.moduleApi.resolveCraftProgressBase(preflight.actor, preflight.project)
-        : 5;
-      const effectiveBaseGold = typeof effectiveBaseResult === "object"
-        ? toFiniteNumber(effectiveBaseResult?.effectiveBaseGold ?? effectiveBaseResult?.value, 5)
-        : toFiniteNumber(effectiveBaseResult, 5);
-      const dailyProgressGold = resolveDailyProgressGold({
-        hours: preflight.project.hoursPerDay,
-        profile: preflight.project.profile,
-        effectiveBaseGold
-      });
+      const queueOrder = preflight.project.queueOrder;
+      let workMinutes = 0;
+      let dailyProgressGold;
+      if (queueOrder) {
+        const facts = craftActorFacts(preflight.actor, {
+          tool:preflight.toolAccess, workshop:preflight.workshop,
+          entry:{rarity:queueOrder.rarity, proficiencyKeys:queueOrder.proficiencyKeys ?? []},
+          implantBonus:(await this.moduleApi.resolveCraftProgressBase?.(preflight.actor) ?? 5) - 5
+        });
+        const rate = evaluateCraftRate(queueOrder.profile, facts, rawOptions.workdayHours ?? preflight.project.hoursPerDay);
+        const work = planCraftQueueWork({
+          ...preflight.project, minimumMinutes:queueOrder.minimumMinutes
+        }, rate.hourlyGold, rawOptions.availableMinutes ?? 0);
+        if (!(work.minutes > 0)) throw new Error("Недостаточно рабочего времени для заказа.");
+        workMinutes = work.minutes;
+        dailyProgressGold = work.progressGold;
+      } else {
+        const effectiveBaseResult = typeof this.moduleApi.resolveCraftProgressBase === "function"
+          ? await this.moduleApi.resolveCraftProgressBase(preflight.actor, preflight.project)
+          : 5;
+        const effectiveBaseGold = typeof effectiveBaseResult === "object"
+          ? toFiniteNumber(effectiveBaseResult?.effectiveBaseGold ?? effectiveBaseResult?.value, 5)
+          : toFiniteNumber(effectiveBaseResult, 5);
+        dailyProgressGold = resolveDailyProgressGold({
+          hours:preflight.project.hoursPerDay, profile:preflight.project.profile, effectiveBaseGold
+        });
+      }
       const processResult = processCraftProjectWorkday({
         ...preflight.project,
         status: "active"
       }, {
         isoDate: input.isoDate,
         transitionId: input.transitionId,
-        dailyProgressGold
+        dailyProgressGold, workMinutes
       });
       if (processResult.alreadyProcessed || processResult.alreadyCompleted) {
         return this.#buildProcessedResult(preflight.project, processResult);
@@ -1637,7 +2060,7 @@ export class CraftingService {
       throw codedError("reconciliation-required", "Craft workday requires reconciliation.");
     }
     if (record.phase === "prepared") {
-      const inventoryOptions = this.#inventoryExecutionOptions(record.groupId);
+      const inventoryOptions = this.#inventoryExecutionOptions(record.groupId, record.project.queueOrder);
       const spendReceipt = await this.moduleApi.inventoryService.spendCraftReservationOnce(
         record.project.id,
         record.spend,
@@ -1661,7 +2084,7 @@ export class CraftingService {
       );
     }
     if (record.phase === "project-persisted") {
-      const inventoryOptions = this.#inventoryExecutionOptions(record.groupId);
+      const inventoryOptions = this.#inventoryExecutionOptions(record.groupId, record.project.queueOrder, true);
       const outputItems = record.completion
         ? await this.moduleApi.inventoryService.createCraftOutputsOnce(
           record.project.outputs,
@@ -1740,10 +2163,10 @@ export class CraftingService {
     return this.mutationCoordinator.run("crafting", () => this.#cancelProject(projectId, options));
   }
 
-  async #cancelProject(projectId, { mutationId = "" } = {}) {
+  async #cancelProject(projectId, { mutationId = "", groupId = "" } = {}) {
     this.#assertCanManage();
     const operationId = requireMutationId(mutationId, "Craft cancellation");
-    const { context, state } = await this.#ensureState();
+    const { context, state } = await this.#ensureState(groupId);
     const request = { projectId: cleanText(projectId) };
     let record = await this.mutationJournal.find(operationId);
     if (record) {
@@ -1813,7 +2236,7 @@ export class CraftingService {
       );
     }
     if (record.phase === "cancellation-persisted") {
-      const inventoryOptions = this.#inventoryExecutionOptions(record.groupId);
+      const inventoryOptions = this.#inventoryExecutionOptions(record.groupId, record.project.queueOrder);
       const releaseReceipts = await this.moduleApi.inventoryService.releaseCraftReservationOnce(
         record.project.id,
         record.remaining,
@@ -1876,6 +2299,7 @@ export class CraftingService {
 
   async #lifecycleTransition(projectId, {
     mutationId,
+    groupId = "",
     type,
     allowedStatuses,
     nextStatus,
@@ -1884,7 +2308,7 @@ export class CraftingService {
   }) {
     this.#assertCanManage();
     const operationId = requireMutationId(mutationId, `Craft ${type}`);
-    const { context } = await this.#ensureState();
+    const { context } = await this.#ensureState(groupId);
     const apply = async () => this.#mutateState(context, (state) => {
       const project = this.#requireProject(state, projectId);
       const existingAudit = project.audit.find((entry) => cleanText(entry?.mutationId) === operationId);

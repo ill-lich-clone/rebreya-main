@@ -2,7 +2,7 @@ import { MODULE_ID } from "../constants.js";
 import { getUpgradeChoiceOptions, validateUpgradeChoices } from "./item-upgrade-choices.js?v=1.4.255";
 import { loadUpgradeAutomationManifest, resolveUpgradeCatalogEntry } from "./upgrade-automation-manifest.js?v=1.6.9";
 import { resolveUpgradeProfile, validateUpgradeInstallation, validateUpgradeCapacity, UpgradeRuleError } from "./item-upgrade-rules.js?v=1.6.9";
-import { isRebreyaWearableClothingGearId, normalizeHeroDollSlotGroup } from "./item-classification.js?v=1.5.105";
+import { isRebreyaWearableClothingGearId, normalizeHeroDollSlotGroup } from "./item-classification.js?v=1.6.29";
 import { getItemHeldHands, isItemEquipped } from "../integrations/held-items.js?v=1.5.29";
 import { loadWeaponModCatalog, getWeaponModCandidate } from "./weapon-mod-catalog.js?v=1.5.23";
 import { getWeaponModHostDescriptor, getWeaponModEffectiveHost, readWeaponMods, weaponModFlag, validateWeaponAttachmentInstallation, WeaponModRuleError } from "./weapon-mod-rules.js?v=1.5.23";

@@ -33,7 +33,17 @@ const ARTISAN_TOOL_BY_GEAR_ID = new Map(
 );
 
 export function getRebreyaArtisanToolByGearId(gearId) {
-  return ARTISAN_TOOL_BY_GEAR_ID.get(String(gearId ?? "").trim()) ?? null;
+  const rankZeroId = String(gearId ?? "").trim().replace(/-[1-9]-y-rang$/u, "-0-y-rang");
+  return ARTISAN_TOOL_BY_GEAR_ID.get(rankZeroId) ?? null;
+}
+
+export function getRebreyaCraftToolFamily(gearId, baseItem) {
+  const artisan = getRebreyaArtisanToolByGearId(gearId);
+  if (artisan) return artisan.id;
+  if (/^instrumenty-vorovskie-[0-9]-y-rang$/u.test(String(gearId ?? "")) || baseItem === "thief") {
+    return "thieves";
+  }
+  return REBREYA_ARTISAN_TOOL_PROFICIENCIES.find((tool) => tool.dnd5eId === baseItem)?.id ?? "";
 }
 
 export function buildRebreyaArtisanToolConfig() {

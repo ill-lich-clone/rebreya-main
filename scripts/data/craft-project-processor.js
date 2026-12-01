@@ -101,7 +101,8 @@ function buildProportionalSpend(reservation, nextProgressGold, targetGold, compl
 export function processCraftProjectWorkday(project, {
   isoDate,
   transitionId,
-  dailyProgressGold
+  dailyProgressGold,
+  workMinutes = 0
 } = {}) {
   const source = project && typeof project === "object" ? project : {};
   const safeIsoDate = requireIsoDate(isoDate);
@@ -111,7 +112,7 @@ export function processCraftProjectWorkday(project, {
   }
 
   const safeDailyProgress = toFiniteNumber(dailyProgressGold, Number.NaN);
-  if (!Number.isFinite(safeDailyProgress) || safeDailyProgress <= 0) {
+  if (!Number.isFinite(safeDailyProgress) || (safeDailyProgress <= 0 && !(workMinutes > 0 && safeDailyProgress === 0))) {
     throw new Error("Daily crafting progress must be greater than zero.");
   }
 
@@ -170,7 +171,9 @@ export function processCraftProjectWorkday(project, {
   const reservation = normalizeReservation(source.reservation);
   const appliedProgressGold = roundFive(Math.min(safeDailyProgress, targetGold - progressGold));
   const nextProgressGold = roundFive(progressGold + appliedProgressGold);
-  const completion = nextProgressGold >= targetGold;
+  const totalMinutes = Number(source.workedMinutes ?? 0) + workMinutes;
+  const completion = nextProgressGold >= targetGold
+    && totalMinutes + 1e-7 >= Number(source.queueOrder?.minimumMinutes ?? 0);
   const spend = buildProportionalSpend(reservation, nextProgressGold, targetGold, completion);
   const nextReservation = {
     ...reservation,
@@ -186,12 +189,14 @@ export function processCraftProjectWorkday(project, {
     transitionId: safeTransitionId,
     operationId,
     progressGold: appliedProgressGold,
+    ...(workMinutes ? { minutes: workMinutes } : {}),
     spend: clone(spend)
   };
   const nextProject = {
     ...clone(source),
     status: completion ? "completed" : "active",
     progressGold: nextProgressGold,
+    ...(workMinutes ? { workedMinutes: totalMinutes } : {}),
     reservation: nextReservation,
     processedWorkdays: [...clone(processedWorkdays), workday]
   };
