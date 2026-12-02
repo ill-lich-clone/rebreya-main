@@ -71,7 +71,7 @@ export function normalizeCraftProfile(value) {
     },
     rarityMultipliers: Object.fromEntries(entries(value.rarityMultipliers).map(([key, n]) => [key, number(n, 1, 0.00001)])),
     cost: {
-      kind: choice(cost.kind, ["materials", "fixed", "gold", "none"], "materials"),
+      kind: choice(cost.kind, ["materials", "sourceMaterial", "fixed", "gold", "none"], "materials"),
       fraction: number(cost.fraction, 0.5, 0, 100), gold: number(cost.gold, 0),
       substituteIds: strings(cost.substituteIds),
       ingredients: (Array.isArray(cost.ingredients) ? cost.ingredients : []).map((row) => {
@@ -162,6 +162,20 @@ export function quoteConfiguredCost(profile, { output, quantity, unitGoal, predo
   const currencyCopper = Math.round(100 * quantity * (gold + (kind === "gold" ? unitGoal * fraction : 0)));
   const extras = ingredients.map((row) => ({ materialId: row.materialId, quantity: row.quantity * quantity }));
   const budget = Number(output.priceGold ?? output.priceGoldEquivalent ?? 0) * quantity * fraction;
+  if (kind === "sourceMaterial") {
+    if (text(output.upgrade?.type).toLocaleLowerCase("ru-RU") !== "материал") {
+      return { currencyCopper, ingredients: extras };
+    }
+    const price = Number(output.upgrade.priceGold ?? output.priceGold ?? 0);
+    const unitPrice = Number(predominantMaterial?.priceGold);
+    if (!predominantMaterial?.id || !(unitPrice > 0) || !(price > 0)) throw new Error("Не указан материал усовершенствования.");
+    const units = Number((price / unitPrice * quantity).toFixed(5));
+    const weight = Number(predominantMaterial.weightLb ?? predominantMaterial.weight ?? 0);
+    return {
+      currencyCopper, ingredients: [{materialId:predominantMaterial.id,quantity:units}, ...extras],
+      sourceMaterialWeightLb: Number((weight * units).toFixed(5))
+    };
+  }
   if (kind !== "materials" || budget === 0) return { currencyCopper, ingredients: extras };
   const mass = (material) => Number(material?.weightLb ?? material?.weight);
   const quote = calculateMaterialReservation({

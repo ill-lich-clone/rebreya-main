@@ -1,6 +1,6 @@
 import { CRAFTSMAN_CLASS_IDENTIFIER, MODULE_ID } from "../constants.js";
 import { getImplantCompatibility, getImplantInstallation } from "./implant-service.js?v=1.6.27";
-import { evaluateCraftRate, quoteConfiguredCost } from "./craft-profiles.js";
+import { evaluateCraftRate, quoteConfiguredCost } from "./craft-profiles.js?v=1.6.30";
 import { getCraftGearPack } from "./gear-compendium.js?v=1.6.29";
 import { classifyGearEntry } from "./item-classification.js?v=1.6.29";
 
@@ -101,9 +101,12 @@ export function buildDirectCraftQuote(profile, input, {
   }
   const price = Number(entry.priceGoldEquivalent ?? entry.priceGold ?? 0);
   const materialsText = String(entry.materials ?? "").trim();
-  if (entry.sourceType === "magicItem" && materialsText && !/^[-—–]$|^нет$|^не требуется$/iu.test(materialsText)
+  const standardMaterials = /^(?:[-—–]|нет|не требуется|стандарт(?:ные)?|доступные|распростран[её]нные)$/iu;
+  if (entry.sourceType === "magicItem" && materialsText && !standardMaterials.test(materialsText)
     && !profile.cost.ingredients.length) {
-    errors.push("Требуемые материалы нужно указать в рецепте: " + materialsText);
+    errors.push(/^труднодоступные$/iu.test(materialsText)
+      ? "Для рецепта нужно указать труднодоступное сырьё."
+      : "Требуемое сырьё: " + materialsText);
   }
   const unitGoal = spell?.gold ?? (profile.goal.kind === "fixed" ? profile.goal.gold : profile.goal.kind === "rarity" ? rarity?.gold ?? 0 : price);
   const consumable = profile.goal.kind === "rarity" && entry.isConsumable ? 0.5 : 1;
@@ -137,7 +140,9 @@ export function buildDirectCraftQuote(profile, input, {
     });
   } catch {
     cost = {};
-    errors.push("В каталоге не хватает данных о преобладающем материале или базовом сырье.");
+    errors.push(profile.cost.kind === "sourceMaterial"
+      ? "В каталоге не указан материал усовершенствования."
+      : "В каталоге не хватает данных о преобладающем материале или базовом сырье.");
   }
   return {
     errors, rate, cost, targetGold, minimumMinutes, workMinutes, toolId, toolRank,

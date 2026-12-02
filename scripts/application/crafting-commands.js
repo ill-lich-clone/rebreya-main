@@ -1,5 +1,5 @@
 import { EXCLUSIVE_MUTATION_SCHEDULING } from "./socket-command-scheduling.js?v=1.5.3";
-import { normalizeCraftProfile } from "../data/craft-profiles.js";
+import { normalizeCraftProfile } from "../data/craft-profiles.js?v=1.6.30";
 
 const id = (value) => typeof value === "string" && /^[\p{L}\p{N}_:-]{1,128}$/u.test(value)
   && !["constructor", "prototype", "__proto__"].includes(value);

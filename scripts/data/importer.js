@@ -1,5 +1,5 @@
 ﻿import { BUILTIN_DATA_PATH, DATA_SOURCE_MODES, MODULE_ID, SETTINGS_KEYS } from "../constants.js";
-import { normalizeEconomyDataset } from "./normalizer.js?v=1.6.29";
+import { normalizeEconomyDataset } from "./normalizer.js?v=1.6.30";
 import { getRebreyaCraftToolFamily } from "./rebreya-tool-proficiencies.js?v=1.6.29";
 
 export function expandRankedTools(gear = [], rankPrices = []) {

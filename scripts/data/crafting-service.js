@@ -12,11 +12,14 @@ import {
   validateCraftEligibility
 } from "./crafting-rules.js";
 import { buildBaseRawMaterialIndex } from "./material-catalog-sync.js";
-import { CraftProfileStore } from "./craft-profile-store.js";
-import { buildDirectCraftQuote, craftActorFacts, craftProficiencyKeys } from "./craft-order-rules.js";
-import { evaluateCraftRate, matchCraftProfiles, normalizeCraftProfile, planCraftQueueWork } from "./craft-profiles.js";
-import { validCraftOrderSelection } from "../application/crafting-commands.js";
+import { CraftProfileStore } from "./craft-profile-store.js?v=1.6.30";
+import { buildDirectCraftQuote, craftActorFacts, craftProficiencyKeys } from "./craft-order-rules.js?v=1.6.30";
+import { evaluateCraftRate, matchCraftProfiles, normalizeCraftProfile, planCraftQueueWork } from "./craft-profiles.js?v=1.6.30";
+import { validCraftOrderSelection } from "../application/crafting-commands.js?v=1.6.30";
 import { createStableGearDocumentId } from "./gear-document-ids.js";
+import { collectItemSourceUuids } from "./item-source-reference.js?v=1.4.377";
+import { canViewItem } from "../infrastructure/foundry/item-source-resolver.js?v=1.4.377";
+import { canonicalCatalogId } from "../shared/canonical-catalog-id.js";
 
 const CRAFT_STATE_VERSION = 2;
 const PROJECT_STATUSES = new Set([
@@ -839,7 +842,51 @@ export class CraftingService {
     }));
   }
 
-  async getCraftOrderOptions({ actorId = "", search = "", profileId = "" } = {}) {
+  async getCraftDropRecipes(item) {
+    if (!canViewItem(item)) throw new Error("Этот предмет недоступен.");
+    const model = await this.moduleApi.getModel();
+    const magic = () => this.moduleApi.magicItemsCompendium?.getCraftCatalog() ?? [];
+    const find = (document) => {
+      const flags = document.flags?.[MODULE_ID] ?? {};
+      const magicId = cleanText(flags.magicItemId || (flags.sourceType === "magicItem" ? flags.sourceId : ""));
+      if (magicId) return magic().find((entry) => entry.id === magicId);
+      const sourceId = cleanText(flags.gearId || (flags.sourceType === "gear" ? flags.sourceId : ""));
+      if (!sourceId) return null;
+      const id = canonicalCatalogId(sourceId);
+      const row = model.gearById?.get(id) ?? model.gear.find((entry) => entry.id === id || entry.id === sourceId);
+      return row && {...row,sourceType:"gear"};
+    };
+
+    let entry = find(item);
+    if (!entry) {
+      for (const uuid of collectItemSourceUuids(item)) {
+        if (uuid === item.uuid) continue;
+        try {
+          const source = await globalThis.fromUuid?.(uuid);
+          if (canViewItem(source) && (entry = find(source))) break;
+        } catch { /* A deleted source can still match the dropped Item by name. */ }
+      }
+    }
+    if (!entry) {
+      const name = normalizeText(item.name);
+      const gearMatches = model.gear.filter((row) => normalizeText(row.name) === name);
+      const magicMatches = magic().filter((row) => normalizeText(row.name) === name);
+      if (name && gearMatches.length + magicMatches.length === 1) {
+        entry = gearMatches[0] ? {...gearMatches[0],sourceType:"gear"} : magicMatches[0];
+      }
+    }
+    if (!entry) throw new Error("Для «" + item.name + "» нет однозначного рецепта в каталоге.");
+
+    const {profiles} = await this.profileStore.snapshot();
+    const recipes = matchCraftProfiles(profiles, entry)
+      .map((profile) => ({profileId:profile.id,profileLabel:profile.label,mode:profile.mode,
+        id:entry.id,sourceType:entry.sourceType,label:entry.name,rank:entry.rank ?? 0}))
+      .sort((left,right) => Number(left.mode === "preview") - Number(right.mode === "preview"));
+    if (!recipes.length) throw new Error("Для «" + item.name + "» нет доступного способа крафта.");
+    return {label:item.name,img:item.img,recipes};
+  }
+
+  async getCraftOrderOptions({ actorId = "", search = "", profileId = "", includeRecipes = true } = {}) {
     const context = this.#resolveContext();
     const user = game.user;
     const crafters = (context.memberActorIds ?? []).map((id) => this.#orderActor(context, id))
@@ -847,17 +894,17 @@ export class CraftingService {
       .map(({id, name}) => ({id, name}));
     const selection = crafters.find((crafter) => crafter.id === actorId) ?? crafters[0];
     const config = await this.profileStore.snapshot();
-    const model = await this.moduleApi.getModel();
+    const model = includeRecipes ? await this.moduleApi.getModel() : null;
     const query = normalizeText(search);
     const matchesQuery = (entry) => !query || normalizeText(entry.name + " " + entry.id).includes(query);
     const selectedProfile = config.profiles.find((profile) => profile.id === profileId);
     const profiles = selectedProfile ? [selectedProfile] : config.profiles;
-    const bySource = [
+    const bySource = model ? [
       ...model.gear.filter(matchesQuery).map((row) => ({...row, sourceType:"gear"})),
       ...(this.moduleApi.magicItemsCompendium?.getCraftCatalog() ?? []).filter(matchesQuery),
       ...profiles.flatMap((profile) => this.#referenceEntries(profile)).filter(matchesQuery)
-    ];
-    if (selectedProfile?.match.sourceType === "repair") bySource.push(...model.gear.filter(matchesQuery).map((row) => ({...row, sourceType:"repair"})));
+    ] : [];
+    if (model && selectedProfile?.match.sourceType === "repair") bySource.push(...model.gear.filter(matchesQuery).map((row) => ({...row, sourceType:"repair"})));
     const recipes = [];
     for (const entry of bySource) {
       for (const profile of matchCraftProfiles(profiles, entry)) {
@@ -912,12 +959,14 @@ export class CraftingService {
     const workshopOptions = this.#workshopChoices(config, context.groupId, actor.id);
     const workshop = input.workshopId ? workshopOptions.find((row) => row.id === input.workshopId) : null;
     const materials = model.materialById ?? new Map(model.materials.map((material) => [material.id, material]));
+    const recipeMaterialId = profile.cost.kind === "sourceMaterial"
+      ? entry.upgrade?.sourceMaterialId ?? entry.predominantMaterialId : entry.predominantMaterialId;
     const materialIds = new Set([
-      entry.predominantMaterialId, ...profile.cost.substituteIds, ...(profile.materialVariants[entry.id] ?? [])
+      recipeMaterialId, ...profile.cost.substituteIds, ...(profile.materialVariants[entry.id] ?? [])
     ].filter(Boolean));
-    const materialId = input.materialId || entry.predominantMaterialId;
+    const materialId = input.materialId || recipeMaterialId;
     const materialAllowed = !input.materialId || materialIds.has(input.materialId);
-    const predominantMaterial = materials.get(materialAllowed ? materialId : entry.predominantMaterialId);
+    const predominantMaterial = materials.get(materialAllowed ? materialId : recipeMaterialId);
     const baseRawMaterial = profile.cost.kind === "materials"
       ? materials.get(buildBaseRawMaterialIndex(model.materials).get(toolId || recipeTool)) : null;
     const magicSource = input.sourceType === "magicItem" && profile.mode === "queue"
@@ -939,7 +988,7 @@ export class CraftingService {
     });
     return {
       ...quote, quoteSignature: signature, signature, profile, entry, destinationId,
-      availability, materialChoices: profile.cost.kind === "materials"
+      availability, materialChoices: ["materials","sourceMaterial"].includes(profile.cost.kind)
         ? [...materialIds].map((id) => materials.get(id)).filter(Boolean).map(({id,name}) => ({id,name})) : []
     };
   }

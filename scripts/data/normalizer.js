@@ -626,6 +626,9 @@ function normalizeMaterials(rawMaterials, goodAliasMap, goods) {
     registerAlias(aliasMap, material.name, material.id);
   }
 
+  for (const [index, material] of materials.entries()) {
+    registerAlias(aliasMap, getValue(rawItems[index], MATERIAL_FIELD_ALIASES.id), material.id);
+  }
   return { materials, aliasMap };
 }
 
@@ -638,10 +641,14 @@ function normalizeGear(rawGear, materialAliasMap, materials) {
     const name = cleanString(getValue(record, GEAR_FIELD_ALIASES.name, `Item ${index + 1}`));
     const explicitId = cleanString(getValue(record, GEAR_FIELD_ALIASES.id));
     const predominantMaterialName = cleanString(getValue(record, GEAR_FIELD_ALIASES.predominantMaterial));
+    const upgrade = clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.upgrade));
+    const upgradeMaterialId = resolveAlias(materialAliasMap, upgrade?.sourceMaterialId)
+      ?? resolveAlias(materialAliasMap, upgrade?.sourceMaterialName);
+    if (upgradeMaterialId) upgrade.sourceMaterialId = upgradeMaterialId;
     const predominantMaterialId = resolveAlias(
       materialAliasMap,
-      getValue(record, GEAR_FIELD_ALIASES.predominantMaterialId, predominantMaterialName)
-    );
+      getValue(record, GEAR_FIELD_ALIASES.predominantMaterialId)
+    ) ?? resolveAlias(materialAliasMap, predominantMaterialName) ?? upgradeMaterialId;
 
     return {
       id: ensureUniqueId(explicitId || name, usedIds),
@@ -678,7 +685,7 @@ function normalizeGear(rawGear, materialAliasMap, materials) {
       weapon: clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.weapon)),
       armor: normalizeArmorData(getValue(record, GEAR_FIELD_ALIASES.armor)),
       implant: clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.implant)),
-      upgrade: clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.upgrade)),
+      upgrade,
       ammunition: clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.ammunition)),
       explosive: clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.explosive)),
       attachment: clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.attachment)),

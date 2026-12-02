@@ -33,3 +33,25 @@ test("craft controls label the selected tool, rate unit, material spend and GM-o
   assert.match(template,/<label>Единица ставки[\s\S]*?name="unit"/);
   assert.match(template,/К списанию/);
 });
+
+test("craft drop resolves the actual Item document and discards payload details", async () => {
+  const expected = {documentName:"Item",uuid:"Compendium.world.rebreya-gear.Item.item1"};
+  const event = {dataTransfer:{getData:()=>JSON.stringify({type:"Item",uuid:expected.uuid,price:1})}};
+  const calls = [];
+  const item = await view.readCraftDropItem(event, {readData:null,fromUuid:async (uuid)=>{
+    calls.push(uuid);
+    return expected;
+  }});
+  assert.equal(item,expected);
+  assert.deepEqual(calls,[expected.uuid]);
+  await assert.rejects(view.readCraftDropItem(event,{readData:()=>({type:"Actor",uuid:"Actor.actor1"}),fromUuid:async ()=>expected}),/предмет/i);
+});
+
+test("the first screen is a drop target and the catalogue is a disclosure", async () => {
+  const template = await readFile(new URL("../templates/inventory-crafting.hbs", import.meta.url),"utf8");
+  assert.match(template,/data-craft-drop/);
+  assert.match(template,/<details[^>]*>[\s\S]*?<summary>Выбрать из каталога<\/summary>/);
+  assert.doesNotMatch(template,/>Найти<\/button>/);
+  const outer = await readFile(new URL("../templates/inventory-app.hbs",import.meta.url),"utf8");
+  assert.match(outer,/<details[^>]*class="rm-craft-downtime\b/);
+});

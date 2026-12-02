@@ -102,3 +102,42 @@ test("scroll preview uses the canonical spell level and an authored time", async
   assert.equal(quote.workMinutes,2400);
   assert.ok(quote.errors.length > 0);
 });
+
+test("the published spiked trim quotes its authored material after dataset normalization", async () => {
+  const {normalizeEconomyDataset} = await import("../scripts/data/normalizer.js");
+  const {mergeGearCatalogExtensions} = await import("../scripts/data/importer.js");
+  const {buildDirectCraftQuote} = await import("../scripts/data/craft-order-rules.js");
+  const read = async (name) => JSON.parse(await readFile(new URL("../data/" + name + ".json", import.meta.url)));
+  const [gear, upgrades, materials] = await Promise.all(["gear","upgrades","materials"].map(read));
+  const previous = globalThis.foundry;
+  globalThis.foundry = {utils:{deepClone:structuredClone}};
+  try {
+    const model = normalizeEconomyDataset({gear:mergeGearCatalogExtensions(gear,{upgrades}),materials});
+    const entry = {...model.gear.find((row)=>row.id==="shipastaya-otdelka-dospekha"),sourceType:"gear"};
+    const material = model.materials.find((row)=>row.id===entry.predominantMaterialId);
+    assert.equal(material?.name,"Шипастые шипы");
+    assert.equal(entry.upgrade.sourceMaterialId,material.id);
+    const profile = rules.mergeCraftProfiles(catalog,{}).find((row)=>row.id==="upgrade");
+    const quote = buildDirectCraftQuote(profile,{quantity:1},{entry,actor:{items:[]},
+      toolId:"smith",tool:{rank:3},workshop:{type:"Мастерская усовершенствований",rank:3},
+      predominantMaterial:material});
+    assert.deepEqual(quote.errors,[]);
+    assert.deepEqual(quote.cost.ingredients,[{materialId:material.id,quantity:1}]);
+    assert.equal(quote.cost.sourceMaterialWeightLb,5);
+    assert.equal(quote.workMinutes,960);
+  } finally {globalThis.foundry=previous;}
+});
+
+test("standard magic material availability describes a tier rather than an unnamed ingredient", async () => {
+  const {buildDirectCraftQuote} = await import("../scripts/data/craft-order-rules.js");
+  const profile=byId("magic-home");
+  const item={id:"ward",name:"Оберег",sourceType:"magicItem",rarity:"uncommon",materials:"Стандарт"};
+  const workshop={type:"Мастерская магических предметов",rank:3,blueprints:["ward"]};
+  const context={entry:item,actor:{items:[],system:{details:{level:5}}},toolId:"smith",tool:{rank:3},
+    workshop,workshopOptions:[workshop],magicSource:{id:"ward-item"}};
+  const quote=buildDirectCraftQuote(profile,{quantity:1},context);
+  assert.deepEqual(quote.errors,[]);
+  assert.equal(quote.cost.currencyCopper,25000);
+  const difficult=buildDirectCraftQuote(profile,{quantity:1},{...context,entry:{...item,materials:"Труднодоступные"}});
+  assert.match(difficult.errors.join(" "),/труднодоступное сырьё/i);
+});

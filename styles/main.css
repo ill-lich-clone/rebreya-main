@@ -14636,65 +14636,162 @@ summary:focus-visible {
 .rebreya-sync-table button, .rebreya-sync-all button { cursor: pointer; }
 .rebreya-sync-all { margin-top: 10px; text-align: right; }
 
-.rm-crafting {
-  display: grid;
-  gap: 12px;
+
+.rebreya-inventory-app .rm-craft-tab-panel {
+  width: 100%;
+  max-width: 850px;
+  justify-self: start;
   min-width: 0;
-  margin-bottom: 14px;
 }
-.rm-crafting__nav, .rm-crafting__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: end;
-}
-.rm-crafting__nav button[aria-current="page"] {
-  border-color: var(--color-border-highlight, #bd8652);
-  box-shadow: inset 0 -2px var(--color-border-highlight, #bd8652);
-}
-.rm-crafting form, .rm-crafting__bonuses {
+.rebreya-inventory-app .rm-crafting {
   display: grid;
   gap: 10px;
   min-width: 0;
 }
-.rm-crafting .rm-crafting__fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+.rm-crafting__head,
+.rm-crafting__actions,
+.rm-crafting__work-head,
+.rm-crafting__quote-head {
+  display: flex;
+  flex-wrap: wrap;
   align-items: end;
-  gap: 8px 10px;
-  min-width: 0;
+  gap: 8px 12px;
 }
-.rm-crafting label {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
+.rm-crafting__head {
+  justify-content: space-between;
+  align-items: center;
+  min-height: 30px;
 }
-.rm-crafting label :is(input:not([type="checkbox"]), select) { width: 100%; min-width: 0; }
-.rm-crafting .rm-crafting__check { display: flex; align-items: center; }
-.rm-crafting fieldset, .rm-crafting__quote, .rm-crafting__orders li {
-  padding: 10px;
-  border: 1px solid var(--color-border-light-tertiary, #786d61);
+.rm-crafting__actor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 9px;
+}
+.rm-crafting__actor label {
+  display: flex;
+  align-items: center;
+}
+.rm-crafting__actor select { min-width: 110px; max-width: 235px; }
+.rm-crafting__drop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 10px 12px;
+  background: var(--rm-surface-row);
+  border: 1px dashed var(--rm-border-strong);
   border-radius: 5px;
 }
-.rm-crafting__bonus {
-  border-bottom: 1px solid var(--color-border-light-tertiary, #786d61);
-  padding-bottom: 10px;
+.rm-crafting__drop > i {
+  width: 32px;
+  text-align: center;
+  color: var(--rm-accent);
+  font-size: 17px;
 }
-.rm-crafting__quote-head, .rm-crafting__orders li {
+.rm-crafting__drop img {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  object-fit: contain;
+}
+.rm-crafting__drop.has-item {
+  border-style: solid;
+  border-color: var(--rm-border-default);
+}
+.rm-crafting__drop.is-dragover {
+  border-color: var(--rm-accent);
+  background: var(--rm-accent-soft);
+}
+.rm-crafting__card { display: grid; flex: 1; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.rm-crafting__card strong { color: var(--rm-text-primary); }
+.rm-crafting__work, .rm-crafting__bonuses, .rm-crafting form:not(.rm-crafting__actor) {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+.rm-crafting__work > .rm-button { justify-self: start; }
+.rm-crafting__quantity { max-width: 96px; }
+.rm-crafting .rm-crafting__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%, 135px),1fr));
+  gap: 7px 10px;
+  align-items: end;
+  min-width: 0;
+}
+.rm-crafting label { display: grid; gap: 4px; min-width: 0; }
+.rm-crafting__actor label { display: flex; }
+.rm-crafting label :is(input:not([type="checkbox"]), select) {
+  min-width: 0;
+  width: 100%;
+  color: var(--rm-text-primary);
+  background-color: var(--rm-surface-input);
+  border-color: var(--rm-border-default);
+}
+.rm-crafting .rm-crafting__check { display: flex; align-items: center; }
+.rm-crafting fieldset, .rm-crafting__quote {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--rm-border-subtle);
+  background: var(--rm-surface-row);
+  border-radius: 5px;
+}
+.rm-crafting__quote { display: grid; gap: 8px; }
+.rm-crafting__quote-head {
+  align-items: baseline;
+  margin: 0 0 5px auto;
+}
+.rm-crafting__rate { color: var(--rm-muted); }
+.rm-crafting__rate p, .rm-crafting__rate ul { margin: 4px 0 0; }
+.rm-crafting__costs h4 {
+  color: var(--rm-text);
+  font-size: var(--font-size-13, 13px);
+  font-weight: 600;
+  font-family: inherit;
+  text-shadow: none;
+}
+.rm-crafting__costs h4, .rm-crafting__costs p, .rm-crafting__issues,
+.rm-crafting__notice, .rm-crafting__warning { margin: 0; }
+.rm-crafting__costs ul, .rm-crafting__orders { margin: 3px 0; padding: 0; list-style: none; }
+.rm-crafting__costs li {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 10px;
+  gap: 3px 10px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--rm-hairline);
 }
-.rm-crafting__details {
-  display: grid;
-  grid-template-columns: repeat(auto-fit,minmax(min(100%, 230px),1fr));
-  gap: 10px;
-  margin-top: 10px;
+.rm-crafting__issues {
+  padding-left: 16px;
+  color: var(--rm-warning);
 }
-.rm-crafting__details ul, .rm-crafting__orders { margin: 5px 0 0; padding: 0; list-style: none; }
-.rm-crafting__orders { display: grid; gap: 6px; }
-.rm-crafting__orders progress { width: 100%; min-width: 130px; }
-.rm-crafting__warning { color: var(--color-level-error, #a42d2d); }
-.rm-crafting__notice { color: var(--color-level-success, #41743b); }
+.rm-crafting__warning { color: var(--rm-warning); }
+.rm-crafting__notice { color: var(--rm-positive); }
+.rm-crafting__disclosure > summary {
+  width: fit-content;
+  color: var(--rm-text-secondary);
+  cursor: pointer;
+  padding: 4px 0;
+}
+.rm-crafting__disclosure[open] > summary { color: var(--rm-accent); }
+.rm-crafting__disclosure > div, .rm-crafting__browse { margin-top: 5px; }
+.rm-crafting form.rm-crafting__browse {
+  grid-template-columns: minmax(105px, 1fr) minmax(115px, 2fr) auto;
+  align-items: end;
+}
+.rm-crafting__browse-result { grid-column: 1 / -1; }
+.rm-craft-downtime { margin-top: 9px; }
+.rm-crafting__bonus { border-bottom: 1px solid var(--rm-hairline); padding-bottom: 7px; }
+.rm-crafting__orders { display: grid; gap: 4px; }
+.rm-crafting__orders li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 9px;
+  background: var(--rm-surface-row);
+  border: 1px solid var(--rm-border-subtle);
+  border-radius: 5px;
+}
+.rm-crafting__orders progress { width: 100%; min-width: 100px; }
 [data-craft-order-panel][aria-busy="true"] { cursor: progress; }

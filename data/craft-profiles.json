@@ -846,7 +846,7 @@
         "multiplier": 1
       },
       "cost": {
-        "kind": "materials",
+        "kind": "sourceMaterial",
         "fraction": 0.5
       },
       "requirements": {

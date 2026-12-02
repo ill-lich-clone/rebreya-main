@@ -619,14 +619,13 @@
     {{/if}}
 
     {{#if tabs.isCraft}}
-      <section class="rm-panel rm-panel--full rm-panel--compact">
-        <div class="rm-panel__header rm-panel__header--compact">
-          <h3>Крафт</h3>
-          <span class="rm-muted">Заявки: {{rmNum craft.pendingRequestCount precision=0}} • Проекты: {{rmNum craft.projectCount precision=0}}</span>
-        </div>
-
+      <section class="rm-panel rm-panel--full rm-panel--compact rm-craft-tab-panel">
+        <div class="rm-panel__header rm-panel__header--compact"><h3>Крафт</h3></div>
         <div data-craft-order-panel aria-live="polite"></div>
 
+        {{#if craft.hasDowntime}}
+        <details class="rm-craft-downtime rm-crafting__disclosure" {{#if craft.downtimeOpen}}open{{/if}}>
+          <summary>Заявки и проекты простоя</summary>
         <section class="rm-craft-toolbar">
           <div class="rm-field">
             <label>Поиск проектов</label>
@@ -716,6 +715,8 @@
             {{/if}}
           </section>
         </div>
+        </details>
+        {{/if}}
       </section>
     {{/if}}
 

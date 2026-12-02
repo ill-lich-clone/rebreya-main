@@ -1652,3 +1652,21 @@ test("direct quotes pin pack count and restrict authored material substitutions"
     assert.match(forged.errors.join(" "),/материал.*не разрешён/i);
   } finally {fixture.restore();}
 });
+
+test("dropping a readable Item resolves recipes by canonical identity and rejects inaccessible sources", async () => {
+  const fixture = installFixture();
+  try {
+    const {normalizeCraftProfile} = await import("../scripts/data/craft-profiles.js");
+    const ordinary = normalizeCraftProfile({id:"ordinary",label:"Снаряжение",match:{sourceType:"gear"}});
+    const alternate = normalizeCraftProfile({id:"other",label:"Другой способ",mode:"preview",
+      match:{sourceType:"gear",ids:["iron-gear"]}});
+    fixture.service.profileStore = {snapshot:async()=>({profiles:[ordinary,alternate],access:{}})};
+    const flags = {[MODULE_ID]:{sourceType:"gear",gearId:"iron-gear"}};
+    const item = {documentName:"Item",name:"Переименованная копия",img:"icons/svg/sword.svg",flags,testUserPermission:()=>true};
+    const dropped = await fixture.service.getCraftDropRecipes(item);
+    assert.equal(dropped.label,item.name);
+    assert.deepEqual(dropped.recipes.map(({id,profileId})=>[id,profileId]),
+      [["iron-gear","ordinary"],["iron-gear","other"]]);
+    await assert.rejects(fixture.service.getCraftDropRecipes({...item,testUserPermission:()=>false}),/недоступен/i);
+  } finally {fixture.restore();}
+});

@@ -1,6 +1,6 @@
 import { planItemInstanceMutation } from "../data/item-instance-rules.js?v=1.4.379";
 import { ReputationPanel } from "./reputation-panel.js?v=1.4.251";
-import { InventoryCraftingView } from "./inventory-crafting-view.js";
+import { InventoryCraftingView } from "./inventory-crafting-view.js?v=1.6.30";
 import { MODULE_ID } from "../constants.js";
 import { canViewItem } from "../infrastructure/foundry/item-source-resolver.js?v=1.4.377";
 import { getPlantExtractionData } from "../data/alchemy-extraction-service.js";
@@ -5364,6 +5364,8 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
           projects: craftProjects,
           projectCount: craftProjects.length,
           hasProjects: craftProjects.length > 0,
+          hasDowntime: craftPendingRequests.length > 0 || craftProjects.length > 0 || this.craftDowntimeOpen === true,
+          downtimeOpen: this.craftDowntimeOpen === true,
           hasQueue: false,
           hasCrafters: craftHasCrafters,
           queueDisabledReason: craftHasCrafters
@@ -7066,6 +7068,8 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.renderListenersAbortController?.abort();
     this.renderListenersAbortController = new AbortController();
     const listenerOptions = { signal: this.renderListenersAbortController.signal };
+    const craftDowntime = element.querySelector(".rm-craft-downtime");
+    craftDowntime?.addEventListener("toggle", () => { this.craftDowntimeOpen = craftDowntime.open; }, listenerOptions);
     const craftPanel = element.querySelector("[data-craft-order-panel]");
     if (craftPanel && this.moduleApi.getCraftOrderOptions) {
       this.craftingView ??= new InventoryCraftingView(this.moduleApi);
