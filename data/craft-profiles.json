@@ -854,7 +854,7 @@
         "workshop": true
       },
       "commonBonuses": true,
-      "mode": "upgrade",
+      "mode": "queue",
       "bonuses": [
         {
           "id": "advanced-upgrade",

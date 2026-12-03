@@ -37,7 +37,7 @@ export function readCraftOrderForm(data, {groupId, actorId, recipe}) {
     groupId, actorId, profileId:recipe.profileId, sourceType:recipe.sourceType, sourceId:recipe.id,
     quantity:numeric(data,"quantity",1), toolItemId:field(data,"toolItemId"),
     workshopId:field(data,"workshopId"), materialId:field(data,"materialId"),
-    destinationId:field(data,"destinationId"), hoursPerDay:numeric(data,"hoursPerDay",8)
+    destinationId:groupId, hoursPerDay:numeric(data,"hoursPerDay",8)
   };
 }
 
@@ -92,6 +92,7 @@ export class InventoryCraftingView {
     this.filter = {actorId:"",profileId:"",search:""};
     this.selection = {quantity:1,hoursPerDay:8};
     this.mode = "order";
+    this.step = "item";
     this.recipeKey = "";
     this.browsing = false;
     this.editor = null;
@@ -110,15 +111,12 @@ export class InventoryCraftingView {
     }, listenerOptions);
     root.addEventListener("change", (event) => {
       const form = event.target.closest("[data-craft-form]");
-      if (!form) return;
+      if (!form || this.busy) return;
       if (event.target.matches("[data-craft-actor]")) {
         void this.run(async () => {
           this.filter.actorId = event.target.value;
           await this.reload();
-          if (this.recipe) {
-            this.intent = this.orderIntent(this.recipe);
-            await this.refreshQuote();
-          }
+          if (this.recipe) await this.refreshQuote();
         });
       }
       if (form.dataset.craftForm === "search" && event.target.name === "profileId") {
@@ -128,8 +126,10 @@ export class InventoryCraftingView {
         const recipe = this.catalog.recipes.find((row) => keyOf(row) === event.target.value);
         if (recipe) void this.run(() => this.chooseRecipe(recipe));
       }
-      if (form.dataset.craftForm === "order") {
-        void this.run(() => this.calculate(new FormData(form)));
+      if (form.dataset.craftForm === "conditions") {
+        const data = new FormData(form);
+        if (event.target.name === "recipeKey") void this.run(() => this.calculate(data));
+        else this.updateConditions(data);
       }
       if (form.dataset.craftForm === "editor" && event.target.name === "showRule") {
         this.editor = structuredClone(this.catalog.profiles.find((row) => row.id === event.target.value) ?? newRule());
@@ -182,8 +182,11 @@ export class InventoryCraftingView {
     this.catalog = await this.api.getCraftOrderOptions({...this.filter,includeRecipes:this.browsing});
     if (previous?.groupId && previous.groupId !== this.catalog.groupId) this.clearRecipe();
     if (previous?.actorId && previous.actorId !== this.catalog.actorId) {
-      this.selection = {...this.selection,toolItemId:"",workshopId:"",destinationId:""};
+      this.selection = {...this.selection,toolItemId:"",workshopId:""};
+      this.quote = null;
+      this.operationId = null;
       this.testQuote = null;
+      if (this.step === "quote") this.showStep("conditions");
     }
     this.filter.actorId = this.catalog.actorId;
     if (!this.catalog.isGM) this.mode = "order";
@@ -198,7 +201,13 @@ export class InventoryCraftingView {
     return readCraftOrderForm(data,{...this.catalog,recipe});
   }
 
+  showStep(step) {
+    this.step = step;
+    this.focusNextStep = true;
+  }
+
   clearRecipe() {
+    this.step = "item";
     this.dropped = null;
     this.recipe = null;
     this.recipeKey = "";
@@ -215,6 +224,7 @@ export class InventoryCraftingView {
     this.recipeKey = keyOf(recipe);
     this.browseOpen = false;
     this.intent = this.orderIntent(recipe);
+    this.showStep("conditions");
     await this.refreshQuote();
   }
 
@@ -235,24 +245,35 @@ export class InventoryCraftingView {
   }
 
   async refreshQuote() {
-    this.quote = null;
     if (!this.intent) return;
-    this.quote = await this.api.getCraftOrderQuote(this.intent);
+    try {
+      const quote = await this.api.getCraftOrderQuote(this.intent);
+      if (quote.signature !== this.quote?.signature) this.operationId = null;
+      this.quote = quote;
+    } catch (error) {
+      if (this.step === "quote") this.showStep("conditions");
+      throw error;
+    }
+  }
+
+  updateConditions(data) {
+    if (this.step !== "conditions" || !this.recipe) return;
+    const key = field(data,"recipeKey");
+    const recipe = this.dropped?.recipes.find((entry) => keyOf(entry) === key) ?? this.recipe;
+    const intent = readCraftOrderForm(data,{...this.catalog,recipe});
+    if (recipe !== this.recipe) {
+      intent.toolItemId = "";
+      intent.materialId = "";
+      this.quote = null;
+      this.operationId = null;
+    }
+    this.recipe = recipe;
+    this.recipeKey = keyOf(recipe);
+    this.intent = this.selection = intent;
   }
 
   async calculate(data) {
-    const key = field(data,"recipeKey");
-    const recipes = this.dropped?.recipes ?? (this.recipe ? [this.recipe] : []);
-    this.recipe = recipes.find((entry) => keyOf(entry) === key) ?? this.recipe;
-    const changed = key !== this.recipeKey;
-    this.recipeKey = key;
-    this.intent = this.recipe ? readCraftOrderForm(data,{...this.catalog,recipe:this.recipe}) : null;
-    if (changed && this.intent) {
-      this.intent.toolItemId = "";
-      this.intent.materialId = "";
-    }
-    this.selection = this.intent ?? {quantity:1,hoursPerDay:8};
-    this.operationId = null;
+    this.updateConditions(data);
     await this.refreshQuote();
   }
 
@@ -264,13 +285,13 @@ export class InventoryCraftingView {
       await this.reload();
       return;
     }
+    if (kind === "conditions" && this.step === "conditions" && this.recipe) {
+      await this.calculate(data);
+      this.showStep("quote");
+      return;
+    }
     if (kind === "order") {
-      if (!this.quote || this.quote.errors.length || !this.intent || this.recipe?.mode !== "queue") return this.calculate(data);
-      const live = readCraftOrderForm(data,{...this.catalog,recipe:this.recipe});
-      if (field(data,"recipeKey") !== this.recipeKey || JSON.stringify(live) !== JSON.stringify(this.intent)) {
-        await this.calculate(data);
-        return;
-      }
+      if (this.step !== "quote" || !this.quote || this.quote.errors.length || !this.intent || this.recipe?.mode !== "queue") return;
       this.operationId ??= globalThis.crypto.randomUUID();
       await this.api.mutateCraftOrder("queue",{...this.intent,signature:this.quote.signature},{operationId:this.operationId});
       this.operationId = null;
@@ -313,7 +334,11 @@ export class InventoryCraftingView {
       if (action === "rules") this.editor ??= structuredClone(this.catalog.profiles[0] ?? newRule());
       return;
     }
-    if (action === "clear-recipe") this.clearRecipe();
+    if (action === "clear-recipe") {
+      this.clearRecipe();
+      this.showStep("item");
+    }
+    if (action === "edit-conditions" && this.step === "quote") this.showStep("conditions");
     if (action === "new-rule") this.editor = newRule();
     if (action === "duplicate") this.editor = {...this.editor,id:"",revision:0,label:this.editor.label + " · копия"};
     if (action === "add-bonus") this.editor.bonuses.push({id:"bonus-" + globalThis.crypto.randomUUID().slice(0,8),label:"Новый бонус",operation:"add",source:"constant",value:1,table:[]});
@@ -336,8 +361,9 @@ export class InventoryCraftingView {
       await this.reload();
       await this.refreshQuote();
     }
-    if (action === "alchemy") await this.api.openAlchemyCraftingApp({actorId:this.catalog.actorId});
-    if (action === "upgrade") await globalThis.game?.actors?.get?.(this.catalog.actorId)?.sheet?.render?.(true);
+    if (action === "alchemy" && this.step === "quote" && this.recipe?.mode === "alchemy") {
+      await this.api.openAlchemyCraftingApp({actorId:this.catalog.actorId});
+    }
   }
 
   quoteView(quote) {
@@ -348,7 +374,7 @@ export class InventoryCraftingView {
     return {
       label:quote.entry.name, profile:quote.profile.label, errors:quote.errors,
       sufficient:!quote.errors.length, canQueue:quote.profile.mode === "queue" && !quote.errors.length,
-      alchemy:quote.profile.mode === "alchemy", upgrade:quote.profile.mode === "upgrade",
+      alchemy:quote.profile.mode === "alchemy",
       delivered:quote.outputs[0].quantity,
       rate:format(quote.rate.dailyGold), perHour:format(quote.rate.hourlyGold),
       target:format(quote.targetGold), hours:format(quote.workMinutes / 60),
@@ -390,7 +416,8 @@ export class InventoryCraftingView {
       profiles:options([["","Все типы"],...c.profiles.map(({id,label}) => [id,label])],this.filter.profileId),
       recipes:options(c.recipes.map((entry) => [keyOf(entry),entry.label + " · " + entry.profileLabel]),this.recipeKey),
       hiddenResults:c.resultCount > c.recipes.length, quantity:s.quantity, hours:s.hoursPerDay,
-      browseOpen:this.browseOpen, hasRecipe:!!this.recipe, recipeKey:this.recipeKey,
+      browseOpen:this.browseOpen, recipeKey:this.recipeKey,
+      step:this.step, chooseItem:this.step === "item", configureOrder:this.step === "conditions", reviewOrder:this.step === "quote",
       showActor:c.crafters.length > 1, actorName:c.crafters.find((row)=>row.id===c.actorId)?.name,
       cardName:this.dropped?.label ?? this.recipe?.label, cardImage:this.dropped?.img,
       activeProfile:this.recipe?.profileLabel, isQueue:this.recipe?.mode === "queue",
@@ -398,17 +425,16 @@ export class InventoryCraftingView {
       alternativeRecipes:this.dropped?.recipes.length > 1,
       needsWorkshop:c.workshops.length > 0, needsTool:(this.quote?.toolChoices.length ?? 0) > 0,
       materialsSelectable:(this.quote?.materialChoices.length ?? 0) > 1,
-      optionsOpen:root.querySelector?.("[data-craft-conditions]")?.open,
       workshops:options(c.workshops.map((row)=>[row.id,row.label + " · ранг " + row.rank]),s.workshopId),
       confirmedWorkshops:c.workshops.map((row)=>({...row,blueprintList:(row.blueprints ?? []).join(", ")})),
       tools:options((this.quote?.toolChoices ?? []).map((row)=>[row.itemId,row.name + " · ранг " + row.rank]),s.toolItemId),
       materials:options((this.quote?.materialChoices ?? []).map((row)=>[row.id,row.name]),s.materialId),
-      destinations:options([["","Партийный склад"],[c.actorId,"Инвентарь персонажа"]],s.destinationId),
-      quote:this.quoteView(this.quote),testQuote:this.quoteView(this.testQuote),orders:c.orders,
+      quote:this.step === "quote" ? this.quoteView(this.quote) : null,
+      testQuote:this.quoteView(this.testQuote),orders:c.orders,
       editor, saved:editor.revision > 0,
       ruleOptions:options(c.profiles.map(({id,label})=>[id,label]),editor.id),
       sourceOptions:options([["gear","Снаряжение"],["magicItem","Магические предметы"],["repair","Починка"],["reference","Таблица расчёта"]],editor.match.sourceType),
-      modeOptions:options([["queue","Очередь"],["preview","Только расчёт"],["alchemy","Алхимия"],["upgrade","Усовершенствование"]],editor.mode),
+      modeOptions:options([["queue","Очередь"],["preview","Только расчёт"],["alchemy","Алхимия"]],editor.mode),
       units:options([["day","Рабочий день"],["hour","Час"]],editor.rate.unit),
       costs:options([["materials","По весу и цене"],["sourceMaterial","Материал усовершенствования"],["fixed","По списку материалов"],["gold","Монеты"],["none","Без базового расхода"]],editor.cost.kind),
       goals:options([["price","Цена предмета"],["fixed","Заданное число"],["rarity","Таблица редкости"]],editor.goal.kind),
@@ -424,6 +450,15 @@ export class InventoryCraftingView {
         proficiency:options([["no","Без ограничения"],["yes","Требуется"]],row.itemProficiency ? "yes":"no")
       }))
     });
-    if (this.root === root && !signal?.aborted) root.innerHTML = html;
+    if (this.root !== root || signal?.aborted) return;
+    const method = 'select[name="recipeKey"]';
+    const methodHadFocus = root.querySelector(method) === root.ownerDocument?.activeElement;
+    root.innerHTML = html;
+    if (this.focusNextStep) {
+      this.focusNextStep = false;
+      root.querySelector("[data-craft-current]")?.focus();
+    } else if (methodHadFocus) {
+      root.querySelector(method)?.focus();
+    }
   }
 }

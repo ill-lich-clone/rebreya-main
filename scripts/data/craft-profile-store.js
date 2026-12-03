@@ -1,7 +1,7 @@
-import { mergeCraftProfiles, normalizeCraftProfile, resolveCraftProfileBonuses } from "./craft-profiles.js?v=1.6.30";
+import { mergeCraftProfiles, normalizeCraftProfile, resolveCraftProfileBonuses } from "./craft-profiles.js?v=1.6.31";
 export const CRAFT_PROFILE_SETTING = "craftProfiles";
 
-const CATALOG_URL = new URL("../../data/craft-profiles.json?v=1.6.30", import.meta.url);
+const CATALOG_URL = new URL("../../data/craft-profiles.json?v=1.6.31", import.meta.url);
 
 export class CraftProfileStore {
   constructor(repository) {

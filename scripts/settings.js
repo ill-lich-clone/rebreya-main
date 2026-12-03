@@ -1,6 +1,6 @@
 import { DATA_SOURCE_MODES, DEFAULT_DISPLAY_PRECISION, DEFAULT_SITE_BASE_URL, MODULE_ID, SETTINGS_KEYS, SITE_CATALOG_MODES, SITE_CHARACTER_SYNC_MODES } from "./constants.js";
 import { getSiteCatalogSyncAppClass } from "./ui/site-catalog-sync-app.js";
-import { CRAFT_PROFILE_SETTING } from "./data/craft-profile-store.js?v=1.6.30";
+import { CRAFT_PROFILE_SETTING } from "./data/craft-profile-store.js?v=1.6.31";
 import { refreshEconomyLauncher } from "./hooks.js?v=1.6.25";
 export {
   SOCKET_EVENT_SET_SETTING,

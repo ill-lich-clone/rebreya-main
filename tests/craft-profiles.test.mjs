@@ -141,3 +141,17 @@ test("standard magic material availability describes a tier rather than an unnam
   const difficult=buildDirectCraftQuote(profile,{quantity:1},{...context,entry:{...item,materials:"Труднодоступные"}});
   assert.match(difficult.errors.join(" "),/труднодоступное сырьё/i);
 });
+
+test("an authored legacy upgrade is queued with its own rate, cost and bonuses", () => {
+  const profile = rules.mergeCraftProfiles(catalog,{rules:{custom:{
+    id:"custom",label:"Особая отделка",mode:"upgrade",revision:7,
+    rate:{unit:"day",gold:7,multiplier:4},cost:{kind:"sourceMaterial"},
+    bonuses:[{id:"trained",label:"Навык",operation:"multiply",source:"constant",value:2}]
+  }}}).find((row) => row.id === "custom");
+  assert.equal(profile.mode,"queue");
+  assert.equal(profile.revision,7);
+  assert.equal(profile.rate.gold,7);
+  assert.equal(profile.rate.multiplier,4);
+  assert.equal(profile.cost.kind,"sourceMaterial");
+  assert.equal(profile.bonuses[0].value,2);
+});

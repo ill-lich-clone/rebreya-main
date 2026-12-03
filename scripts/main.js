@@ -35,7 +35,7 @@ import { GearCompendiumService } from "./data/gear-compendium.js?v=1.6.29";
 import { AlchemyCompendiumService } from "./data/alchemy-compendium.js?v=1.5.72";
 import { AlchemyCraftingService, registerAlchemyCraftingSettings } from "./data/alchemy-crafting-service.js?v=1.5.72";
 import { alchemyCraftCommand, registerAlchemyCraftingCommands } from "./application/alchemy-crafting-commands.js?v=1.5.71";
-import { registerCraftingCommands } from "./application/crafting-commands.js?v=1.6.30";
+import { registerCraftingCommands } from "./application/crafting-commands.js?v=1.6.31";
 import { AlchemyExtractionService } from "./data/alchemy-extraction-service.js";
 import { ALCHEMY_EXTRACTION_COMMAND, registerAlchemyExtractionCommands } from "./application/alchemy-extraction-commands.js";
 import { AlchemyReagentService, registerAlchemyReagentSettings } from "./data/alchemy-reagent-service.js?v=1.5.72";
@@ -134,7 +134,7 @@ import { DurabilityService } from "./data/durability-service.js?v=1.4.154-corpse
 import { MapObjectTokenService } from "./data/map-object-token-service.js?v=1.4.97-map-object-token";
 import { HeroDollService, HERO_DOLL_ASSIGN_COMMAND, HERO_DOLL_NORMALIZE_COMMAND, HERO_DOLL_CLEAR_COMMAND, HERO_DOLL_PRESET_COMMAND, isValidHeroDollAssignPayload, isValidHeroDollPresetPayload } from "./data/hero-doll-service.js?v=1.5.105";
 import { ImplantService } from "./data/implant-service.js?v=1.6.27";
-import { CraftingService } from "./data/crafting-service.js?v=1.6.30";
+import { CraftingService } from "./data/crafting-service.js?v=1.6.31";
 import { CraftDowntimeService } from "./data/craft-downtime-service.js?v=1.4.96-craft-calendar";
 import { ItemUpgradeService } from "./data/item-upgrade-service.js?v=1.6.9";
 import { SpikedTrimService, registerSpikedTrimHooks } from "./combat/spiked-trim-service.js?v=1.6.20";
@@ -491,7 +491,7 @@ import {
   SOCKET_EVENT_SET_SETTING_RESULT,
   handleSettingsUpdateSocketResponse,
   registerSettings
-} from "./settings.js?v=1.6.30";
+} from "./settings.js?v=1.6.31";
 import { buildLootgenChatContent, buildLootgenStatusContent, registerLootgenChatHooks } from "./ui/lootgen-chat.js?v=1.5.69";
 import { bringAppToFront, notifyUser, registerHandlebarsHelpers, rerenderApp } from "./ui.js";
 
@@ -560,7 +560,7 @@ const LEGACY_WORLD_MUTATION_SOCKET_TYPES = new Set([
   SOCKET_EVENT_LOOTGEN_CLAIM_COINS
 ]);
 const MODULE_STYLE_PATH = `modules/${MODULE_ID}/styles/main.css`;
-const MODULE_STYLE_VERSION = "1.6.13";
+const MODULE_STYLE_VERSION = "1.6.31";
 const REBREYA_GROUPED_COMBAT_ENABLED = false; // Temporary native NEXT comparison.
 const SECONDS_PER_HOUR = 3600;
 const SECONDS_PER_DAY = 86400;
@@ -1731,7 +1731,7 @@ export class RebreyaMainModule {
       confirm: async (preview) => {
         const moduleVersion = game.modules.get(MODULE_ID)?.version ?? "0";
         const { promptInventoryIngressConfirmation } = await import(
-          "./ui/inventory-app.js?v=1.6.30"
+          "./ui/inventory-app.js?v=1.6.31"
         );
         return promptInventoryIngressConfirmation(preview);
       }
@@ -8538,7 +8538,7 @@ export class RebreyaMainModule {
 
   async openInventoryApp(options = {}) {
     try {
-      const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.30");
+      const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.31");
 
       const secondary = options?.newWindow === true;
       const viewKey = "full:secondary";
@@ -8595,7 +8595,7 @@ export class RebreyaMainModule {
     }
 
     const moduleVersion = game.modules?.get?.(MODULE_ID)?.version ?? "1.4.67";
-    const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.30");
+    const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.31");
     const app = new InventoryApp(this, {
       groupActorId: normalizedGroupActorId,
       rootFolderId: normalizedFolderId,

@@ -14639,18 +14639,63 @@ summary:focus-visible {
 
 .rebreya-inventory-app .rm-craft-tab-panel {
   width: 100%;
-  max-width: 850px;
+  max-width: 1080px;
   justify-self: start;
   min-width: 0;
 }
 .rebreya-inventory-app .rm-crafting {
   display: grid;
+  container: rm-crafting / inline-size;
   gap: 10px;
   min-width: 0;
 }
+.rm-crafting__steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+.rm-crafting__steps--conditions { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.rm-crafting__steps--quote { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr); }
+.rm-crafting__step {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  padding: 11px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--rm-border-subtle);
+  border-radius: 5px;
+  background: var(--rm-surface-row);
+}
+.rm-crafting__step--current { border-color: var(--rm-border-strong); }
+.rm-crafting__step > h4 {
+  margin: 0;
+  color: var(--rm-text-secondary);
+  font: inherit;
+  font-weight: 600;
+  text-shadow: none;
+}
+.rm-crafting__step--current > h4 { color: var(--rm-text-primary); }
+.rm-crafting__step > h4:focus { outline: none; }
+.rm-crafting__step > .rm-button, .rm-crafting__work > .rm-button {
+  justify-self: start;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+.rm-crafting__picked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--rm-text-primary);
+}
+.rm-crafting__picked > i { color: var(--rm-accent); }
+.rm-crafting__method { color: var(--rm-text-primary); }
+@container rm-crafting (max-width: 660px) {
+  .rm-crafting__steps { grid-template-columns: minmax(0, 1fr); }
+}
 .rm-crafting__head,
 .rm-crafting__actions,
-.rm-crafting__work-head,
 .rm-crafting__quote-head {
   display: flex;
   flex-wrap: wrap;
@@ -14689,15 +14734,11 @@ summary:focus-visible {
   color: var(--rm-accent);
   font-size: 17px;
 }
-.rm-crafting__drop img {
-  width: 36px;
-  height: 36px;
+.rm-crafting__picked img {
+  width: 32px;
+  height: 32px;
   flex: none;
   object-fit: contain;
-}
-.rm-crafting__drop.has-item {
-  border-style: solid;
-  border-color: var(--rm-border-default);
 }
 .rm-crafting__drop.is-dragover {
   border-color: var(--rm-accent);
@@ -14710,8 +14751,6 @@ summary:focus-visible {
   gap: 9px;
   min-width: 0;
 }
-.rm-crafting__work > .rm-button { justify-self: start; }
-.rm-crafting__quantity { max-width: 96px; }
 .rm-crafting .rm-crafting__fields {
   display: grid;
   grid-template-columns: repeat(auto-fit,minmax(min(100%, 135px),1fr));
@@ -14737,10 +14776,7 @@ summary:focus-visible {
   border-radius: 5px;
 }
 .rm-crafting__quote { display: grid; gap: 8px; }
-.rm-crafting__quote-head {
-  align-items: baseline;
-  margin: 0 0 5px auto;
-}
+.rm-crafting__quote-head { align-items: baseline; }
 .rm-crafting__rate { color: var(--rm-muted); }
 .rm-crafting__rate p, .rm-crafting__rate ul { margin: 4px 0 0; }
 .rm-crafting__costs h4 {
@@ -14774,9 +14810,9 @@ summary:focus-visible {
   padding: 4px 0;
 }
 .rm-crafting__disclosure[open] > summary { color: var(--rm-accent); }
-.rm-crafting__disclosure > div, .rm-crafting__browse { margin-top: 5px; }
+.rm-crafting__browse { margin-top: 5px; }
 .rm-crafting form.rm-crafting__browse {
-  grid-template-columns: minmax(105px, 1fr) minmax(115px, 2fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
   align-items: end;
 }
 .rm-crafting__browse-result { grid-column: 1 / -1; }

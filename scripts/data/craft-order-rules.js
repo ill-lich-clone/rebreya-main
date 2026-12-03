@@ -1,6 +1,6 @@
 import { CRAFTSMAN_CLASS_IDENTIFIER, MODULE_ID } from "../constants.js";
 import { getImplantCompatibility, getImplantInstallation } from "./implant-service.js?v=1.6.27";
-import { evaluateCraftRate, quoteConfiguredCost } from "./craft-profiles.js?v=1.6.30";
+import { evaluateCraftRate, quoteConfiguredCost } from "./craft-profiles.js?v=1.6.31";
 import { getCraftGearPack } from "./gear-compendium.js?v=1.6.29";
 import { classifyGearEntry } from "./item-classification.js?v=1.6.29";
 

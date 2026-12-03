@@ -41,7 +41,7 @@ export function normalizeCraftProfile(value) {
   return {
     id, label, revision: Math.floor(number(value.revision, 1, 1)),
     priority: number(value.priority, 0, -10000, 10000),
-    mode: choice(value.mode, ["queue", "alchemy", "upgrade", "preview"], "queue"),
+    mode: choice(text(value.mode) === "upgrade" ? "queue" : value.mode, ["queue", "alchemy", "preview"], "queue"),
     commonBonuses: value.commonBonuses === true,
     references: (Array.isArray(value.references) ? value.references : []).map((row) => ({
       id:text(row.id),label:text(row.label),category:text(row.category),rank:number(row.rank,0,0,9),

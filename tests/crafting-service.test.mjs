@@ -1670,3 +1670,51 @@ test("dropping a readable Item resolves recipes by canonical identity and reject
     await assert.rejects(fixture.service.getCraftDropRecipes({...item,testUserPermission:()=>false}),/недоступен/i);
   } finally {fixture.restore();}
 });
+
+test("a new party order accepts only the party destination and delivers a crafted upgrade there", async () => {
+  const model = {};
+  const fixture = installFixture({model});
+  try {
+    const {readFile} = await import("node:fs/promises");
+    const {normalizeEconomyDataset} = await import("../scripts/data/normalizer.js");
+    const {mergeGearCatalogExtensions} = await import("../scripts/data/importer.js");
+    const {mergeCraftProfiles} = await import("../scripts/data/craft-profiles.js");
+    const read = async (name) => JSON.parse(await readFile(new URL("../data/" + name + ".json",import.meta.url)));
+    const [gear,upgrades,materials,catalog] = await Promise.all(["gear","upgrades","materials","craft-profiles"].map(read));
+    Object.assign(model,normalizeEconomyDataset({gear:mergeGearCatalogExtensions(gear,{upgrades}),materials}));
+    const profile = mergeCraftProfiles(catalog,{}).find((row) => row.id === "upgrade");
+    fixture.service.profileStore = {snapshot:async () => ({
+      profiles:[profile],access:{"group-1:crafter":{
+        forge:{id:"forge",label:"Кузница",type:"Мастерская усовершенствований",rank:3}
+      }}
+    })};
+    fixture.moduleApi.inventoryService.listCraftToolChoices = async () => [{itemId:"smithing-tools",name:"Набор кузнеца",rank:3}];
+    const intent = {
+      groupId:"group-1",actorId:"crafter",profileId:"upgrade",sourceType:"gear",sourceId:"shipastaya-otdelka-dospekha",
+      quantity:1,hoursPerDay:8,workshopId:"forge",destinationId:"group-1"
+    };
+    await assert.rejects(fixture.service.getCraftOrderQuote({...intent,destinationId:"crafter"}),/инвентарь выдачи/i);
+    assert.equal((await fixture.service.getCraftOrderQuote({...intent,destinationId:""})).destinationId,"group-1");
+    const quote = await fixture.service.getCraftOrderQuote(intent);
+    assert.deepEqual(quote.errors,[]);
+    assert.equal(quote.workMinutes,960);
+    assert.equal(quote.cost.sourceMaterialWeightLb,5);
+    assert.deepEqual(quote.cost.ingredients,[
+      {materialId:model.gear.find((entry) => entry.id === intent.sourceId).upgrade.sourceMaterialId,quantity:1}
+    ]);
+    const project = await fixture.service.mutateOrder("queue",{...intent,signature:quote.signature},{operationId:"craft-trim"});
+    assert.equal(project.queueOrder.destinationId,"group-1");
+    assert.equal(fixture.calls.reserve.length,1);
+    const first = await fixture.service.processCraftQueueDate({
+      groupId:"group-1",isoDate:"2026-12-03",transitionId:"trim-day-1"
+    });
+    assert.equal(first.completed.length,0);
+    const second = await fixture.service.processCraftQueueDate({
+      groupId:"group-1",isoDate:"2026-12-04",transitionId:"trim-day-2"
+    });
+    assert.equal(second.completed.length,1);
+    assert.equal(fixture.calls.outputEffects,1);
+    assert.equal(fixture.calls.output[0].options.destinationId,"group-1");
+    assert.equal(fixture.calls.output[0].outputs[0].sourceId,intent.sourceId);
+  } finally {fixture.restore();}
+});

@@ -12,10 +12,10 @@ import {
   validateCraftEligibility
 } from "./crafting-rules.js";
 import { buildBaseRawMaterialIndex } from "./material-catalog-sync.js";
-import { CraftProfileStore } from "./craft-profile-store.js?v=1.6.30";
-import { buildDirectCraftQuote, craftActorFacts, craftProficiencyKeys } from "./craft-order-rules.js?v=1.6.30";
-import { evaluateCraftRate, matchCraftProfiles, normalizeCraftProfile, planCraftQueueWork } from "./craft-profiles.js?v=1.6.30";
-import { validCraftOrderSelection } from "../application/crafting-commands.js?v=1.6.30";
+import { CraftProfileStore } from "./craft-profile-store.js?v=1.6.31";
+import { buildDirectCraftQuote, craftActorFacts, craftProficiencyKeys } from "./craft-order-rules.js?v=1.6.31";
+import { evaluateCraftRate, matchCraftProfiles, normalizeCraftProfile, planCraftQueueWork } from "./craft-profiles.js?v=1.6.31";
+import { validCraftOrderSelection } from "../application/crafting-commands.js?v=1.6.31";
 import { createStableGearDocumentId } from "./gear-document-ids.js";
 import { collectItemSourceUuids } from "./item-source-reference.js?v=1.4.377";
 import { canViewItem } from "../infrastructure/foundry/item-source-resolver.js?v=1.4.377";
@@ -942,8 +942,8 @@ export class CraftingService {
     if (!actor || (!game.user?.isGM && !actor.testUserPermission?.(game.user, "OWNER"))) {
       throw new Error("Персонаж недоступен для крафта.");
     }
-    const destinationId = input.destinationId || context.groupId;
-    if (destinationId !== context.groupId && destinationId !== actor.id) throw new Error("Недоступный инвентарь выдачи.");
+    const destinationId = context.groupId;
+    if (input.destinationId && input.destinationId !== destinationId) throw new Error("Недоступный инвентарь выдачи. Готовый заказ отправляется на партийный склад.");
     const config = await this.profileStore.snapshot();
     const profile = draftProfile && game.user?.isGM ? normalizeCraftProfile(draftProfile)
       : config.profiles.find((row) => row.id === input.profileId);

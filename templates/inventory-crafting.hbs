@@ -141,130 +141,140 @@
     {{/if}}
   {{else}}
     {{#if canOrder}}
-      <div class="rm-crafting__drop {{#if hasRecipe}}has-item{{/if}}" data-craft-drop aria-label="Перетащить предмет для крафта">
-        {{#if hasRecipe}}
-          {{#if cardImage}}<img src="{{cardImage}}" alt="" loading="lazy">{{else}}<i class="fa-solid fa-cube" aria-hidden="true"></i>{{/if}}
-          <div class="rm-crafting__card">
-            <strong>{{cardName}}</strong>
-            <span class="rm-muted">{{activeProfile}}</span>
-          </div>
-          <button type="button" class="rm-icon-button" data-craft-action="clear-recipe" title="Убрать предмет" aria-label="Убрать предмет">
-            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-          </button>
-        {{else}}
-          <i class="fa-solid fa-box-open" aria-hidden="true"></i>
-          <div class="rm-crafting__card">
-            <strong>Перетащите предмет</strong>
-            <span class="rm-muted">Из компендиума или инвентаря</span>
-          </div>
+      <div class="rm-crafting__steps rm-crafting__steps--{{step}}">
+        <section class="rm-crafting__step {{#if chooseItem}}rm-crafting__step--current{{/if}}" data-craft-step="item" {{#if chooseItem}}aria-current="step"{{/if}}>
+          <h4 {{#if chooseItem}}data-craft-current tabindex="-1"{{/if}}>Предмет</h4>
+          {{#if chooseItem}}
+            <div class="rm-crafting__drop" data-craft-drop aria-label="Перетащить предмет для крафта">
+              <i class="fa-solid fa-box-open" aria-hidden="true"></i>
+              <div class="rm-crafting__card">
+                <strong>Перетащите предмет</strong>
+                <span class="rm-muted">Из компендиума или инвентаря</span>
+              </div>
+            </div>
+            <details class="rm-crafting__disclosure" data-craft-browse {{#if browseOpen}}open{{/if}}>
+              <summary>Выбрать из каталога</summary>
+              <form data-craft-form="search" class="rm-crafting__browse">
+                <label>Тип<select name="profileId">{{#each profiles}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+                <label>Поиск<input type="search" name="search" value="{{search}}"></label>
+                <button type="submit" class="rm-icon-button" title="Поиск по каталогу" aria-label="Поиск по каталогу">
+                  <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                </button>
+                <label class="rm-crafting__browse-result">Предмет
+                  <select name="browseRecipe">
+                    <option value="">Выберите предмет</option>
+                    {{#each recipes}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+                  </select>
+                </label>
+                {{#if hiddenResults}}<p class="rm-muted rm-crafting__browse-result">Показаны первые 150 рецептов.</p>{{/if}}
+              </form>
+            </details>
+          {{else}}
+            <div class="rm-crafting__picked">
+              {{#if cardImage}}<img src="{{cardImage}}" alt="" loading="lazy">{{else}}<i class="fa-solid fa-cube" aria-hidden="true"></i>{{/if}}
+              <strong>{{cardName}}</strong>
+            </div>
+            <button type="button" class="rm-button rm-button--small" data-craft-action="clear-recipe">Заменить предмет</button>
+          {{/if}}
+        </section>
+
+        {{#unless chooseItem}}
+          <section class="rm-crafting__step {{#if configureOrder}}rm-crafting__step--current{{/if}}" data-craft-step="conditions" {{#if configureOrder}}aria-current="step"{{/if}}>
+            <h4 {{#if configureOrder}}data-craft-current tabindex="-1"{{/if}}>Условия</h4>
+            {{#if configureOrder}}
+              <form data-craft-form="conditions" class="rm-crafting__work">
+                <div class="rm-crafting__method">
+                  {{#if alternativeRecipes}}
+                    <label>Способ
+                      <select name="recipeKey">{{#each selectionOptions}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select>
+                    </label>
+                  {{else}}
+                    <input name="recipeKey" type="hidden" value="{{recipeKey}}">
+                    <span>{{activeProfile}}</span>
+                  {{/if}}
+                </div>
+                <div class="rm-crafting__fields">
+                  <label>Количество<input name="quantity" type="number" min="1" max="1000" value="{{quantity}}" required></label>
+                  <label>Часов в день<input name="hoursPerDay" type="number" min="8" max="16" value="{{hours}}" required></label>
+                  {{#if needsTool}}
+                    <label>Инструмент<select name="toolItemId">
+                      <option value="">Лучший подходящий</option>
+                      {{#each tools}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+                    </select></label>
+                  {{/if}}
+                  {{#if needsWorkshop}}
+                    <label>Мастерская<select name="workshopId">
+                      <option value="">Выберите мастерскую</option>
+                      {{#each workshops}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+                    </select></label>
+                  {{/if}}
+                  {{#if materialsSelectable}}
+                    <label>Материал<select name="materialId">
+                      <option value="">По каталогу</option>
+                      {{#each materials}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+                    </select></label>
+                  {{/if}}
+                </div>
+                <button type="submit" class="rm-button rm-button--primary">Рассчитать</button>
+              </form>
+            {{else}}
+              <div class="rm-crafting__card">
+                <strong>{{activeProfile}}</strong>
+                <span class="rm-muted">Количество {{quantity}} · {{hours}} ч/день</span>
+              </div>
+              <button type="button" class="rm-button rm-button--small" data-craft-action="edit-conditions">Изменить условия</button>
+            {{/if}}
+          </section>
+        {{/unless}}
+
+        {{#if reviewOrder}}
+          <section class="rm-crafting__step rm-crafting__step--current" data-craft-step="quote" aria-current="step">
+            <h4 data-craft-current tabindex="-1">Смета</h4>
+            {{#if quote}}
+              <form data-craft-form="order" class="rm-crafting__work">
+                <div class="rm-crafting__quote-head">
+                  <div><span class="rm-muted">Время</span> <strong>{{quote.hours}} ч.</strong></div>
+                  {{#if isQueue}}<div><span class="rm-muted">На партийный склад</span> <strong>{{quote.delivered}} шт.</strong></div>{{/if}}
+                </div>
+                {{#if quote.hasSummary}}
+                <div class="rm-crafting__quote">
+                  {{#if quote.hasCosts}}
+                    <div class="rm-crafting__costs">
+                      <h4>{{#if isQueue}}К списанию{{else}}Сырьё{{/if}}</h4>
+                      {{#if quote.metalLb}}<p class="rm-muted">Материал {{quote.metalLb}} фнт · базовое сырьё {{quote.rawLb}} фнт</p>{{/if}}
+                      <ul>
+                        {{#each quote.resources}}
+                          <li {{#unless sufficient}}class="rm-crafting__warning"{{/unless}}>
+                            <span>{{label}}</span><span><strong>{{required}}</strong> <span class="rm-muted">из {{available}}</span></span>
+                          </li>
+                        {{/each}}
+                        {{#if quote.gold}}<li><span>Монеты</span><strong>{{quote.gold}} зм</strong></li>{{/if}}
+                        {{#if quote.experience}}<li><span>Опыт</span><strong>{{quote.experience}}</strong></li>{{/if}}
+                        {{#each quote.estimateCosts}}<li><span>{{label}}</span><strong>{{gold}} зм</strong></li>{{/each}}
+                      </ul>
+                      {{#if quote.sourceMaterialLb}}<p class="rm-muted">Вес сырья {{quote.sourceMaterialLb}} фнт</p>{{/if}}
+                      {{#if quote.note}}<p>{{quote.note}}</p>{{/if}}
+                    </div>
+                  {{/if}}
+                  {{#if quote.errors.length}}
+                    <ul class="rm-crafting__issues">{{#each quote.errors}}<li>{{this}}</li>{{/each}}</ul>
+                  {{/if}}
+                </div>
+                {{/if}}
+                <div class="rm-crafting__rate">
+                  <p>{{quote.target}} зм работы · {{quote.rate}} зм/день · {{quote.perHour}} зм/ч</p>
+                  {{#if quote.rows.length}}<ul>{{#each quote.rows}}<li>{{label}} <strong>{{prefix}}{{value}}</strong></li>{{/each}}</ul>{{/if}}
+                </div>
+                {{#if quote.alchemy}}
+                  <button type="button" class="rm-button rm-button--primary" data-craft-action="alchemy">Открыть алхимию</button>
+                {{else if isQueue}}
+                  <button type="submit" class="rm-button rm-button--primary" {{#unless quote.canQueue}}disabled{{/unless}}>В очередь</button>
+                {{/if}}
+              </form>
+            {{/if}}
+          </section>
         {{/if}}
       </div>
-      {{#if hasRecipe}}
-        <form data-craft-form="order" class="rm-crafting__work">
-          <div class="rm-crafting__work-head">
-            <label class="rm-crafting__quantity">Количество
-              <input name="quantity" type="number" min="1" max="1000" value="{{quantity}}" required>
-            </label>
-            {{#if alternativeRecipes}}
-              <label>Способ
-                <select name="recipeKey">{{#each selectionOptions}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select>
-              </label>
-            {{else}}
-              <input name="recipeKey" type="hidden" value="{{recipeKey}}">
-            {{/if}}
-            {{#if quote}}
-              <div class="rm-crafting__quote-head">
-                <div><span class="rm-muted">Время</span> <strong>{{quote.hours}} ч.</strong></div>
-                {{#if isQueue}}<div><span class="rm-muted">К выдаче</span> <strong>{{quote.delivered}} шт.</strong></div>{{/if}}
-              </div>
-            {{/if}}
-          </div>
-          {{#if quote}}
-            {{#if quote.hasSummary}}
-            <div class="rm-crafting__quote">
-              {{#if quote.hasCosts}}
-                <div class="rm-crafting__costs">
-                  <h4>{{#if isQueue}}К списанию{{else}}Сырьё{{/if}}</h4>
-                  {{#if quote.metalLb}}<p class="rm-muted">Материал {{quote.metalLb}} фнт · базовое сырьё {{quote.rawLb}} фнт</p>{{/if}}
-                  <ul>
-                    {{#each quote.resources}}
-                      <li {{#unless sufficient}}class="rm-crafting__warning"{{/unless}}>
-                        <span>{{label}}</span><span><strong>{{required}}</strong> <span class="rm-muted">из {{available}}</span></span>
-                      </li>
-                    {{/each}}
-                    {{#if quote.gold}}<li><span>Монеты</span><strong>{{quote.gold}} зм</strong></li>{{/if}}
-                    {{#if quote.experience}}<li><span>Опыт</span><strong>{{quote.experience}}</strong></li>{{/if}}
-                    {{#each quote.estimateCosts}}<li><span>{{label}}</span><strong>{{gold}} зм</strong></li>{{/each}}
-                  </ul>
-                  {{#if quote.sourceMaterialLb}}<p class="rm-muted">Вес сырья {{quote.sourceMaterialLb}} фнт</p>{{/if}}
-                  {{#if quote.note}}<p>{{quote.note}}</p>{{/if}}
-                </div>
-              {{/if}}
-              {{#if quote.errors.length}}
-                <ul class="rm-crafting__issues">{{#each quote.errors}}<li>{{this}}</li>{{/each}}</ul>
-              {{/if}}
-            </div>
-            {{/if}}
-            <details class="rm-crafting__disclosure" data-craft-conditions {{#if optionsOpen}}open{{/if}}>
-              <summary>Условия и расчёт</summary>
-              <div class="rm-crafting__fields">
-                <label>Часов в день<input name="hoursPerDay" type="number" min="8" max="16" value="{{hours}}" required></label>
-                {{#if needsTool}}
-                  <label>Инструмент<select name="toolItemId">
-                    <option value="">Лучший подходящий</option>
-                    {{#each tools}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
-                  </select></label>
-                {{/if}}
-                {{#if needsWorkshop}}
-                  <label>Мастерская<select name="workshopId">
-                    <option value="">Выберите мастерскую</option>
-                    {{#each workshops}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
-                  </select></label>
-                {{/if}}
-                {{#if isQueue}}
-                  <label>Куда выдать<select name="destinationId">
-                    {{#each destinations}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
-                  </select></label>
-                {{/if}}
-                {{#if materialsSelectable}}
-                  <label>Материал<select name="materialId">
-                    <option value="">По каталогу</option>
-                    {{#each materials}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
-                  </select></label>
-                {{/if}}
-              </div>
-              <div class="rm-crafting__rate">
-                <p>{{quote.target}} зм работы · {{quote.rate}} зм/день · {{quote.perHour}} зм/ч</p>
-                <ul>{{#each quote.rows}}<li>{{label}} <strong>{{prefix}}{{value}}</strong></li>{{/each}}</ul>
-              </div>
-            </details>
-            {{#if quote.alchemy}}
-              <button type="button" class="rm-button rm-button--primary" data-craft-action="alchemy">Открыть алхимию</button>
-            {{else if quote.upgrade}}
-              <button type="button" class="rm-button rm-button--primary" data-craft-action="upgrade">Открыть лист для установки</button>
-            {{else if isQueue}}
-              <button type="submit" class="rm-button rm-button--primary" {{#unless quote.canQueue}}disabled{{/unless}}>В очередь</button>
-            {{/if}}
-          {{/if}}
-        </form>
-      {{/if}}
-      <details class="rm-crafting__disclosure" data-craft-browse {{#if browseOpen}}open{{/if}}>
-        <summary>Выбрать из каталога</summary>
-        <form data-craft-form="search" class="rm-crafting__browse">
-          <label>Тип<select name="profileId">{{#each profiles}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
-          <label>Поиск<input type="search" name="search" value="{{search}}"></label>
-          <button type="submit" class="rm-icon-button" title="Поиск по каталогу" aria-label="Поиск по каталогу">
-            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-          </button>
-          <label class="rm-crafting__browse-result">Предмет
-            <select name="browseRecipe">
-              <option value="">Выберите предмет</option>
-              {{#each recipes}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
-            </select>
-          </label>
-          {{#if hiddenResults}}<p class="rm-muted rm-crafting__browse-result">Показаны первые 150 рецептов.</p>{{/if}}
-        </form>
-      </details>
     {{else}}
       <p class="rm-empty">В этой группе нет доступного ремесленника.</p>
     {{/if}}

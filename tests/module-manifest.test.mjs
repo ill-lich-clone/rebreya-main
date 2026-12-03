@@ -59,7 +59,7 @@ test("current release advances the module cache version", async () => {
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   assert.ok(readme.includes(`- Версия: \`${manifest.version}\`.`), "README release must match module.json");
   assert.ok(readme.includes(`\`${manifest.esmodules[0]}\``), "README entrypoint must match module.json");
-  assert.equal(manifest.version, "1.6.30");
+  assert.equal(manifest.version, "1.6.31");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   for (const entry of [manifest.esmodules[0], "scripts/main-1.6.16.js", "scripts/main-1.6.11.js", "scripts/main-1.6.3.js", "scripts/main-1.6.2.js", "scripts/main-1.5.107.js", "scripts/main-1.5.99.js", "scripts/main-1.5.86.js", "scripts/main-1.5.85.js", "scripts/main-1.5.84.js"]) {
     assert.equal((await readFile(new URL(`../${entry}`, import.meta.url), "utf8")).trim(), 'import "./main.js";');
@@ -76,7 +76,7 @@ test("BG3 compatibility hook imports share the updated runtime cache key", async
 });
 
 test("clock, inventory and implant runtime owners each share one canonical module URL", async () => {
-  const ownerPattern = /["']([^"'\n]*\/(?:group-context-service|group-state-repository|calendar-service|calendar-transition-coordinator|smalltime-compat|inventory-service|inventory-sync|inventory-app|travel-service|character-downtime-service|transport-group-drop|implant-service|implant-loadout-dialog)\.js(?:\?[^"'\n]*)?)["']/gu;
+  const ownerPattern = /["']([^"'\n]*\/(?:group-context-service|group-state-repository|calendar-service|calendar-transition-coordinator|smalltime-compat|inventory-service|inventory-sync|inventory-app|inventory-crafting-view|travel-service|character-downtime-service|transport-group-drop|implant-service|implant-loadout-dialog)\.js(?:\?[^"'\n]*)?)["']/gu;
   const cacheKeys = new Map();
   let imports = 0;
   for (const { path, source } of await readJavaScriptTree("../scripts/")) {
@@ -90,7 +90,8 @@ test("clock, inventory and implant runtime owners each share one canonical modul
   }
   assert.ok(imports >= 12);
   const updatedKeys = new Map([
-    ["inventory-app.js", "1.6.30"],
+    ["inventory-app.js", "1.6.31"],
+    ["inventory-crafting-view.js", "1.6.31"],
     ["inventory-service.js", "1.6.29"],
     ["inventory-sync.js", "1.6.26"],
     ["implant-service.js", "1.6.27"],
@@ -187,7 +188,7 @@ test("module manifest loads an unpinned canonical entrypoint for page-refresh up
   const manifest = JSON.parse(await readFile(manifestUrl, "utf8"));
   const [entrypoint] = manifest.esmodules;
 
-  assert.equal(manifest.version, "1.6.30");
+  assert.equal(manifest.version, "1.6.31");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.doesNotMatch(entrypoint, /[?#]/u);
 
@@ -199,7 +200,6 @@ test("Lootgen window import uses the current template editing cache version", as
   const entrypointSource = await readCanonicalEntrypointSource();
 
   assert.match(entrypointSource, /lootgen-app\.js\?v=1\.6\.9/u);
-  assert.match(entrypointSource, /const MODULE_STYLE_VERSION = "1\.6\.13";/u);
 });
 
 test("glossary and feat-link owners preserve their released cache key", async () => {
@@ -412,7 +412,7 @@ test("current entrypoint cache-busts the changed craft durability and transfer g
     "data/durability-service.js?v=1.4.154-corpse-storage-broken-name",
     "data/corpse-storage-materializer.js?v=1.5.74",
     "data/native-object-durability-service.js?v=1.5.48",
-    "data/crafting-service.js?v=1.6.30",
+    "data/crafting-service.js?v=1.6.31",
     "data/craft-downtime-service.js?v=1.4.96-craft-calendar",
     "data/calendar-transition-coordinator.js?v=1.6.29",
     "integrations/durability-hooks.js?v=1.6.28",
@@ -667,10 +667,10 @@ test("legacy settings relay fails closed when a world-setting socket is unavaila
   }
 });
 
-test("module stylesheet cache bust loads the storage deposit interaction styles", async () => {
+test("module stylesheet cache bust loads the current inventory interaction styles", async () => {
   const entrypointSource = await readCanonicalEntrypointSource();
 
-  assert.match(entrypointSource, /const MODULE_STYLE_VERSION = "1\.6\.13";/u);
+  assert.match(entrypointSource, /const MODULE_STYLE_VERSION = "1\.6\.31";/u);
   assert.match(entrypointSource, /const stylesheetHref = `\$\{MODULE_STYLE_PATH\}\?v=\$\{encodeURIComponent\(MODULE_STYLE_VERSION\)\}`;/u);
   assert.doesNotMatch(entrypointSource, /module\?\.version\s*\?\?/u);
 });
