@@ -68,6 +68,11 @@ export function buildDirectCraftQuote(profile, input, {
   predominantMaterial, baseRawMaterial, implantBonus, magicSource = null
 }) {
   const errors = [];
+  const checks = { tool:[], workshop:[], recipe:[], resources:[] };
+  const issue = (stage, message) => {
+    errors.push(message);
+    checks[stage].push(message);
+  };
   const rarity = profile.goal.rarities[entry.rarity];
   const spell = profile.goal.spellLevels[entry.spellLevel ?? -1];
   const targetRank = Math.max(Number(entry.rank ?? 0), rarity?.rank ?? 0);
@@ -75,28 +80,28 @@ export function buildDirectCraftQuote(profile, input, {
   const toolRank = targetRank + requirement.rankOffset;
   if (profile.mode === "preview") errors.push("Этот способ пока доступен для расчёта.");
   if (requirement.tool !== "none" && toolRank >= 0
-    && (!toolId || !tool || tool.rank < toolRank)) errors.push("Нужен исправный инструмент подходящего семейства, ранг " + toolRank + " или выше.");
-  if (input.toolItemId && !tool) errors.push("Выбранный инструмент недоступен.");
+    && (!toolId || !tool || tool.rank < toolRank)) issue("tool", "Нужен исправный инструмент подходящего семейства, ранг " + toolRank + " или выше.");
+  if (input.toolItemId && !tool) issue("tool", "Выбранный инструмент недоступен.");
   if (requirement.workshop && (!workshop || !workshop.type || workshop.rank < targetRank
-    || (requirement.workshopType && workshop.type !== requirement.workshopType))) errors.push("Нужна подтверждённая мастерская нужного типа, ранг " + targetRank + " или выше.");
-  if (input.workshopId && !workshop) errors.push("Выбранная мастерская недоступна.");
+    || (requirement.workshopType && workshop.type !== requirement.workshopType))) issue("workshop", "Нужна подтверждённая мастерская нужного типа, ранг " + targetRank + " или выше.");
+  if (input.workshopId && !workshop) issue("workshop", "Выбранная мастерская недоступна.");
   if (requirement.blueprint) {
     const owned = (actor.items?.contents ?? actor.items ?? []).some((item) =>
       item.flags?.[MODULE_ID]?.craftBlueprintId === entry.id && Number(item.system?.quantity ?? 1) > 0);
     if (!owned && !workshopOptions.some((row) => row.blueprints?.includes(entry.id))) {
-      errors.push("Нет подтверждённого чертежа.");
+      issue("recipe", "Нет подтверждённого чертежа.");
     }
   }
   const actorLevel = Number(actor.system?.details?.level ?? 0);
-  if (rarity?.level > actorLevel) errors.push("Нужен уровень персонажа " + rarity.level + " или выше.");
+  if (rarity?.level > actorLevel) issue("recipe", "Нужен уровень персонажа " + rarity.level + " или выше.");
   if (profile.mode === "queue" && entry.sourceType === "magicItem" && !magicSource) {
-    errors.push("Нет карточки в каноническом компендиуме магических предметов.");
+    issue("recipe", "Нет карточки в каноническом компендиуме магических предметов.");
   }
   if (requirement.spell && magicSource) {
     const activities = magicSource.system?.activities;
     const ownActivities = activities?.contents ?? (activities ? [...(activities.values?.() ?? Object.values(activities))] : []);
     if (ownActivities.some((activity) => activity?.type === "cast" || activity?.spell?.uuid)) {
-      errors.push("Для этого предмета необходимо ежедневное вложение заклинания.");
+      issue("recipe", "Для этого предмета необходимо ежедневное вложение заклинания.");
     }
   }
   const price = Number(entry.priceGoldEquivalent ?? entry.priceGold ?? 0);
@@ -104,7 +109,7 @@ export function buildDirectCraftQuote(profile, input, {
   const standardMaterials = /^(?:[-—–]|нет|не требуется|стандарт(?:ные)?|доступные|распростран[её]нные)$/iu;
   if (entry.sourceType === "magicItem" && materialsText && !standardMaterials.test(materialsText)
     && !profile.cost.ingredients.length) {
-    errors.push(/^труднодоступные$/iu.test(materialsText)
+    issue("resources", /^труднодоступные$/iu.test(materialsText)
       ? "Для рецепта нужно указать труднодоступное сырьё."
       : "Требуемое сырьё: " + materialsText);
   }
@@ -122,12 +127,12 @@ export function buildDirectCraftQuote(profile, input, {
     rate = {...rate,dailyGold,hourlyGold:dailyGold / 8,
       breakdown:[{label:"Таблица свитков",operation:"base",value:dailyGold}]};
   }
-  if (!(targetGold > 0)) errors.push("Для предмета не задана положительная цель работы.");
+  if (!(targetGold > 0)) issue("recipe", "Для предмета не задана положительная цель работы.");
   const minimumMinutes = Math.max(profile.minimumMinutes, (spell?.days ?? 0) * 480 * input.quantity);
   const experienceCost = Math.ceil(unitGoal * input.quantity * consumable * (profile.cost.experienceFractions[entry.rarity] ?? 0));
-  if (profile.mode === "queue" && experienceCost > 0) errors.push("Этот рецепт требует списания опыта.");
+  if (profile.mode === "queue" && experienceCost > 0) issue("recipe", "Этот рецепт требует списания опыта.");
   if (profile.mode === "queue" && !["gear","magicItem"].includes(entry.sourceType)) {
-    errors.push("Для этого действия требуется отдельный способ выдачи.");
+    issue("recipe", "Для этого действия требуется отдельный способ выдачи.");
   }
   const pack = entry.sourceType === "gear" ? getCraftGearPack(entry) : null;
   const substitute = input.materialId && predominantMaterial?.id !== entry.predominantMaterialId ? predominantMaterial : null;
@@ -140,12 +145,12 @@ export function buildDirectCraftQuote(profile, input, {
     });
   } catch {
     cost = {};
-    errors.push(profile.cost.kind === "sourceMaterial"
+    issue("resources", profile.cost.kind === "sourceMaterial"
       ? "В каталоге не указан материал усовершенствования."
       : "В каталоге не хватает данных о преобладающем материале или базовом сырье.");
   }
   return {
-    errors, rate, cost, targetGold, minimumMinutes, workMinutes, toolId, toolRank,
+    errors, checks, rate, cost, targetGold, minimumMinutes, workMinutes, toolId, toolRank,
     requiredWorkshopRank: targetRank, tool, toolChoices, workshop, workshopOptions,
     experienceCost,
     outputs: [{

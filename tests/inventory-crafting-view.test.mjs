@@ -29,9 +29,9 @@ test("the rules editor preserves authored rarity tables and saves a changed bonu
 test("craft controls label the selected tool, rate unit, material spend and GM-only editor", async () => {
   const template = await readFile(new URL("../templates/inventory-crafting.hbs", import.meta.url),"utf8");
   assert.match(template,/{{#if isGM}}[\s\S]*?Правила крафта/);
-  assert.match(template,/<label>Инструмент[\s\S]*?name="toolItemId"/);
+  assert.match(template,/data-craft-form="choice"/);
   assert.match(template,/<label>Единица ставки[\s\S]*?name="unit"/);
-  assert.match(template,/К списанию/);
+  assert.match(template,/Не хватает/);
 });
 
 test("craft drop resolves the actual Item document and discards payload details", async () => {
@@ -71,7 +71,7 @@ function conditions(recipe = craftRecipe, changes = {}) {
   return data;
 }
 
-async function wizard(t) {
+async function wizard(t, makeQuote = () => ({})) {
   const calls = [];
   const actors = [{id:"hero",name:"Герой"},{id:"ally",name:"Союзник"}];
   const screen = new view.InventoryCraftingView({
@@ -85,7 +85,7 @@ async function wizard(t) {
         signature:"quote-" + calls.length, errors:[], entry:{name:craftRecipe.label},
         profile:{mode:"queue"},
         outputs:[{quantity:intent.quantity}], toolChoices:[], materialChoices:[],
-        availability:{rows:[]}, cost:{}, rate:{breakdown:[]}
+        availability:{rows:[]}, cost:{}, rate:{breakdown:[]}, ...makeQuote(intent)
       };
     },
     mutateCraftOrder:async (action,intent,options) => { calls.push({action,intent,options}); }
@@ -116,12 +116,12 @@ test("craft opens conditions only after selecting an item and quotes only after 
   assert.equal(context().step,"conditions");
   assert.equal(context().quote,null);
   await screen.submit("order",new FormData());
-  assert.equal(calls.length,1);
+  assert.equal(calls.length,0);
 
   screen.updateConditions(conditions());
   await screen.paint();
   assert.equal(context().quantity,2);
-  assert.equal(calls.length,1);
+  assert.equal(calls.length,0);
 
   await screen.submit("conditions",conditions());
   await screen.paint();
@@ -142,7 +142,7 @@ test("craft opens conditions only after selecting an item and quotes only after 
   await screen.submit("conditions",conditions(craftRecipe,{quantity:3}));
   await screen.submit("order",conditions(craftRecipe,{quantity:99}));
   const mutation = calls.find((call) => call.action === "queue");
-  assert.equal(mutation.intent.signature,"quote-3");
+  assert.equal(mutation.intent.signature,"quote-2");
   assert.equal(mutation.intent.quantity,3);
   assert.ok(mutation.options.operationId);
 
@@ -153,16 +153,17 @@ test("craft opens conditions only after selecting an item and quotes only after 
   assert.equal(context().quote,null);
 });
 
-test("changing the method hydrates its options without opening the quote and changing actor requires confirmation", async (t) => {
+test("changing the method or actor resets incompatible conditions and requires confirmation", async (t) => {
   const {screen,calls,context} = await wizard(t);
   await screen.chooseRecipe(craftRecipe,{label:"Латы",recipes:[craftRecipe,alternateRecipe]});
-  await screen.calculate(conditions(alternateRecipe));
+  screen.updateConditions(conditions(alternateRecipe));
   await screen.paint();
   assert.equal(context().step,"conditions");
   assert.equal(context().quote,null);
-  assert.equal(calls.at(-1).intent.profileId,"upgrade");
-  assert.equal(calls.at(-1).intent.toolItemId,"");
-  assert.equal(calls.at(-1).intent.materialId,"");
+  assert.equal(calls.length,0);
+  assert.equal(screen.intent.profileId,"upgrade");
+  assert.equal(screen.intent.toolItemId,"");
+  assert.equal(screen.intent.materialId,"");
 
   await screen.submit("conditions",conditions(alternateRecipe,{toolItemId:"",materialId:""}));
   await screen.paint();
@@ -177,4 +178,43 @@ test("changing the method hydrates its options without opening the quote and cha
   assert.equal(calls.at(-1).intent.workshopId,"");
   assert.equal(calls.at(-1).intent.destinationId,"party");
   assert.equal(calls.at(-1).intent.hoursPerDay,12);
+});
+
+test("the party stops at the first blocked check and exposes time only after the stock passes", async (t) => {
+  let stage = "tool";
+  const {screen,root,calls,context} = await wizard(t, () => {
+    const checks = {tool:[],workshop:[],recipe:[],resources:[]};
+    if (stage === "tool") checks.tool.push("Нужен набор от 4-го ранга.");
+    if (["tool","workshop"].includes(stage)) checks.workshop.push("Нужна мастерская.");
+    if (stage !== "ready") checks.resources.push("Недостаточно ресурсов.");
+    return {
+      checks, errors:Object.values(checks).flat(), toolId:"smith",toolLabel:"Кузнеца",toolRank:4,requiredWorkshopRank:4,
+      profile:{mode:"queue",requirements:{tool:"recipe",workshop:true},goal:{kind:"price"}},
+      tool:stage === "tool" ? {name:"Кузнечный набор",rank:2} : {name:"Кузнечный набор",rank:4},
+      workshop:["resources","ready"].includes(stage) ? {label:"Кузница",rank:4} : null,
+      availability:{rows:[{name:"Сталь",required:65,available:stage === "ready" ? 65 : 64}]},
+      targetGold:1500, workMinutes:144000, rate:{dailyGold:10,hourlyGold:0.625,breakdown:[]}
+    };
+  });
+  await screen.chooseRecipe(craftRecipe);
+  await screen.submit("conditions",conditions(craftRecipe,{hoursPerDay:16}));
+  await screen.paint();
+  assert.deepEqual(context().orderChecks.map(({id,blocked})=>[id,blocked]),[["tool",true]]);
+  assert.match(context().orderChecks[0].requirement,/Кузнеца.*4/u);
+  assert.match(context().orderChecks[0].summary,/2/u);
+  assert.equal(context().quote,null);
+  await screen.submit("order",new FormData());
+  assert.equal(calls.some((call)=>call.action==="queue"),false);
+
+  for(const [next,visible] of [["workshop",["tool","workshop"]],["resources",["tool","workshop","resources"]],["ready",["tool","workshop","resources"]]]) {
+    stage = next;
+    await screen.action({dataset:{craftAction:"recheck"}},root);
+    await screen.paint();
+    assert.deepEqual(context().orderChecks.map(({id})=>id),visible);
+    assert.equal(Boolean(context().quote),next==="ready");
+  }
+  assert.equal(context().quote.goalBasis,"по цене из каталога");
+  assert.equal(context().quote.overtime,true);
+  assert.equal(context().quote.days,"150");
+  assert.equal(context().quote.perHour,"0,625");
 });

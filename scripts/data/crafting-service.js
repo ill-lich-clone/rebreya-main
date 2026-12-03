@@ -13,7 +13,7 @@ import {
 } from "./crafting-rules.js";
 import { buildBaseRawMaterialIndex } from "./material-catalog-sync.js";
 import { CraftProfileStore } from "./craft-profile-store.js?v=1.6.31";
-import { buildDirectCraftQuote, craftActorFacts, craftProficiencyKeys } from "./craft-order-rules.js?v=1.6.31";
+import { buildDirectCraftQuote, craftActorFacts, craftProficiencyKeys } from "./craft-order-rules.js?v=1.6.32";
 import { evaluateCraftRate, matchCraftProfiles, normalizeCraftProfile, planCraftQueueWork } from "./craft-profiles.js?v=1.6.31";
 import { validCraftOrderSelection } from "../application/crafting-commands.js?v=1.6.31";
 import { createStableGearDocumentId } from "./gear-document-ids.js";
@@ -976,11 +976,14 @@ export class CraftingService {
       entry, actor, tool, toolId, toolChoices, workshop, workshopOptions, predominantMaterial,
       baseRawMaterial, magicSource, implantBonus: (await this.moduleApi.resolveCraftProgressBase?.(actor) ?? 5) - 5
     });
-    if (!materialAllowed) quote.errors.push("Выбранный материал не разрешён для этого рецепта.");
-    else if (input.materialId && !predominantMaterial) quote.errors.push("Выбранный материал недоступен.");
+    const resourceIssues = [];
+    if (!materialAllowed) resourceIssues.push("Выбранный материал не разрешён для этого рецепта.");
+    else if (input.materialId && !predominantMaterial) resourceIssues.push("Выбранный материал недоступен.");
     const availability = await inventory.getCraftResourceAvailability({ groupId: input.groupId, ...quote.cost });
     availability.rows = availability.rows.map((row) => ({...row, name:materials.get(row.sourceId)?.name ?? row.sourceId}));
-    if (!availability.sufficient) quote.errors.push("На партийном складе недостаточно ресурсов.");
+    if (!availability.sufficient) resourceIssues.push("На партийном складе недостаточно ресурсов.");
+    quote.checks.resources.push(...resourceIssues);
+    quote.errors.push(...resourceIssues);
     const signature = stableSignature({
       selection:input, profile, destinationId, costs:quote.cost, target:quote.targetGold,
       tool:tool?.itemId ?? "", toolRank:tool?.rank, workshop:workshop?.id ?? "", workshopRank:workshop?.rank,
@@ -988,6 +991,7 @@ export class CraftingService {
     });
     return {
       ...quote, quoteSignature: signature, signature, profile, entry, destinationId,
+      toolLabel:toolId ? inventory.getRebreyaToolLabel?.(toolId) || entry.linkedTool || "" : "",
       availability, materialChoices: ["materials","sourceMaterial"].includes(profile.cost.kind)
         ? [...materialIds].map((id) => materials.get(id)).filter(Boolean).map(({id,name}) => ({id,name})) : []
     };

@@ -52,7 +52,7 @@ test("current release reuses the catalog icon cache graph", async () => {
     ...sharedCacheImporters.map((name) => readFile(new URL(`../scripts/data/${name}.js`, import.meta.url), "utf8"))
   ]);
   const manifest = JSON.parse(manifestSource);
-  assert.equal(manifest.version, "1.6.31");
+  assert.equal(manifest.version, "1.6.32");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.match(mainSource, /application\/equipment-size-service\.js\?v=1\.6\.4/u);
   assert.match(mainSource, /combat\/reaction-queue-service\.js\?v=1\.6\.0/u);
@@ -67,7 +67,7 @@ test("current release reuses the catalog icon cache graph", async () => {
   assert.match(syncSource, /data\/inventory-service\.js\?v=1\.6\.29/u);
   assert.match(appSource, /integrations\/inventory-sync\.js\?v=1\.6\.26/u);
   assert.match(serviceSource, /gear-icon-resolver\.js\?v=1\.4\.327/u);
-  assert.equal(mainSource.match(/ui\/inventory-app\.js\?v=1\.6\.31/gu)?.length ?? 0, 3);
+  assert.equal(mainSource.match(/ui\/inventory-app\.js\?v=1\.6\.32/gu)?.length ?? 0, 3);
   for (const source of [serviceSource, appSource]) {
     assert.match(source, /inventory-folder-tree\.js\?v=1\.6\.1/u);
     assert.match(source, /inventory-weight\.js\?v=1\.5\.94/u);
