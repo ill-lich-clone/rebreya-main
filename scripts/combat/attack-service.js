@@ -1073,7 +1073,8 @@ export class CombatAttackService {
     this._chargeTokenMoves.set(token.uuid, { turnKey, sequence });
     const movementId = token.movement?.id;
     if (movementId) this._chargeMovementIds.set(`${token.uuid}:${movementId}`, { turnKey, sequence });
-    const items = token.actor?.items?.contents ?? token.actor?.items ?? [];
+    const actor = token.actor;
+    const items = actor?.itemTypes ? actor.itemTypes.weapon ?? [] : actor?.items?.contents ?? actor?.items ?? [];
     if (!Array.from(items).some(item => item?.type === "weapon" && (item.system?.properties?.has?.("lchDash")
       || item.system?.properties?.includes?.("lchDash")))) return;
     if (!movementId) { this.chargeMovementRecords.delete(token.uuid); return; }
@@ -1791,13 +1792,14 @@ export class CombatAttackService {
     if (!isActiveGmClient(globalThis.game) || !["x", "y", "elevation"].some(key => Object.hasOwn(changed, key))) return;
     const actor = token?.actor;
     if (!actor?.uuid || !isCombatActorActive(globalThis.game?.combat, actor)) return;
-    await this.#clearWeaponModAim(actor, () => true);
+    await this.#clearWeaponModAim(actor, () => true, { weaponOnly: true });
   }
 
-  async #clearWeaponModAim(actor, shouldClear) {
+  async #clearWeaponModAim(actor, shouldClear, { weaponOnly = false } = {}) {
     await this.moduleApi.inventoryService?.mutationCoordinator.run(`inventory-organization:${actor.id}`, async () => {
       if (!isActiveGmClient(globalThis.game)) return;
-      for (const host of actor.items?.contents ?? []) {
+      const hosts = weaponOnly && actor.itemTypes ? actor.itemTypes.weapon ?? [] : actor.items?.contents ?? [];
+      for (const host of hosts) {
         const aim = host.getFlag?.(MODULE_ID, "weaponModAim");
         if (!aim || !shouldClear(aim)) continue;
         if (!isActiveGmClient(globalThis.game)) return;

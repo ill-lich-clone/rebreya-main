@@ -239,9 +239,52 @@ test("turn end and token movement clear only expired aim effects without a full 
 
   host.aim = { combatId: "fight", round: 1, turn: 1 };
   f.effects.set("aim", managed("aim", "weapon:aim-movement:walk", host.id));
+  f.actor.itemTypes = { weapon: [host] };
+  Object.defineProperty(f.actor.items, "contents", { get() { throw new Error("full inventory traversal"); } });
   await attack.handleWeaponModTokenMove({ actor: f.actor }, { x: 100 });
   assert.equal(host.aim, undefined);
   assert.deepEqual([...f.effects.keys()], ["armor", "other"]);
+});
+
+test("token movement updates only its indexed flashlight and skips equipment reconciliation", async (t) => {
+  const previous = { game: globalThis.game, Hooks: globalThis.Hooks };
+  t.after(() => Object.assign(globalThis, previous));
+  const callbacks = new Map(), updates = [];
+  globalThis.Hooks = { on(name, callback) {
+    if (name === "updateToken") (callbacks.get(name) ?? callbacks.set(name, []).get(name)).push(callback);
+  } };
+  const scene = { grid: { size: 100 }, lights: new Map(), tokens: new Map() };
+  const actor = { uuid: "Actor.bearer" };
+  const token = { id: "main", uuid: "Scene.s.Token.main", actor, parent: scene, x: 400, y: 200, rotation: 90, elevation: 10 };
+  const twin = { ...token, id: "twin", uuid: "Scene.s.Token.twin", x: 800 };
+  scene.tokens.set(token.id, token).set(twin.id, twin);
+  const makeLight = source => {
+    const marker = { actorUuid: actor.uuid, hostItemId: "gun", childItemId: "light", tokenUuid: source.uuid };
+    const id = createStableGearDocumentId(`weapon-mod-light:${marker.actorUuid}:gun:light:${source.uuid}`);
+    const light = { id, parent: scene, x: 0, y: 0, rotation: 0, elevation: 0,
+      getFlag() { return marker; },
+      async update(patch) { updates.push([id, patch]); Object.assign(this, patch); }
+    };
+    scene.lights.set(id, light);
+    return light;
+  };
+  const light = makeLight(token);
+  makeLight(twin);
+  globalThis.game = { scenes: [scene] };
+  const service = new ItemUpgradeAutomationService({ worldMutationCoordinator: new WorldMutationCoordinator() }, { isAuthority: () => true });
+  service.manifest = [];
+  let scans = 0, refreshes = 0;
+  service.syncActor = async () => { scans++; };
+  registerCombatHooks({ itemUpgradeAutomationService: service, reactionCapabilityIndex: { refreshToken() { refreshes++; } } });
+  const update = (document, changed) => Promise.all(callbacks.get("updateToken").map(fn => fn(document, changed, {})));
+  await update({ ...token, actor: { uuid: "Actor.no-light" } }, { x: 1 });
+  await update(token, { x: 400, _movementHistory: [], _stats: { modifiedTime: 1 } });
+  await update(token, { rotation: 90 });
+  assert.deepEqual(updates, [[light.id, { x: 450, y: 250, rotation: 90, elevation: 10 }]]);
+  assert.equal(scans, 0);
+  assert.equal(refreshes, 0);
+  await update(token, { x: 400, delta: { items: [] } });
+  assert.equal(refreshes, 1);
 });
 test("identical item contributions remain separate and loss of authority prevents writes", async () => {
   const f = fixture();

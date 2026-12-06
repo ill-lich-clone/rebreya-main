@@ -10,6 +10,7 @@ import { applyHardySpiritHealing, prepareHardySpiritUse } from "./hardy-spirit.j
 import { changesUserAccess } from "../infrastructure/foundry/user-access-change.js?v=1.6.25";
 
 const HOOKS_REGISTERED_KEY = `${MODULE_ID}.combatHooksRegistered`;
+const TOKEN_MOVEMENT_UPDATE_FIELDS = new Set(["_id", "_stats", "_movementHistory", "x", "y", "elevation", "rotation"]);
 const CHARACTER_SHEET_RENDER_HOOKS = Object.freeze([
   "renderActorSheet",
   "renderActorSheet5eCharacter2",
@@ -345,8 +346,9 @@ export function registerCombatHooks(moduleApi) {
     Hooks.on("createToken", token => run(simpleUpgrades.handleWeaponModLightTokenChange?.(token)));
     Hooks.on("updateToken", (token, changed = {}) => {
       const ownerChanged = Object.hasOwn(changed, "actorId") || Object.hasOwn(changed, "actorLink");
-      if (ownerChanged || ["x", "y", "rotation", "elevation"].some(key => Object.hasOwn(changed, key))) {
-        return run(simpleUpgrades.handleWeaponModLightTokenChange?.(token, { ownerChanged }));
+      if (ownerChanged) return run(simpleUpgrades.handleWeaponModLightTokenChange?.(token, { ownerChanged }));
+      if (["x", "y", "rotation", "elevation", "width", "height", "shape"].some(key => Object.hasOwn(changed, key))) {
+        return run(simpleUpgrades.moveWeaponModLights?.(token));
       }
     });
     Hooks.on("deleteToken", token => run(simpleUpgrades.handleWeaponModLightTokenChange?.(token, { deleted: true })));
@@ -504,8 +506,8 @@ export function registerCombatHooks(moduleApi) {
     Hooks.on("createToken", (tokenDocument) => {
       index.refreshToken(tokenDocument);
     });
-    Hooks.on("updateToken", (tokenDocument,changed,options) => {
-      index.refreshToken(tokenDocument);
+    Hooks.on("updateToken", (tokenDocument,changed = {},options) => {
+      if (Object.keys(changed).some(key => !TOKEN_MOVEMENT_UPDATE_FIELDS.has(key))) index.refreshToken(tokenDocument);
       moduleApi.combatAttackService?.noteChargeMovement?.(tokenDocument, changed);
       moduleApi.combatAttackService?.handleWeaponModTokenMove?.(tokenDocument,changed,options)?.catch(error=>console.error(`${MODULE_ID} | Weapon mod movement failed.`,error));
     });

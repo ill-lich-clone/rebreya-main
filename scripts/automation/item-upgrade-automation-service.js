@@ -222,6 +222,29 @@ export class ItemUpgradeAutomationService {
     if (!deleted) await this.requestSync(token.actor);
   }
 
+  async moveWeaponModLights(token) {
+    const actorUuid = token?.actor?.uuid;
+    if (!actorUuid || !token.uuid || !this.manifest || !this.isAuthority()) return;
+    const byActor = this.#getWeaponModLightIndex();
+    if (!this.pending.has(actorUuid)
+      && !Array.from(byActor.get(actorUuid)?.values() ?? []).some(({ marker }) => marker.tokenUuid === token.uuid)) return;
+
+    await this.moduleApi.worldMutationCoordinator.run(`simple-upgrades:${actorUuid}`, async () => {
+      const current = token.parent?.tokens?.get ? token.parent.tokens.get(token.id) : token;
+      if (current?.uuid !== token.uuid || current.actor?.uuid !== actorUuid || !this.isAuthority()) return;
+      const { x, y } = current.getCenterPoint?.() ?? storageTokenCenter(current);
+      const position = { x, y, elevation: current.elevation ?? 0, rotation: current.rotation ?? 0 };
+      for (const row of byActor.get(actorUuid)?.values() ?? []) {
+        if (!this.isAuthority()) return;
+        if (row.marker.tokenUuid !== current.uuid) continue;
+        const light = this.#readIndexedWeaponModLight(row);
+        if (!light) continue;
+        const patch = Object.fromEntries(Object.entries(position).filter(([key, value]) => light[key] !== value));
+        if (Object.keys(patch).length) await light.update(patch, { rebreyaSimpleUpgradeSync: true });
+      }
+    });
+  }
+
   async syncWeaponModLights(actor){
     if (!this.isAuthority()) return;
     const byActor = this.#getWeaponModLightIndex();
@@ -235,7 +258,7 @@ export class ItemUpgradeAutomationService {
         if(!effect || !state?.enabled || !state.tokenUuid)continue;
         const token=await globalThis.fromUuid?.(state.tokenUuid);
         if(token?.actor?.uuid!==actor.uuid || !token.parent?.createEmbeddedDocuments)continue;
-        const id=createStableGearDocumentId(`weapon-mod-light:${actor.uuid}:${host.id}:${mod.itemId}:${token.uuid}`),center=storageTokenCenter(token),
+        const id=createStableGearDocumentId(`weapon-mod-light:${actor.uuid}:${host.id}:${mod.itemId}:${token.uuid}`),center=token.getCenterPoint?.() ?? storageTokenCenter(token),
           config=this.moduleApi.combatAttackService.getWeaponModLightConfiguration(effect,token);
         desired.set(id,{scene:token.parent,token,data:{_id:id,x:center.x,y:center.y,elevation:token.elevation??0,rotation:token.rotation??0,hidden:false,config,
           flags:{[MODULE_ID]:{weaponModLight:{actorUuid:actor.uuid,hostItemId:host.id,childItemId:mod.itemId,tokenUuid:token.uuid}}}}});
