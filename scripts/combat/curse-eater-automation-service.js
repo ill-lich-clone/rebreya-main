@@ -149,12 +149,14 @@ export function collectActiveCursedItems(actor, upgradeCatalog = null) {
         rarity: normalizeItemRarity(item)
       };
       const curses = collectInstalledCurses(item, upgradeCatalog);
-      if (!curses.length) return hasLegacyCurseDescription(item) ? [source] : [];
-      return curses.map(({ upgrade, profile }) => ({
-        ...source,
-        curseId: documentId(upgrade),
-        rarity: Math.max(source.rarity, curseRankToRarity(profile.rank))
-      }));
+      return [
+        ...(hasLegacyCurseDescription(item) ? [source] : []),
+        ...curses.map(({ upgrade, profile }) => ({
+          ...source,
+          curseId: documentId(upgrade),
+          rarity: Math.max(source.rarity, curseRankToRarity(profile.rank))
+        }))
+      ];
     })
     .sort((left, right) => (
       (left.rarity - right.rarity)

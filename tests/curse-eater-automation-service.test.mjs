@@ -187,6 +187,27 @@ test("two active curses on one equipped item unlock the second tier independentl
   assert.equal(managedEffects(actor).length, 0);
 });
 
+test("an equipped item contributes its own curse alongside an installed curse without attunement", async () => {
+  const feat = makeItem("feat", { type: "feat", identifier: "pozhiratel-proklyatiy" });
+  const sword = makeItem("sword", {
+    type: "weapon", rarity: "uncommon", description: "<p>Проклятье. В мече живёт мстительный дух.</p>",
+    installed: ["bloodletting"]
+  });
+  sword.system.attunement = "required";
+  sword.system.attuned = false;
+  const bloodletting = makeItem("bloodletting", { upgrade: { type: "Проклятье", rank: 7 } });
+  const actor = makeActor([feat, sword, bloodletting], { rightHand: { itemId: "sword" } });
+  const service = new CurseEaterAutomationService();
+  const progress = await service.syncActor(actor);
+  assert.equal(progress.tier, 2);
+  assert.deepEqual(progress.usedItems.map(({ itemId, curseId, rarity }) => [itemId, curseId, rarity]), [
+    ["sword", undefined, 1], ["sword", "bloodletting", 3]
+  ]);
+
+  delete actor.flags["rebreya-main"].heroDoll.slots.rightHand;
+  assert.equal((await service.syncActor(actor)).tier, 0);
+});
+
 test("curse ranks map to the five non-artifact rarity bands", () => {
   assert.deepEqual(
     [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(curseRankToRarity),
