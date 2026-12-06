@@ -37,7 +37,10 @@ export function createDecayingDamageCounterClass(StatusCounter) {
     constructor(parent, data = {}) {
       super(parent, data);
       this.type = DECAYING_DAMAGE_COUNTER_TYPE;
-      this.dataSource = `flags.${MODULE_ID}.${DECAYING_DAMAGE_STACK_FLAG}`;
+      // StatusCounter 3.1 exposes an inherited getter instead of a writable field.
+      Object.defineProperty(this, "dataSource", {
+        configurable: true, value: `flags.${MODULE_ID}.${DECAYING_DAMAGE_STACK_FLAG}`
+      });
     }
 
     static get label() {
