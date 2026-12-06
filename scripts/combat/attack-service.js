@@ -6860,6 +6860,10 @@ export class CombatAttackService {
       || actor.uuid === attacker.actor?.uuid || !this.#attackDefenceFeat(actor, DEFENCE_FEATS[kind])
       || globalThis.MidiQOL?.checkIncapacitated?.(actor) || !this.canUseReaction(actor).canUse) return null;
 
+    const target = targets[0];
+    if (kind === INTERCEPTION_REACTION_KIND && target?.actor?.uuid !== actor.uuid
+      && (!token.disposition || target?.disposition !== token.disposition)) return null;
+
     const weapons = actor.items.contents.filter(item => isMeleeWeaponItem(item) && isEquippedItem(item) && getItemHeldHands(item).length > 0);
     const distance = to => this.#attackDefenceDistance(token, to);
     if (kind === SENTINEL_REACTION_KIND) {
@@ -6873,7 +6877,7 @@ export class CombatAttackService {
       return activities.length ? { actor, token, activities } : null;
     }
     const reach = Math.max(getNaturalReachFeet(actor), ...weapons.map(weapon => this.getMeleeReachFeet(weapon, { actor })));
-    if (!this.#hasInterceptionEquipment(actor, true) || distance(targets[0]) > reach
+    if (!this.#hasInterceptionEquipment(actor, true) || distance(target) > reach
       || globalThis.MidiQOL?.canSee?.(token.object ?? token, attacker.object ?? attacker) === false) return null;
     return { actor, token };
   }

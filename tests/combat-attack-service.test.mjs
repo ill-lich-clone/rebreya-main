@@ -4650,6 +4650,18 @@ test("Interception absorbs the maximum Hit Dice only once and leaves at least on
   assert.equal(h.guard.updateCalls.some(patch => Object.hasOwn(patch, "system.attributes.hp.value")), false);
 });
 
+test("Interception skips attacks against hostile and neutral targets", async t => {
+  const h = await defenceFixture(t, "perehvat");
+  for (const disposition of [-1, 0]) {
+    h.allyToken.disposition = disposition;
+    const packet = { damageDetail: [{ type: "slashing", value: 5 }] };
+    await h.service.applyMidiInterception(h.allyToken, { workflow: { ...h.workflow }, damageItem: packet });
+    assert.deepEqual(h.prompts, []);
+    assert.equal(packet.damageDetail[0].value, 5);
+  }
+  assert.equal(h.service.getReactionState(h.guard).usesRemaining, 1);
+});
+
 test("Interception uses one allowance across both MIDI damage batches", async t => {
   const h = await defenceFixture(t, "perehvat");
   h.guard.system.attributes.hd.max = 4;
