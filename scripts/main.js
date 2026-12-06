@@ -399,6 +399,7 @@ import { BardicInspirationCompatService } from "./combat/bardic-inspiration-comp
 import { registerBardicInspirationCommand, registerBladeFlourishCommand, registerBladeFlourishSpeedCommand } from "./infrastructure/foundry/bardic-inspiration-command.js?v=1.5.56";
 import { MOUNTED_TOGGLE_COMMAND, registerMountedToggleCommand, registerMountedChargeDamageCommand } from "./infrastructure/foundry/mounted-charge-command.js?v=1.5.58";
 import { registerClassCombatCommands } from "./infrastructure/foundry/class-combat-command.js?v=1.6.23";
+import { registerEliasConcentrationCommand, registerEliasConcentrationHooks } from "./combat/elias-concentration.js?v=1.6.35";
 import { RaceAutomationService, SOCKET_EVENT_RACE_AUTOMATION } from "./combat/race-automation-service.js?v=1.5.70";
 import { GrappleAutomationService, GRAPPLE_LINK_FLAG, getTwistedLinkForToken } from "./combat/grapple-automation-service.js?v=1.5.81";
 import { GrappleMacroService } from "./combat/grapple-macro-service.js?v=1.6.13";
@@ -3050,6 +3051,7 @@ export class RebreyaMainModule {
     registerMountedToggleCommand(this.socketCommandBus, this.combatAttackService);
     registerMountedChargeDamageCommand(this.socketCommandBus, this.combatAttackService);
     registerClassCombatCommands(this.socketCommandBus, this.fighterAutomationService, this.runeKnightAutomationService);
+    if (globalThis.game?.release?.generation >= 14 && globalThis.game.system?.id === "dnd5e") registerEliasConcentrationCommand(this.socketCommandBus);
     this.socketCommandBus.register(PERFORMER_APPLY_RESULT_COMMAND, {
       validate: isValidPerformerApplyResultPayload,
       authorize: (payload, { sender }) => traderActorIsOwnedByUser(
@@ -9009,6 +9011,7 @@ Hooks.once("ready", async () => {
 
   try {
     registerCombatHooks(moduleApi);
+    if (game.release?.generation >= 14 && game.system?.id === "dnd5e") registerEliasConcentrationHooks(moduleApi.socketCommandBus);
     Hooks.on("createItem", item => {
       void repairOwnedHardySpirit(item, game).catch(error => console.error(`${MODULE_ID} | Hardy Spirit item repair failed.`, error));
     });
