@@ -164,11 +164,54 @@ test("legacy installed curse resolves only by stable catalog id without overwrit
   assert.equal((await service.syncActor(actor)).tier, 1);
 });
 
+test("two active curses on one equipped item unlock the second tier independently", async () => {
+  const feat = makeItem("feat", { type: "feat", identifier: "pozhiratel-proklyatiy" });
+  const ring = makeItem("ring", { installed: ["first", "second", "material"] });
+  const first = makeItem("first", { upgrade: { type: "Проклятье", rank: 3 } });
+  const second = makeItem("second", { upgrade: { type: "Проклятие", rank: 5 } });
+  const material = makeItem("material", { upgrade: { type: "Материал", rank: 10 } });
+  const actor = makeActor([feat, ring, first, second, material], {
+    ring1: { itemId: "ring" }, ring2: { itemId: "ring" }
+  });
+  const service = new CurseEaterAutomationService();
+  const progress = await service.syncActor(actor);
+  assert.equal(progress.tier, 2);
+  assert.deepEqual(progress.usedItems.map(({ curseId, rarity }) => [curseId, rarity]), [["first", 1], ["second", 2]]);
+  assert.ok(managedEffects(actor)[0].changes.some((change) => change.key === "system.attributes.hp.bonuses.overall"));
+
+  ring.flags["rebreya-main"].itemUpgrades.installed.shift();
+  assert.equal((await service.syncActor(actor)).tier, 1);
+  delete actor.flags["rebreya-main"].heroDoll.slots.ring1;
+  delete actor.flags["rebreya-main"].heroDoll.slots.ring2;
+  assert.equal((await service.syncActor(actor)).tier, 0);
+  assert.equal(managedEffects(actor).length, 0);
+});
+
 test("curse ranks map to the five non-artifact rarity bands", () => {
   assert.deepEqual(
     [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(curseRankToRarity),
     [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
   );
+});
+
+test("direct cursed effects count only while active and resync when their curse status changes", async () => {
+  const feat = makeItem("feat", { type: "feat", identifier: "pozhiratel-proklyatiy" });
+  const actor = makeActor([feat], {});
+  const service = new CurseEaterAutomationService({ debounceMs: 0 });
+  const first = { id: "effect-a", name: "Hex", parent: actor, statuses: new Set(["cursed"]) };
+  const second = {
+    id: "effect-b", name: "Greater Hex", parent: actor, statuses: new Set(["cursed"]),
+    flags: { "rebreya-main": { rarity: "rare" } }, disabled: true
+  };
+  actor.effects.set(first.id, first);
+  actor.effects.set(second.id, second);
+  assert.equal((await service.syncActor(actor)).tier, 1);
+  second.disabled = false;
+  assert.equal((await service.handleActiveEffectChanged(second)).tier, 2);
+  first.statuses.clear();
+  assert.equal((await service.handleActiveEffectChanged(first, { statuses: [] })).tier, 1);
+  actor.effects.delete(second.id);
+  assert.equal((await service.handleActiveEffectChanged(second)).tier, 0);
 });
 
 test("only cursed parent items on the hero doll are collected", () => {

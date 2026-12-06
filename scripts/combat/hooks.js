@@ -438,6 +438,15 @@ export function registerCombatHooks(moduleApi) {
     Hooks.on("deleteItem", (item, options) => {
       service.handleItemChanged(item, options).catch(handleError);
     });
+    Hooks.on("createActiveEffect", (effect, options) => {
+      service.handleActiveEffectChanged(effect, null, options).catch(handleError);
+    });
+    Hooks.on("updateActiveEffect", (effect, changed, options) => {
+      service.handleActiveEffectChanged(effect, changed, options).catch(handleError);
+    });
+    Hooks.on("deleteActiveEffect", (effect, options) => {
+      service.handleActiveEffectChanged(effect, null, options).catch(handleError);
+    });
     Hooks.on("dnd5e.preUseActivity", (activity, usageConfig) => {
       try {
         return service.applyDnd5ePreUseActivity(activity, usageConfig);

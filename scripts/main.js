@@ -338,7 +338,7 @@ import {
   isValidStorageTokenCharacterPayload,
   storageCharacterTokenUuidForClaim
 } from "./data/storage-command-service.js?v=1.6.22";
-import { registerCombatHooks } from "./combat/hooks.js?v=1.6.25";
+import { registerCombatHooks } from "./combat/hooks.js?v=1.6.33";
 import { SandChildService } from "./combat/sand-child-service.js?v=1.6.16";
 import { SandChildPlacement } from "./ui/sand-child-placement.js?v=1.6.16";
 import { registerSandChildCommands } from "./infrastructure/foundry/sand-child-command.js?v=1.6.16";
@@ -362,7 +362,7 @@ import { ReactionQueueService } from "./combat/reaction-queue-service.js?v=1.6.0
 import { MidiReactionAdapter } from "./integrations/midi-reaction-adapter.js?v=1.6.2";
 import { LongRestPipelineService } from "./rest/long-rest-pipeline-service.js";
 import { RuneKnightAutomationService } from "./combat/rune-knight-automation-service.js?v=1.6.23";
-import { CurseEaterAutomationService } from "./combat/curse-eater-automation-service.js?v=1.5.61";
+import { CurseEaterAutomationService } from "./combat/curse-eater-automation-service.js?v=1.6.33";
 import { CurseUpgradeAutomationService } from "./combat/curse-upgrade-automation-service.js?v=1.5.101";
 import { registerCurseUpgradeSocketCommands } from "./integrations/curse-upgrade-socket.js?v=1.5.60";
 import { SpellAutomationService } from "./combat/spell-automation-service.js?v=1.5.61";

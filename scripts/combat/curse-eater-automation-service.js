@@ -83,14 +83,14 @@ function isCurseText(value) {
   return /проклят(?:ье|ие)/iu.test(String(value ?? ""));
 }
 
-function normalizeItemRarity(item) {
+function normalizeItemRarity(item, fallback = CURSE_EATER_RARITY.common) {
   const rawRarity = getProperty(item, "system.rarity")
     ?? readModuleFlag(item, "rarity")
     ?? "";
   const normalized = normalizeText(rawRarity).replace(/\s+/gu, " ");
   return ITEM_RARITY_BY_NAME.get(normalized)
     ?? ITEM_RARITY_BY_NAME.get(normalized.replace(/\s+/gu, ""))
-    ?? CURSE_EATER_RARITY.common;
+    ?? fallback;
 }
 
 function readUpgradeProfile(upgrade, upgradeCatalog = null) {
@@ -110,22 +110,22 @@ export function curseRankToRarity(rank) {
   return Math.floor((safeRank - 1) / 2);
 }
 
-export function getEffectiveCursedItemRarity(item, upgradeCatalog = null) {
-  const curseRarities = getInstalledUpgradeItems(item)
-    .map((upgrade) => readUpgradeProfile(upgrade, upgradeCatalog))
-    .filter((profile) => isCurseText(profile.type))
-    .map((profile) => curseRankToRarity(profile.rank));
-  return Math.max(normalizeItemRarity(item), ...curseRarities);
+function collectInstalledCurses(item, upgradeCatalog) {
+  return getInstalledUpgradeItems(item)
+    .map((upgrade) => ({ upgrade, profile: readUpgradeProfile(upgrade, upgradeCatalog) }))
+    .filter(({ profile }) => isCurseText(profile.type));
 }
 
-function isCursedItem(item, upgradeCatalog = null) {
+export function getEffectiveCursedItemRarity(item, upgradeCatalog = null) {
+  return Math.max(normalizeItemRarity(item), ...collectInstalledCurses(item, upgradeCatalog)
+    .map(({ profile }) => curseRankToRarity(profile.rank)));
+}
+
+function hasLegacyCurseDescription(item) {
   const description = getProperty(item, "system.description.value")
     ?? getProperty(item, "system.description")
     ?? "";
-  return isCurseText(description)
-    || getInstalledUpgradeItems(item)
-      .map((upgrade) => readUpgradeProfile(upgrade, upgradeCatalog))
-      .some((profile) => isCurseText(profile.type));
+  return isCurseText(description);
 }
 
 export function collectActiveCursedItems(actor, upgradeCatalog = null) {
@@ -135,22 +135,49 @@ export function collectActiveCursedItems(actor, upgradeCatalog = null) {
       .map((slot) => String(slot?.itemId ?? "").trim())
       .filter(Boolean)
   )];
-  const actorItems = collectionValues(actor?.items);
+  const actorItems = typeof actor?.items?.get === "function" ? [] : collectionValues(actor?.items);
 
   return itemIds
     .map((itemId) => actor?.items?.get?.(itemId)
       ?? actorItems.find((item) => String(item?.id ?? item?._id ?? "") === itemId)
       ?? null)
-    .filter((item) => item && isCursedItem(item, upgradeCatalog))
-    .map((item) => ({
-      itemId: String(item.id ?? item._id ?? ""),
-      itemName: String(item.name ?? ""),
-      rarity: getEffectiveCursedItemRarity(item, upgradeCatalog)
-    }))
+    .filter(Boolean)
+    .flatMap((item) => {
+      const source = {
+        itemId: documentId(item),
+        itemName: String(item.name ?? ""),
+        rarity: normalizeItemRarity(item)
+      };
+      const curses = collectInstalledCurses(item, upgradeCatalog);
+      if (!curses.length) return hasLegacyCurseDescription(item) ? [source] : [];
+      return curses.map(({ upgrade, profile }) => ({
+        ...source,
+        curseId: documentId(upgrade),
+        rarity: Math.max(source.rarity, curseRankToRarity(profile.rank))
+      }));
+    })
     .sort((left, right) => (
       (left.rarity - right.rarity)
       || left.itemId.localeCompare(right.itemId)
     ));
+}
+
+function hasCursedStatus(effect) {
+  return effect?.statuses?.has?.("cursed") ?? effect?.statuses?.includes?.("cursed") ?? false;
+}
+
+function collectActiveCurseEffects(actor) {
+  return collectionValues(actor?.effects)
+    .filter((effect) => hasCursedStatus(effect) && !effect.disabled && !effect.isSuppressed)
+    .map((effect) => {
+      const id = documentId(effect);
+      return {
+        itemId: id,
+        itemName: String(effect.name ?? ""),
+        curseId: id,
+        rarity: normalizeItemRarity(effect, CURSE_EATER_RARITY.uncommon)
+      };
+    });
 }
 
 export function calculateCurseEaterProgress(items = []) {
@@ -320,6 +347,7 @@ export function buildCurseEaterEffectData(progress = {}, abilityChoice = []) {
           usedItems: (Array.isArray(progress?.usedItems) ? progress.usedItems : []).map((item) => ({
             itemId: String(item?.itemId ?? ""),
             itemName: String(item?.itemName ?? ""),
+            ...(item?.curseId ? { curseId: String(item.curseId) } : {}),
             rarity: Number(item?.rarity ?? 0)
           }))
         }
@@ -433,6 +461,17 @@ export class CurseEaterAutomationService {
     return this.#scheduleActorSync(item?.actor ?? item?.parent ?? null);
   }
 
+  handleActiveEffectChanged(effect, changed = null, options = {}) {
+    const actor = effect?.parent;
+    if (options.rebreyaCurseEaterSync === true || actor?.type !== "character") return this.#scheduleActorSync(null);
+    const statusesChanged = changed && Object.hasOwn(changed, "statuses");
+    if (!hasCursedStatus(effect) && !statusesChanged) return this.#scheduleActorSync(null);
+    if (changed && !statusesChanged && !Object.keys(changed).some((key) => (
+      key === "name" || key === "disabled" || key === "flags" || key.startsWith("flags." + MODULE_ID + ".")
+    ))) return this.#scheduleActorSync(null);
+    return this.#scheduleActorSync(actor);
+  }
+
   async initialize() {
     const logger = this.options.logger ?? globalThis.console;
     for (const actor of collectionValues(globalThis.game?.actors)) {
@@ -471,7 +510,10 @@ export class CurseEaterAutomationService {
 
     const upgradeCatalog = hasFeat ? await this.options.getUpgradeCatalog?.() : null;
     const progress = hasFeat
-      ? calculateCurseEaterProgress(collectActiveCursedItems(actor, upgradeCatalog))
+      ? calculateCurseEaterProgress([
+        ...collectActiveCursedItems(actor, upgradeCatalog),
+        ...collectActiveCurseEffects(actor)
+      ])
       : emptyProgress;
     const managedEffects = collectionValues(actor.effects).filter(isManagedCurseEaterEffect);
     const previousTier = managedEffectTier(managedEffects[0]);
