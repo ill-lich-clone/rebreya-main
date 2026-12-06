@@ -427,6 +427,38 @@ test("variable-size race items leave character size to dnd5e advancement", async
   assert.equal(await applyFixedRaceSize(item), false);
 });
 
+test("player list rerenders resolve a group reference and reuse an unchanged launcher icon", () => {
+  const document = createFakeDocument();
+  const players = new FakeElement("div", document);
+  let geometryReads = 0;
+  players.getBoundingClientRect = () => {
+    geometryReads++;
+    return { top: 100, right: 220, height: 120 };
+  };
+  const observers = [];
+  const viewport = { innerHeight: 800, ResizeObserver: class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe(anchor) { this.anchor = anchor; }
+    disconnect() { this.anchor = null; }
+  } };
+  const moduleApi = {
+    getGroupContext: () => assert.fail("the launcher must avoid cloning full group state"),
+    groupContextService: { resolveReferenceForCurrentUser: () => ({ groupActor: { img: "group.webp" } }) }
+  };
+  const options = { viewport, deferPlacement: true };
+  ensurePlayerInventoryQuickButton(players, moduleApi, options);
+  const button = document.body.querySelector("[data-rebreya-player-inventory-button='true']");
+  const image = button.children[0];
+  ensurePlayerInventoryQuickButton(players, moduleApi, options);
+  assert.equal(image.src, "group.webp");
+  assert.equal(button.children[0], image);
+  assert.equal(geometryReads, 0);
+  assert.equal(observers.length, 1);
+  assert.equal(observers[0].anchor, players);
+  observers[0].callback();
+  assert.equal(geometryReads, 1);
+});
+
 test("player list inventory button shows and refreshes the active group token", async () => {
   const document = createFakeDocument();
   const playersElement = new FakeElement("div", document);

@@ -415,7 +415,8 @@ import {
   refreshPlayerInventoryQuickButton,
   registerSceneControlsHook,
   unregisterExternalPanelTool
-} from "./hooks.js?v=1.6.25";
+} from "./hooks.js?v=1.6.38";
+import { installChatDurationFormatter } from "./integrations/chat-duration-formatter.js?v=1.6.38";
 import {
   extendDnd5eItemTypes,
   registerDnd5eSheetExtensions,
@@ -492,7 +493,7 @@ import {
   SOCKET_EVENT_SET_SETTING_RESULT,
   handleSettingsUpdateSocketResponse,
   registerSettings
-} from "./settings.js?v=1.6.31";
+} from "./settings.js?v=1.6.38";
 import { buildLootgenChatContent, buildLootgenStatusContent, registerLootgenChatHooks } from "./ui/lootgen-chat.js?v=1.5.69";
 import { bringAppToFront, notifyUser, registerHandlebarsHelpers, rerenderApp } from "./ui.js";
 
@@ -8824,6 +8825,7 @@ Hooks.once("init", () => {
 
   try {
     registerSceneControlsHook();
+    installChatDurationFormatter();
   }
   catch (error) {
     console.error(`${MODULE_ID} | Failed to register scene controls hook.`, error);
