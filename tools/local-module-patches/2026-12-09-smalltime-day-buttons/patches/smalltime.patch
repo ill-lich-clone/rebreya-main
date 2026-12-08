@@ -1,0 +1,199 @@
+diff --git a/smalltime/module.json b/smalltime/module.json
+index 272102a..e6e8aa7 100644
+--- a/smalltime/module.json
++++ b/smalltime/module.json
+@@ -2,7 +2,7 @@
+     "id": "smalltime",
+     "title": "SmallTime",
+     "description": "A small module for displaying and controlling the current time of day.",
+-    "version": "2.0.5",
++    "version": "2.0.6",
+     "readme": "https://github.com/unsoluble/smalltime/blob/main/README.md",
+     "bugs": "https://github.com/unsoluble/smalltime/issues",
+     "changelog": "https://github.com/unsoluble/smalltime/releases",
+@@ -32,13 +32,13 @@
+         }
+     ],
+     "esmodules": [
+-        "scripts/smalltime-app-2.0.5.mjs"
++        "scripts/smalltime-app-2.0.6.mjs"
+     ],
+     "scripts": [
+         "scripts/draggabilly.min.js"
+     ],
+     "styles": [
+-        "styles/smalltime.css"
++        "styles/smalltime.css?v=2.0.6"
+     ],
+     "languages": [
+         {
+@@ -102,4 +102,4 @@
+             "path": "lang/cs.json"
+         }
+     ]
+-}
+\ No newline at end of file
++}
+diff --git a/smalltime/scripts/smalltime-app-2.0.6.mjs b/smalltime/scripts/smalltime-app-2.0.6.mjs
+new file mode 100644
+index 0000000..938b90b
+--- /dev/null
++++ b/smalltime/scripts/smalltime-app-2.0.6.mjs
+@@ -0,0 +1 @@
++import "./smalltime-app.mjs?v=2.0.6";
+diff --git a/smalltime/scripts/smalltime-app.mjs b/smalltime/scripts/smalltime-app.mjs
+index 966f820..a1a9558 100644
+--- a/smalltime/scripts/smalltime-app.mjs
++++ b/smalltime/scripts/smalltime-app.mjs
+@@ -936,7 +936,7 @@ class SmallTimeApp extends foundry.applications.api.HandlebarsApplicationMixin(f
+ 
+   static PARTS = {
+     app: {
+-      template: 'modules/smalltime/templates/smalltime.html',
++      template: 'modules/smalltime/templates/smalltime.html?v=2.0.6',
+     },
+   };
+ 
+@@ -991,6 +991,7 @@ class SmallTimeApp extends foundry.applications.api.HandlebarsApplicationMixin(f
+       hourString: SmallTimeApp.convertTimeIntegerToDisplay(this.currentTime).hours,
+       minuteString: SmallTimeApp.convertTimeIntegerToDisplay(this.currentTime).minutes,
+       dateString: game.settings.get('smalltime', 'current-date'),
++      canShiftDay: game.user.isGM,
+     };
+   }
+ 
+@@ -1015,10 +1016,13 @@ class SmallTimeApp extends foundry.applications.api.HandlebarsApplicationMixin(f
+ 
+   static applyDateTrayState(appElement, showDate) {
+     if (!appElement) return;
++    const hasDayControls = game.user.isGM && !appElement.classList.contains('clock-restricted');
++    appElement.classList.toggle('has-day-controls', hasDayControls);
++    const extraHeight = hasDayControls ? 24 : 0;
+     const dateDisplayElement = appElement.querySelector('#dateDisplay');
+     if (showDate) {
+       appElement.classList.add('show-date');
+-      appElement.style.height = '79px';
++      appElement.style.height = `${79 + extraHeight}px`;
+       if (dateDisplayElement) {
+         dateDisplayElement.style.display = 'block';
+         dateDisplayElement.style.visibility = 'visible';
+@@ -1026,7 +1030,7 @@ class SmallTimeApp extends foundry.applications.api.HandlebarsApplicationMixin(f
+       }
+     } else {
+       appElement.classList.remove('show-date');
+-      appElement.style.height = '58px';
++      appElement.style.height = `${58 + extraHeight}px`;
+       if (dateDisplayElement) {
+         dateDisplayElement.style.display = 'none';
+         dateDisplayElement.style.visibility = 'hidden';
+@@ -1159,6 +1163,18 @@ class SmallTimeApp extends foundry.applications.api.HandlebarsApplicationMixin(f
+     const increaseSmallEl = appElement.querySelector('#increase-small');
+     const increaseLargeEl = appElement.querySelector('#increase-large');
+ 
++    for (const [selector, direction] of [['#decrease-day', -1], ['#increase-day', 1]]) {
++      appElement.querySelector(selector)?.addEventListener('click', async (ev) => {
++        ev.preventDefault();
++        try {
++          await this.shiftDayToMorning(direction);
++        } catch (error) {
++          console.error('SmallTime: day change failed.', error);
++          ui.notifications.error('SmallTime: не удалось изменить день.');
++        }
++      });
++    }
++
+     // Handle cycling through the moon phases on Shift-clicks.
+     timeSliderEl?.addEventListener('click', async (ev) => {
+       if (ev.shiftKey && game.modules.get('smalltime').controlAuth) {
+@@ -1302,6 +1318,24 @@ class SmallTimeApp extends foundry.applications.api.HandlebarsApplicationMixin(f
+     });
+   }
+ 
++  // Move to the adjacent world date at exactly 10:00:00. Native hooks own date sync.
++  async shiftDayToMorning(direction) {
++    if (!game.user.isGM || (direction !== -1 && direction !== 1) || this._dayShiftPending) return false;
++    const worldTime = game.time.worldTime;
++    if (!Number.isFinite(worldTime)) return false;
++    const secondsOfDay = ((worldTime % 86400) + 86400) % 86400;
++    this._dayShiftPending = true;
++    const buttons = this.element.querySelectorAll('#dayControls button');
++    buttons.forEach(button => { button.disabled = true; });
++    try {
++      await game.time.advance(direction * 86400 + 36000 - secondsOfDay);
++      return true;
++    } finally {
++      this._dayShiftPending = false;
++      buttons.forEach(button => { button.disabled = false; });
++    }
++  }
++
+   // Functionality for increment/decrement buttons.
+   async timeRatchet(delta) {
+     let currentTime = Helpers.getWorldTimeAsDayTime();
+diff --git a/smalltime/styles/smalltime.css b/smalltime/styles/smalltime.css
+index bb115a0..010deb2 100644
+--- a/smalltime/styles/smalltime.css
++++ b/smalltime/styles/smalltime.css
+@@ -364,6 +364,43 @@
+   box-shadow: inset 0 6px 8px -6px rgba(0, 0, 0, 0.6), inset 0 -5px 8px -5px rgba(0, 0, 0, 0.5);
+ }
+ 
++#smalltime-app #dayControls {
++  position: absolute;
++  top: 48px;
++  width: 100%;
++  height: 24px;
++  display: flex;
++  justify-content: space-between;
++  gap: 8px;
++  padding: 2px 10px;
++  box-sizing: border-box;
++  background: #444;
++}
++
++#smalltime-app #dayControls button {
++  flex: 1;
++  min-height: 0;
++  height: 20px;
++  padding: 0 6px;
++  line-height: 18px;
++  font-size: 12px;
++  color: #efefe0;
++  background: linear-gradient(180deg, #505050, #3e3e3e);
++  border: 1px solid #555;
++  border-radius: 3px;
++  cursor: pointer;
++}
++
++#smalltime-app #dayControls button:disabled {
++  opacity: 0.5;
++  cursor: wait;
++}
++
++#smalltime-app.has-day-controls #dateDisplay {
++  top: 72px;
++}
++
++#smalltime-app.clock-restricted #dayControls,
+ #smalltime-app.clock-restricted #displayContainer {
+   display: none;
+ }
+diff --git a/smalltime/templates/smalltime.html b/smalltime/templates/smalltime.html
+index adf59b8..884dd84 100644
+--- a/smalltime/templates/smalltime.html
++++ b/smalltime/templates/smalltime.html
+@@ -20,6 +20,12 @@
+     <div id="increase-small" class="arrow arrow-right fas fa-angle-right"></div>
+     <div id="increase-large" class="arrow arrow-right fas fa-angle-double-right"></div>
+   </div>
++  {{#if canShiftDay}}
++  <div id="dayControls">
++    <button type="button" id="decrease-day" title="Вчера в 10:00" aria-label="Вчера в 10:00">&lt;&lt;&lt;</button>
++    <button type="button" id="increase-day" title="Завтра в 10:00" aria-label="Завтра в 10:00">&gt;&gt;&gt;</button>
++  </div>
++  {{/if}}
+   <div id="dateDisplay">{{dateString}}</div>
+   <div id="dragHandle"></div>
+-</form>
+\ No newline at end of file
++</form>

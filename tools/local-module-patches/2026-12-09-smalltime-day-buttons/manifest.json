@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "moduleId": "smalltime",
+  "moduleRoot": "D:\\FoundryVTT\\Data\\modules\\smalltime",
+  "beforeVersion": "2.0.5",
+  "afterVersion": "2.0.6",
+  "backupRoot": "C:\\Users\\ill_lich\\.codex\\backups\\smalltime-day-buttons-2026-12-09",
+  "patch": "patches/smalltime.patch",
+  "files": [
+    {
+      "path": "module.json",
+      "beforeSha256": "38333086d20a548d094122fd1971da7b7d1915dcaf69830da036b69b60085ebe",
+      "afterSha256": "b99220be43be85a7a30c9c502a9736d823aff801b8ee4105674ff0cdc99c15f2"
+    },
+    {
+      "path": "scripts/smalltime-app.mjs",
+      "beforeSha256": "341b0934b912c18f8961d17c6ba2dd73081c302322fa0333c876d9388098b0c7",
+      "afterSha256": "204377af71e80715f524d979fd1349f6d64269c73ddbb6421bd2f97485f3a037"
+    },
+    {
+      "path": "templates/smalltime.html",
+      "beforeSha256": "74ea5fa22743859bb073161886878072d53405c97d69345468c9ef6a81275d9a",
+      "afterSha256": "64ad01e3a330f1cf5d775c769963a2b3ecc7702f542d43d4da7cb43463036596"
+    },
+    {
+      "path": "styles/smalltime.css",
+      "beforeSha256": "54ffd73fe54393dc154a03e4e83f39f487624f944a9cd4db9f40417bce8c89c8",
+      "afterSha256": "f9d2fc42d912134e541de3d9b5a09e26f367ed0659f6d8347ba057d5aaf20bcb"
+    },
+    {
+      "path": "scripts/smalltime-app-2.0.6.mjs",
+      "beforeSha256": null,
+      "afterSha256": "af69c257a4ba18d8c852342c7f8dcfcf98e696931e06aa1c17e61609541ecbb0"
+    }
+  ]
+}
