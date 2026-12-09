@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') -Raw | ConvertFrom-Json
 $patch = Join-Path $PSScriptRoot $manifest.patch
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
-$testRoot = Join-Path $repoRoot '.superpowers/sdd/2026-12-09-smalltime-day-buttons/roundtrip'
+$testRoot = Join-Path $repoRoot '.superpowers/sdd/2026-12-09-smalltime-template-fix/roundtrip'
 if (Test-Path -LiteralPath $testRoot) { throw "Disposable test directory already exists: $testRoot" }
 
 function Assert-Hash($path, $expected) {
@@ -40,4 +40,5 @@ foreach ($reverse in @($false, $true)) {
     Assert-Hash (Join-Path $testRoot "smalltime/$($file.path)") $expected
   }
 }
-Write-Output 'Installed hashes and backups verified; forward/reverse patch: 5 after / 4 before SHA-256 matches; new loader removed by reverse.'
+$beforeCount = @($manifest.files | Where-Object { $null -ne $_.beforeSha256 }).Count
+Write-Output "Installed hashes and backups verified; forward/reverse patch: $($manifest.files.Count) after / $beforeCount before SHA-256 matches; new files removed by reverse."

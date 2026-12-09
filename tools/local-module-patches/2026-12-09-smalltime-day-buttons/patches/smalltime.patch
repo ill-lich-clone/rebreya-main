@@ -1,5 +1,5 @@
 diff --git a/smalltime/module.json b/smalltime/module.json
-index 272102a..e6e8aa7 100644
+index 272102a..3c329ec 100644
 --- a/smalltime/module.json
 +++ b/smalltime/module.json
 @@ -2,7 +2,7 @@
@@ -7,7 +7,7 @@ index 272102a..e6e8aa7 100644
      "title": "SmallTime",
      "description": "A small module for displaying and controlling the current time of day.",
 -    "version": "2.0.5",
-+    "version": "2.0.6",
++    "version": "2.0.7",
      "readme": "https://github.com/unsoluble/smalltime/blob/main/README.md",
      "bugs": "https://github.com/unsoluble/smalltime/issues",
      "changelog": "https://github.com/unsoluble/smalltime/releases",
@@ -16,14 +16,14 @@ index 272102a..e6e8aa7 100644
      ],
      "esmodules": [
 -        "scripts/smalltime-app-2.0.5.mjs"
-+        "scripts/smalltime-app-2.0.6.mjs"
++        "scripts/smalltime-app-2.0.7.mjs"
      ],
      "scripts": [
          "scripts/draggabilly.min.js"
      ],
      "styles": [
 -        "styles/smalltime.css"
-+        "styles/smalltime.css?v=2.0.6"
++        "styles/smalltime.css?v=2.0.7"
      ],
      "languages": [
          {
@@ -34,15 +34,15 @@ index 272102a..e6e8aa7 100644
 -}
 \ No newline at end of file
 +}
-diff --git a/smalltime/scripts/smalltime-app-2.0.6.mjs b/smalltime/scripts/smalltime-app-2.0.6.mjs
+diff --git a/smalltime/scripts/smalltime-app-2.0.7.mjs b/smalltime/scripts/smalltime-app-2.0.7.mjs
 new file mode 100644
-index 0000000..938b90b
+index 0000000..983fb25
 --- /dev/null
-+++ b/smalltime/scripts/smalltime-app-2.0.6.mjs
++++ b/smalltime/scripts/smalltime-app-2.0.7.mjs
 @@ -0,0 +1 @@
-+import "./smalltime-app.mjs?v=2.0.6";
++import "./smalltime-app.mjs?v=2.0.7";
 diff --git a/smalltime/scripts/smalltime-app.mjs b/smalltime/scripts/smalltime-app.mjs
-index 966f820..a1a9558 100644
+index 966f820..eca4013 100644
 --- a/smalltime/scripts/smalltime-app.mjs
 +++ b/smalltime/scripts/smalltime-app.mjs
 @@ -936,7 +936,7 @@ class SmallTimeApp extends foundry.applications.api.HandlebarsApplicationMixin(f
@@ -50,7 +50,7 @@ index 966f820..a1a9558 100644
    static PARTS = {
      app: {
 -      template: 'modules/smalltime/templates/smalltime.html',
-+      template: 'modules/smalltime/templates/smalltime.html?v=2.0.6',
++      template: 'modules/smalltime/templates/smalltime-2.0.7.html',
      },
    };
  
@@ -178,6 +178,43 @@ index bb115a0..010deb2 100644
  #smalltime-app.clock-restricted #displayContainer {
    display: none;
  }
+diff --git a/smalltime/templates/smalltime-2.0.7.html b/smalltime/templates/smalltime-2.0.7.html
+new file mode 100644
+index 0000000..884dd84
+--- /dev/null
++++ b/smalltime/templates/smalltime-2.0.7.html
+@@ -0,0 +1,31 @@
++<form class="flexcol">
++  <div id="slideContainer">
++    <input id="timeSlider" class="slider sun"
++      type="range" min="0" max="1440" step="30" value="{{timeValue}}"
++      name="timeSlider"/>
++    <div class="darkness-select"></div>
++  </div>
++  <div id="displayContainer">
++    <div id="decrease-large" class="arrow arrow-left fas fa-angle-double-left"></div>
++    <div id="decrease-small" class="arrow arrow-left fas fa-angle-left"></div>
++    <div id="timeDisplay">
++      <span id="hourString">{{hourString}}</span>
++      <span class="timeSeparator">:</span>
++      <span id="minuteString">{{minuteString}}</span>
++      <span id="secondsSpan">
++        <span class="timeSeparator">:</span>
++        <span id="secondString"></span>
++      </span>
++    </div>
++    <div id="increase-small" class="arrow arrow-right fas fa-angle-right"></div>
++    <div id="increase-large" class="arrow arrow-right fas fa-angle-double-right"></div>
++  </div>
++  {{#if canShiftDay}}
++  <div id="dayControls">
++    <button type="button" id="decrease-day" title="Вчера в 10:00" aria-label="Вчера в 10:00">&lt;&lt;&lt;</button>
++    <button type="button" id="increase-day" title="Завтра в 10:00" aria-label="Завтра в 10:00">&gt;&gt;&gt;</button>
++  </div>
++  {{/if}}
++  <div id="dateDisplay">{{dateString}}</div>
++  <div id="dragHandle"></div>
++</form>
 diff --git a/smalltime/templates/smalltime.html b/smalltime/templates/smalltime.html
 index adf59b8..884dd84 100644
 --- a/smalltime/templates/smalltime.html

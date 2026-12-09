@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 
@@ -72,6 +73,35 @@ function fixture({ now = 28800, gm = true, clockAuth = true, controlAuth = gm, a
   module.myApp = app;
   return { app, Class, sandbox, nodes, appElement, writes, visuals, sockets, errors };
 }
+
+test('SmallTime template is an existing filesystem path with a supported Foundry extension', () => {
+  const f = fixture();
+  const template = f.Class.PARTS.app.template;
+  assert.ok(['.handlebars', '.hbs', '.html'].includes(path.extname(template)), template);
+  const dataRoot = path.resolve(root, '../..');
+  assert.ok(readFileSync(path.join(dataRoot, template), 'utf8').trim());
+});
+
+const foundryAppRoot = process.env.FOUNDRY_APP_ROOT ?? 'D:/FoundryVTT/Foundry Virtual Tabletop/resources/app';
+const filesSourcePath = path.join(foundryAppRoot, 'dist/files/files.mjs');
+test('installed Foundry server Files.loadTemplate accepts the actual SmallTime PARTS template', { skip: !existsSync(filesSourcePath) }, () => {
+  const server = readFileSync(filesSourcePath, 'utf8');
+  const loadStart = server.indexOf('static loadTemplate(');
+  const loadEnd = server.indexOf('static parseWildcardPath(', loadStart);
+  const containedStart = server.indexOf('static isPathContained(');
+  const containedEnd = server.indexOf('static safeRealPath(', containedStart);
+  assert.ok(loadStart >= 0 && loadEnd > loadStart && containedStart >= 0 && containedEnd > containedStart);
+  const sandbox = {
+    fs: { readFileSync }, path,
+    paths: { data: path.resolve(root, '../..'), root: foundryAppRoot },
+    HTML_FILE_EXTENSIONS: { handlebars: true, hbs: true, html: true }
+  };
+  // Run the installed server methods unchanged, with real filesystem reads.
+  runInNewContext(`class Files { ${server.slice(loadStart, loadEnd)} ${server.slice(containedStart, containedEnd)} } globalThis.Files = Files;`, sandbox);
+  const loaded = sandbox.Files.loadTemplate(fixture().Class.PARTS.app.template);
+  assert.equal(loaded.success, true, loaded.error);
+  assert.ok(loaded.html.trim());
+});
 
 // These literals catch ±24h-only jumps, nearest-10AM logic, reversed arrows,
 // truncating seconds, and negative-world-time modulo errors.
