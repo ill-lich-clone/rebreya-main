@@ -5354,7 +5354,6 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
         },
         craft: {
           ...craftSnapshot,
-          expeditionGroupId: globalThis.game?.user?.isGM && inventorySnapshot.actor?.type === "group" ? inventoryActorId : "",
           crafters: (craftSnapshot.crafters ?? []).map((entry) => ({
             ...entry,
             selected: entry.actorId === this.craftCrafterActorId
@@ -7072,9 +7071,6 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const craftDowntime = element.querySelector(".rm-craft-downtime");
     craftDowntime?.addEventListener("toggle", () => { this.craftDowntimeOpen = craftDowntime.open; }, listenerOptions);
     const craftPanel = element.querySelector("[data-craft-order-panel]");
-    element.querySelector("[data-action='expedition-recipe-book']")?.addEventListener("click", event => {
-      this.moduleApi.openExpeditionRecipeBook({groupActorId:event.currentTarget.dataset.groupId}).catch(error => ui.notifications.error(error.message));
-    }, listenerOptions);
     if (craftPanel && this.moduleApi.getCraftOrderOptions) {
       this.craftingView ??= new InventoryCraftingView(this.moduleApi);
       void this.craftingView.bind(craftPanel, listenerOptions).catch((error) => {
