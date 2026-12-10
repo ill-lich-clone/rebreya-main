@@ -3,7 +3,7 @@ import {
   MODULE_ID,
   SETTINGS_KEYS
 } from "../constants.js";
-import { DurableMutationJournal } from "../application/durable-mutation-journal.js?v=1.4.249-item-instances";
+import { DurableMutationJournal } from "../application/durable-mutation-journal.js?v=1.6.40";
 import { WorldMutationCoordinator } from "../application/world-mutation-coordinator.js";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import { formatDurabilityItemName } from "./durability-item-presentation.js?v=1.4.200-storage-broken-presentation";

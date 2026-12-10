@@ -620,7 +620,12 @@
 
     {{#if tabs.isCraft}}
       <section class="rm-panel rm-panel--full rm-panel--compact rm-craft-tab-panel">
-        <div class="rm-panel__header rm-panel__header--compact"><h3>Крафт</h3></div>
+        <div class="rm-panel__header rm-panel__header--compact">
+          <h3>Крафт</h3>
+          {{#if craft.expeditionGroupId}}
+            <button type="button" class="rm-button" data-action="expedition-recipe-book" data-group-id="{{craft.expeditionGroupId}}"><i class="fa-solid fa-book-open"></i> Книга рецептов экспедиции</button>
+          {{/if}}
+        </div>
         <div data-craft-order-panel aria-live="polite"></div>
 
         {{#if craft.hasDowntime}}

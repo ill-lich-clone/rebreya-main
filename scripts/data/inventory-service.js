@@ -34,7 +34,7 @@ import {
   normalizeGroupTransportState,
   resolveGroupMemberActor
 } from "./group-context-service.js?v=1.5.90";
-import { DurableMutationJournal } from "../application/durable-mutation-journal.js?v=1.4.249-item-instances";
+import { DurableMutationJournal } from "../application/durable-mutation-journal.js?v=1.6.40";
 import { WorldMutationCoordinator } from "../application/world-mutation-coordinator.js";
 import { finiteNumber as toNumber } from "../shared/foundry-values.js";
 import { buildActorInventoryWeightSnapshot, buildInventoryStorageProfile } from "./inventory-weight.js?v=1.5.94";
@@ -273,6 +273,12 @@ function normalizeInventoryMutationJournal(value) {
       ? foundry.utils.deepClone(value.records)
       : []
   };
+}
+
+function retainExpeditionCraftReceipt(record) {
+  if (typeof record.id !== "string" || !record.id.startsWith("expedition-craft:")) return false;
+  const pending = game.actors?.get(record.groupId ?? record.groupActorId)?.getFlag(MODULE_ID,"expeditionCraftPending");
+  return Boolean(pending && (record.id === `${pending.id}:materials` || record.id === `${pending.id}:output`));
 }
 
 function inventoryQuantitiesMatch(left, right, itemData = null) {
@@ -2027,7 +2033,8 @@ export class InventoryService {
     this.mutationJournal = new DurableMutationJournal({
       readState: () => game.settings.get(MODULE_ID, SETTINGS_KEYS.INVENTORY_MUTATION_JOURNAL),
       writeState: (state) => game.settings.set(MODULE_ID, SETTINGS_KEYS.INVENTORY_MUTATION_JOURNAL, state),
-      normalizeState: normalizeInventoryMutationJournal
+      normalizeState: normalizeInventoryMutationJournal,
+      retainTerminal: retainExpeditionCraftReceipt
     });
     this.simpleMutationFingerprints = new Map();
     this.simpleIngressExecutions = new Map();
@@ -2545,7 +2552,7 @@ export class InventoryService {
       const items = this.#findMaterialInventoryItems(actor, resource.sourceId)
         .filter((item) => !pinned || readInventoryItemUnitWeight(item.toObject()) === unitWeight);
       if (!items.length) {
-        throw new Error(`Craft material '${resource.sourceId}' was not found in party inventory.`);
+        throw Object.assign(new Error(`Craft material '${resource.sourceId}' was not found in party inventory.`),{code:"craft-stock-shortage"});
       }
       let remaining = roundStockQuantity(resource.quantity);
       const pendingComponents = resource.components.map((component) => foundry.utils.deepClone(component));
@@ -2587,7 +2594,7 @@ export class InventoryService {
         remaining = roundStockQuantity(remaining - quantity);
       }
       if (remaining > 0) {
-        throw new Error(`Not enough craft material '${resource.sourceId}' in party inventory.`);
+        throw Object.assign(new Error(`Not enough craft material '${resource.sourceId}' in party inventory.`),{code:"craft-stock-shortage"});
       }
     }
     if (request.currencyCopper) receipts.push(this.#craftCurrencyReceipt(actor, -request.currencyCopper));
@@ -5406,7 +5413,7 @@ export class InventoryService {
     return withInventoryItemQuantity({
       name: material.name,
       type: "loot",
-      img: "icons/commodities/materials/slime-thick-blue.webp",
+      img: material.img || "icons/commodities/materials/slime-thick-blue.webp",
       system: {
         description: {
           value: material.description ? `<p>${foundry.utils.escapeHTML(material.description)}</p>` : "",

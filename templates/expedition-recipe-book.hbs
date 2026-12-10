@@ -1,0 +1,40 @@
+<section class="rm-panel rm-panel--compact">
+  <header class="rm-panel__header rm-panel__header--compact"><h3>{{groupName}}</h3></header>
+  {{#if actor}}
+    <div class="rm-craft-toolbar">
+      <label class="rm-field">Кто крафтит
+        <select name="crafter" {{#if pending}}disabled{{/if}}>
+          {{#each members}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}
+        </select>
+      </label>
+      <p><strong>{{actor.spent}} / {{actor.limit}}</strong> энергии <small>(1 ед. = 30 мин)</small></p>
+    </div>
+    <details>
+      <summary>Настроить энергию</summary>
+      <div class="rm-craft-toolbar">
+        <label class="rm-field">Норма <input type="number" name="energyLimit" value="{{actor.limit}}" min="1" step="1" {{#if pending}}disabled{{/if}}></label>
+        <button type="button" data-action="setLimit" {{#if pending}}disabled{{/if}}>Сохранить норму</button>
+        <button type="button" data-action="reset" {{#if pending}}disabled{{/if}}>Обнулить расход</button>
+      </div>
+    </details>
+  {{else}}
+    <p>В группе нет персонажей.</p>
+  {{/if}}
+  {{#if pending}}
+    <p>Начат рецепт «{{pending.name}}». <button type="button" data-action="resume">Завершить</button></p>
+  {{/if}}
+  <table>
+    <thead><tr><th>Рецепт</th><th>Материалы</th><th>Энергия</th><th></th></tr></thead>
+    <tbody>
+      {{#each recipes}}
+        <tr>
+          <th scope="row">{{name}} {{#if quantity}}× {{quantity}}{{/if}}</th>
+          <td>{{ingredients}}</td><td>+{{energy}}</td>
+          <td><button type="button" class="rm-button rm-button--primary" data-action="craft" data-recipe="{{id}}" aria-label="Скрафтить · {{name}}" {{#if blocked}}disabled{{/if}}>Скрафтить</button></td>
+        </tr>
+      {{/each}}
+    </tbody>
+  </table>
+  {{#if camp.occupied}}<p>Текущий гекс уже укреплён.</p>{{else}}{{#unless camp}}<p>Стоянку можно укрепить на гексе группы на сцене путешествия.</p>{{/unless}}{{/if}}
+  <p aria-live="polite">{{status}}</p>
+</section>

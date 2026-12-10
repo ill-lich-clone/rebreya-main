@@ -1,5 +1,6 @@
 ﻿import { BUILTIN_DATA_PATH, DATA_SOURCE_MODES, MODULE_ID, SETTINGS_KEYS } from "../constants.js";
 import { normalizeEconomyDataset } from "./normalizer.js?v=1.6.30";
+import { addExpeditionMaterials } from "./expedition-materials.js?v=1.6.40";
 import { getRebreyaCraftToolFamily } from "./rebreya-tool-proficiencies.js?v=1.6.29";
 
 export function expandRankedTools(gear = [], rankPrices = []) {
@@ -237,7 +238,7 @@ async function loadFromBasePath(basePath) {
     regions,
     cities,
     reference,
-    materials: Array.isArray(materials) ? materials : [],
+    materials: addExpeditionMaterials(materials),
     gear: expandRankedTools(mergeGearCatalogExtensions(gear, { implants, upgrades }), toolRanks ?? []),
     alchemyProducts: Array.isArray(alchemyProducts) ? alchemyProducts : [],
     source: {

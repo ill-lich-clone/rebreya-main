@@ -69,12 +69,14 @@ export class DurableMutationJournal {
   #limit;
   #normalizeState;
   #readState;
+  #retainTerminal;
   #writeState;
 
   constructor({
     readState,
     writeState,
     normalizeState = defaultNormalizeState,
+    retainTerminal = () => false,
     limit = DEFAULT_TERMINAL_MUTATION_LIMIT,
     coordinator = new WorldMutationCoordinator()
   } = {}) {
@@ -92,6 +94,7 @@ export class DurableMutationJournal {
     }
 
     this.#readState = readState;
+    this.#retainTerminal = retainTerminal;
     this.#writeState = writeState;
     this.#normalizeState = normalizeState;
     this.#limit = limit;
@@ -278,10 +281,19 @@ export class DurableMutationJournal {
     records.push(clone(nextRecord));
 
     const nonterminal = records.filter((record) => record?.terminal !== true);
-    const terminal = records.filter((record) => record?.terminal === true).slice(-this.#limit);
+    const terminal = [];
+    let remaining = this.#limit;
+    for (const record of records.toReversed()) {
+      if (record?.terminal !== true) continue;
+      if (this.#retainTerminal(record)) terminal.push(record);
+      else if (remaining > 0) {
+        remaining--;
+        terminal.push(record);
+      }
+    }
     return {
       ...clone(state),
-      records: [...nonterminal, ...terminal]
+      records: [...nonterminal, ...terminal.reverse()]
     };
   }
 

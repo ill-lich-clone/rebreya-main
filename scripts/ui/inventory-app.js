@@ -19,7 +19,7 @@ import {
 } from "../data/inventory-folder-tree.js?v=1.6.1";
 import { inventoryWeightToPounds } from "../data/inventory-weight.js?v=1.5.94";
 import { normalizeInventoryAcquisitionHistory } from "../data/inventory-acquisition-history.js?v=1.4.318";
-import { buildPartyInventoryItemDragData } from "../integrations/inventory-sync.js?v=1.6.26";
+import { buildPartyInventoryItemDragData } from "../integrations/inventory-sync.js?v=1.6.40";
 import { promptStorageTransferQuantity } from "./storage-transfer-ui.js?v=1.5.10";
 import {
   INVENTORY_INGRESS_RULE_FIELD_DEFINITIONS,
@@ -5354,6 +5354,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
         },
         craft: {
           ...craftSnapshot,
+          expeditionGroupId: globalThis.game?.user?.isGM && inventorySnapshot.actor?.type === "group" ? inventoryActorId : "",
           crafters: (craftSnapshot.crafters ?? []).map((entry) => ({
             ...entry,
             selected: entry.actorId === this.craftCrafterActorId
@@ -7071,6 +7072,9 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const craftDowntime = element.querySelector(".rm-craft-downtime");
     craftDowntime?.addEventListener("toggle", () => { this.craftDowntimeOpen = craftDowntime.open; }, listenerOptions);
     const craftPanel = element.querySelector("[data-craft-order-panel]");
+    element.querySelector("[data-action='expedition-recipe-book']")?.addEventListener("click", event => {
+      this.moduleApi.openExpeditionRecipeBook({groupActorId:event.currentTarget.dataset.groupId}).catch(error => ui.notifications.error(error.message));
+    }, listenerOptions);
     if (craftPanel && this.moduleApi.getCraftOrderOptions) {
       this.craftingView ??= new InventoryCraftingView(this.moduleApi);
       void this.craftingView.bind(craftPanel, listenerOptions).catch((error) => {
