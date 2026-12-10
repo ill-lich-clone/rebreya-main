@@ -2,7 +2,6 @@ import { MODULE_ID } from "../constants.js";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import { WorldMutationCoordinator } from "./world-mutation-coordinator.js";
 
-const JOURNEY = "rebreya-astral-sea";
 const PENDING = "expeditionCraftPending";
 const ENERGY = "expeditionCraftEnergy";
 const FORTIFICATIONS = "expeditionFortifications";
@@ -12,9 +11,7 @@ const recipes = [
   {id:"plate", name:"Пластина", needs:[["expedition-scrap","Металлолом",2]], output:"expedition-plate", quantity:1, energy:2},
   {id:"bolts", name:"Болты", needs:[["expedition-plate","Пластина",1]], output:"expedition-bolts", quantity:4, energy:1},
   {id:"patch", name:"Ремонтная заплата", needs:[["expedition-rubber","Резина",1],["tkan","Ткань",1]], output:"expedition-patch", quantity:1, energy:1},
-  {id:"traction", name:"Настил под колёса", needs:[["derevo","Дерево",2]], output:"expedition-traction", quantity:1, energy:2},
-  {id:"crate", name:"Грузовой ящик", needs:[["derevo","Дерево",2],["expedition-bolts","Болты",2]], output:"expedition-crate", quantity:1, energy:2},
-  {id:"fortification", name:"Укрепить стоянку", needs:[["kamen","Камень",3],["derevo","Дерево",1]], energy:4}
+  {id:"crate", name:"Грузовой ящик", needs:[["derevo","Дерево",2],["expedition-bolts","Болты",2]], output:"expedition-crate", quantity:1, energy:2}
 ];
 
 function requireGM() {
@@ -24,16 +21,6 @@ function requireGM() {
 function readEnergy(actor) {
   const energy = actor.getFlag(MODULE_ID,ENERGY) ?? {};
   return {spent:energy.spent ?? 0,limit:energy.limit ?? 16,receipts:energy.receipts ?? {}};
-}
-
-function campAt(sceneId, groupId) {
-  const scene = game.scenes?.get(sceneId);
-  const journey = scene?.getFlag(JOURNEY,"journey");
-  const token = journey?.group === groupId && scene.tokens?.get(journey.token);
-  if (!token || !scene.grid?.isHexagonal) return null;
-  const {i,j} = scene.grid.getOffset(token.getCenterPoint());
-  const cell = `${i}:${j}`;
-  return {sceneId, cell, occupied:Boolean(scene.getFlag(MODULE_ID,FORTIFICATIONS)?.[groupId]?.[cell])};
 }
 
 async function write(document, patch) {
@@ -54,7 +41,7 @@ export class ExpeditionCraftingService {
     return {...context,members:context.members.filter(actor => actor.type === "character")};
   }
 
-  snapshot(groupId, sceneId) {
+  snapshot(groupId) {
     const {groupActor,members} = this.#context(groupId);
     return {
       groupName:groupActor.name,
@@ -63,7 +50,6 @@ export class ExpeditionCraftingService {
         return {id:actor.id,name:actor.name,spent,limit};
       }),
       recipes:structuredClone(recipes),
-      camp:campAt(sceneId,groupId),
       pending:groupActor.getFlag(MODULE_ID,PENDING) ?? null
     };
   }
@@ -80,7 +66,7 @@ export class ExpeditionCraftingService {
     });
   }
 
-  craft({groupId,actorId,recipeId,sceneId,resume = false}) {
+  craft({groupId,actorId,recipeId,resume = false}) {
     return this.#queue.run("expedition-craft", async () => {
       const {groupActor,members} = this.#context(groupId);
       let order = groupActor.getFlag(MODULE_ID,PENDING);
@@ -91,14 +77,12 @@ export class ExpeditionCraftingService {
       if (!order) {
         const recipe = recipes.find(entry => entry.id === recipeId);
         if (!recipe) throw Error("Рецепт недоступен.");
-        const output = recipe.output && {sourceType:"material",sourceId:recipe.output,quantity:recipe.quantity};
-        const camp = output ? null : campAt(sceneId,groupId);
-        if (!output && (!camp || camp.occupied)) throw Error("Нужен гекс группы без укрепления на сцене путешествия.");
-        order = {id:`expedition-craft:${foundry.utils.randomID()}`,actorId,name:recipe.name,energy:recipe.energy,output:output || null,camp,
+        const output = {sourceType:"material",sourceId:recipe.output,quantity:recipe.quantity};
+        order = {id:`expedition-craft:${foundry.utils.randomID()}`,actorId,name:recipe.name,energy:recipe.energy,output,
           ingredients:recipe.needs.map(([materialId,,quantity]) => ({materialId,quantity}))};
         if (!(await stock.getCraftResourceAvailability({groupId,ingredients:order.ingredients})).sufficient)
           throw Error("На складе группы не хватает материалов.");
-        if (output) await stock.buildLootgenItemData(output);
+        await stock.buildLootgenItemData(output);
         requireGM();
         await write(groupActor,{[flagPath(PENDING)]:order});
       }
@@ -117,7 +101,7 @@ export class ExpeditionCraftingService {
         }
         requireGM();
         if (order.output) await stock.addLootgenRowToInventoryOnce(order.output,`${order.id}:output`,{groupActorId:groupId});
-        else if (origin.getFlag(MODULE_ID,FORTIFICATIONS)?.[groupId]?.[order.camp.cell] !== order.id) {
+        else if (order.camp && origin.getFlag(MODULE_ID,FORTIFICATIONS)?.[groupId]?.[order.camp.cell] !== order.id) {
           await write(origin,{[flagPath(`${FORTIFICATIONS}.${groupId}.${order.camp.cell}`)]:order.id});
         }
         requireGM();

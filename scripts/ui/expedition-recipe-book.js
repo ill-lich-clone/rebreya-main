@@ -25,17 +25,17 @@ export class ExpeditionRecipeBook extends HandlebarsApplicationMixin(Application
   }
 
   selection() {
-    return {groupId:this.groupId,sceneId:this.sceneId,actorId:this.actorId};
+    return {groupId:this.groupId,actorId:this.actorId};
   }
 
   async _prepareContext() {
-    const view = this.service.snapshot(this.groupId,this.sceneId);
+    const view = this.service.snapshot(this.groupId);
     const actor = view.members.find(member => member.id === this.actorId) ?? view.members[0];
     this.actorId = actor?.id;
     return {...view,actor,status:this.status,
       members:view.members.map(member => ({...member,selected:member.id === this.actorId})),
       recipes:view.recipes.map(recipe => ({...recipe,ingredients:recipe.needs.map(([,name,qty]) => `${name} × ${qty}`).join(" + "),
-        blocked:!actor || Boolean(view.pending) || (!recipe.output && (!view.camp || view.camp.occupied))}))};
+        blocked:!actor || Boolean(view.pending)}))};
   }
 
   _onRender(context,options) {

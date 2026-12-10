@@ -90,36 +90,44 @@ test("a lost grant response and a failed journal cleanup can both be retried wit
   assert.equal(service.snapshot(group.id).pending,null);
 });
 
-test("the starter catalog is usable and a fortification stays on the group's hex", async () => {
+test("only the four remaining recipes can be started", async () => {
   const {service,group,actor,state} = fixture();
-  const scene = document("island","scene");
-  const originalFlag = scene.getFlag;
-  scene.getFlag = (scope,key) => scope === "rebreya-astral-sea" ? {group:group.id,token:"truck"} : originalFlag(scope,key);
-  scene.grid = {isHexagonal:true,getOffset:() => ({i:2,j:3})};
-  scene.tokens = new Map([["truck",{getCenterPoint:() => ({x:100,y:100})}]]);
-  game.scenes.set(scene.id,scene);
   const baseCatalog = JSON.parse(await readFile(new URL("../data/materials.json",import.meta.url),"utf8"));
   const catalog = addExpeditionMaterials(baseCatalog);
   for (const item of catalog.slice(baseCatalog.length)) {
     await access(new URL(`../${item.img.replace("modules/rebreya-main/","")}`,import.meta.url));
   }
   const ids = new Set(catalog.map(item => item.id));
-  const view = service.snapshot(group.id,scene.id);
-  assert.equal(view.recipes.length,6);
+  const view = service.snapshot(group.id);
+  assert.deepEqual(view.recipes.map(recipe => recipe.id),["plate","bolts","patch","crate"]);
   for(const recipe of view.recipes) {
     assert.ok(recipe.needs.every(([id]) => ids.has(id)));
-    if(recipe.output) assert.ok(ids.has(recipe.output));
+    assert.ok(ids.has(recipe.output));
   }
+  for (const recipeId of ["traction","fortification"]) {
+    await assert.rejects(service.craft({groupId:group.id,actorId:actor.id,recipeId}),/Рецепт недоступен/);
+  }
+  assert.equal(state.stock,4);
+  assert.equal(service.snapshot(group.id).members[0].spent,0);
+});
+
+test("an already pending fortification can settle at its saved hex", async () => {
+  const {service,group,actor,state} = fixture();
+  const scene = document("island","scene");
+  game.scenes.set(scene.id,scene);
   await service.updateEnergy({groupId:group.id,actorId:actor.id,limit:20});
-  const order = {groupId:group.id,actorId:actor.id,sceneId:scene.id,recipeId:"fortification"};
-  await service.craft(order);
+  await group.update({"flags.rebreya-main.expeditionCraftPending":{
+    id:"expedition-craft:legacy",actorId:actor.id,name:"Укрепить стоянку",energy:4,
+    camp:{sceneId:scene.id,cell:"2:3"},output:null,
+    ingredients:[{materialId:"kamen",quantity:3},{materialId:"derevo",quantity:1}]
+  }});
+  await service.craft({groupId:group.id,resume:true});
   assert.ok(scene.getFlag("rebreya-main","expeditionFortifications")[group.id]["2:3"]);
   assert.equal(state.output,0);
-  assert.deepEqual(service.snapshot(group.id,scene.id).members[0],{id:actor.id,name:actor.name,spent:4,limit:20});
-  await assert.rejects(service.craft(order),/без укрепления/);
+  assert.deepEqual(service.snapshot(group.id).members[0],{id:actor.id,name:actor.name,spent:4,limit:20});
   await service.updateEnergy({groupId:group.id,actorId:actor.id,reset:true});
-  assert.equal(service.snapshot(group.id,scene.id).members[0].spent,0);
-  assert.equal(service.snapshot(group.id,scene.id).members[0].limit,20);
+  assert.equal(service.snapshot(group.id).members[0].spent,0);
+  assert.equal(service.snapshot(group.id).members[0].limit,20);
 });
 
 test("two requests cannot spend the same final materials", async () => {

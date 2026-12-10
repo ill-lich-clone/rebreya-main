@@ -135,7 +135,7 @@ import { MapObjectTokenService } from "./data/map-object-token-service.js?v=1.4.
 import { HeroDollService, HERO_DOLL_ASSIGN_COMMAND, HERO_DOLL_NORMALIZE_COMMAND, HERO_DOLL_CLEAR_COMMAND, HERO_DOLL_PRESET_COMMAND, isValidHeroDollAssignPayload, isValidHeroDollPresetPayload } from "./data/hero-doll-service.js?v=1.5.105";
 import { ImplantService } from "./data/implant-service.js?v=1.6.27";
 import { CraftingService } from "./data/crafting-service.js?v=1.6.32";
-import { ExpeditionCraftingService } from "./application/expedition-crafting.js?v=1.6.40";
+import { ExpeditionCraftingService } from "./application/expedition-crafting.js?v=1.6.42";
 import { CraftDowntimeService } from "./data/craft-downtime-service.js?v=1.4.96-craft-calendar";
 import { ItemUpgradeService } from "./data/item-upgrade-service.js?v=1.6.9";
 import { SpikedTrimService, registerSpikedTrimHooks } from "./combat/spiked-trim-service.js?v=1.6.20";
@@ -8542,8 +8542,8 @@ export class RebreyaMainModule {
   }
 
   async openExpeditionRecipeBook({groupActorId,sceneId = globalThis.canvas?.scene?.id} = {}) {
-    this.expeditionCrafting.snapshot(groupActorId,sceneId);
-    const { ExpeditionRecipeBook } = await import("./ui/expedition-recipe-book.js?v=1.6.40");
+    this.expeditionCrafting.snapshot(groupActorId);
+    const { ExpeditionRecipeBook } = await import("./ui/expedition-recipe-book.js?v=1.6.42");
     let app = this.expeditionRecipeBook;
     if (app?.groupId !== groupActorId || app?.sceneId !== sceneId) {
       await app?.close();
