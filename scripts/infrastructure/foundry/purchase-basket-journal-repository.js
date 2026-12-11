@@ -1,4 +1,4 @@
-import { DurableMutationJournal } from "../../application/durable-mutation-journal.js?v=1.6.40";
+import { DEFAULT_TERMINAL_MUTATION_LIMIT, DurableMutationJournal } from "../../application/durable-mutation-journal.js?v=1.6.40";
 import { SETTINGS_KEYS } from "../../constants.js";
 
 function clone(value) {
@@ -7,13 +7,22 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function isRefusal(record) {
+  return record?.terminal === true && record.phase === "rejected-before-apply";
+}
+
 function normalizeState(value) {
-  return {
-    version: 1,
-    records: Array.isArray(value?.records)
-      ? value.records.filter((record) => record && typeof record === "object" && !Array.isArray(record)).map(clone)
-      : []
-  };
+  const records = Array.isArray(value?.records) ? value.records : [];
+  // Refusals have their own retention window, so they never displace ordinary receipts.
+  let remaining = DEFAULT_TERMINAL_MUTATION_LIMIT;
+  const kept = [];
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i];
+    if (!record || typeof record !== "object") continue;
+    if (isRefusal(record) && remaining-- <= 0) continue;
+    kept.push(clone(record));
+  }
+  return { version: 1, records: kept.reverse() };
 }
 
 export class PurchaseBasketJournalRepository {
@@ -34,12 +43,17 @@ export class PurchaseBasketJournalRepository {
         state,
         { normalize: normalizeState }
       ),
+      retainTerminal: isRefusal,
       normalizeState
     });
   }
 
   find(id) {
     return this.#journal.find(id);
+  }
+
+  recordTerminal(record, result) {
+    return this.#journal.recordTerminal(record, result);
   }
 
   start(record) {

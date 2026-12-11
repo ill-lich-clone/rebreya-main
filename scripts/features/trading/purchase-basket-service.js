@@ -1,5 +1,14 @@
 import { canonicalizePurchaseBasketRequest } from "../../application/purchase-basket-command.js";
 
+// Only explicit validation failures from prepare(), before any item or currency mutation.
+const PREPARATION_REFUSALS = new Map([
+  ["source-unavailable", "Предмет больше недоступен. Проверьте состав закупки."],
+  ["source-invalid", "Данные предмета недоступны для покупки."],
+  ["currency-invalid", "Проверьте количество монет у персонажа."],
+  ["price-overflow", "Сумма закупки слишком велика."],
+  ["insufficient-funds", "Недостаточно средств у персонажа для совершения закупки."]
+]);
+
 function clone(value) {
   if (value == null) return value;
   if (typeof globalThis.structuredClone === "function") return globalThis.structuredClone(value);
@@ -108,6 +117,16 @@ export class PurchaseBasketService {
       descriptor = clone(await this.#operations.prepare(clone(request)));
     }
     catch (error) {
+      const message = PREPARATION_REFUSALS.get(error?.code);
+      if (message && this.#journal.recordTerminal) {
+        const phase = "rejected-before-apply";
+        const { transactionId, actorId, fingerprint } = request;
+        const refusal = await this.#journal.recordTerminal(
+          { id: transactionId, kind: "purchase-basket", phase, fingerprint, request: clone(request) },
+          { status: phase, transactionId, actorId, error: { code: error.code, message } }
+        );
+        return this.#terminalOutcome(refusal);
+      }
       throw basketError(error?.code ?? "purchase-preparation-failed", error?.message ?? "Purchase preparation failed", request.transactionId, error);
     }
 
@@ -302,6 +321,9 @@ export class PurchaseBasketService {
   #terminalOutcome(record) {
     const result = clone(record.result ?? this.#phaseResult(record));
     if (record.phase === "committed" || result.status === "committed") return result;
+    if (record.phase === "rejected-before-apply" && result.status === record.phase) {
+      throw basketError(result.error.code, result.error.message, record.id);
+    }
     const code = result.status === "compensated" ? "transaction-compensated" : "reconciliation-required";
     throw basketError(code, result.error?.message ?? "Purchase basket did not commit", record.id);
   }

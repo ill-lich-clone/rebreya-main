@@ -67,7 +67,7 @@ import { FeatChoiceAutomationService, registerFeatChoiceAutomationHooks } from "
 import { EconomyRepository } from "./data/repository.js?v=1.6.40";
 import { TraderService, normalizeTraderState } from "./data/trader-service.js?v=1.5.49";
 import { TradeTransactionService } from "./features/trading/trade-transaction-service.js";
-import { PurchaseBasketService } from "./features/trading/purchase-basket-service.js";
+import { PurchaseBasketService } from "./features/trading/purchase-basket-service.js?v=1.6.43";
 import {
   createTradeTransactionId,
   isValidTradeTransactionId
@@ -135,7 +135,7 @@ import { MapObjectTokenService } from "./data/map-object-token-service.js?v=1.4.
 import { HeroDollService, HERO_DOLL_ASSIGN_COMMAND, HERO_DOLL_NORMALIZE_COMMAND, HERO_DOLL_CLEAR_COMMAND, HERO_DOLL_PRESET_COMMAND, isValidHeroDollAssignPayload, isValidHeroDollPresetPayload } from "./data/hero-doll-service.js?v=1.5.105";
 import { ImplantService } from "./data/implant-service.js?v=1.6.27";
 import { CraftingService } from "./data/crafting-service.js?v=1.6.32";
-import { ExpeditionCraftingService } from "./application/expedition-crafting.js?v=1.6.42";
+import { ExpeditionCraftingService } from "./application/expedition-crafting.js?v=1.6.43";
 import { CraftDowntimeService } from "./data/craft-downtime-service.js?v=1.4.96-craft-calendar";
 import { ItemUpgradeService } from "./data/item-upgrade-service.js?v=1.6.9";
 import { SpikedTrimService, registerSpikedTrimHooks } from "./combat/spiked-trim-service.js?v=1.6.20";
@@ -241,7 +241,7 @@ import {
 import { GroupStateRepository } from "./infrastructure/foundry/group-state-repository.js?v=1.5.90";
 import { TraderStateRepository } from "./infrastructure/foundry/trader-state-repository.js";
 import { WorldSettingMutationRepository } from "./infrastructure/foundry/world-setting-mutation-repository.js";
-import { PurchaseBasketJournalRepository } from "./infrastructure/foundry/purchase-basket-journal-repository.js";
+import { PurchaseBasketJournalRepository } from "./infrastructure/foundry/purchase-basket-journal-repository.js?v=1.6.43";
 import { PurchaseBasketFoundryOperations } from "./infrastructure/foundry/purchase-basket-operations.js?v=1.5.97";
 import { getActiveGm, isActiveGmClient } from "./infrastructure/foundry/active-gm.js";
 import { SocketCommandBus } from "./infrastructure/foundry/socket-command-bus.js?v=1.5.3";
@@ -8543,7 +8543,7 @@ export class RebreyaMainModule {
 
   async openExpeditionRecipeBook({groupActorId,sceneId = globalThis.canvas?.scene?.id} = {}) {
     this.expeditionCrafting.snapshot(groupActorId);
-    const { ExpeditionRecipeBook } = await import("./ui/expedition-recipe-book.js?v=1.6.42");
+    const { ExpeditionRecipeBook } = await import("./ui/expedition-recipe-book.js?v=1.6.43");
     let app = this.expeditionRecipeBook;
     if (app?.groupId !== groupActorId || app?.sceneId !== sceneId) {
       await app?.close();
