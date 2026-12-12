@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import {buildBoard,createBoardIntegration,PROVIDER,TYPE} from "../scripts/integrations/expedition-board.js";
 import {empty} from "../scripts/engine/expedition-assembly.js";
 const view={groupId:"team",groupName:"Пустоши",assembly:empty(),stock:{"expedition-scrap":3},editable:false};
-test("42 fixed cards, linked stations, separate stock, highlight direct uses",()=>{
+test("62 fixed cards, linked stations, separate stock, highlight direct uses",()=>{
  const b=buildBoard(view,{selected:"expedition-plate"});
- assert.equal(b.objects.length,42);
+ assert.equal(b.objects.length,62);
  const get=id=>b.objects.find(x=>x.id==="expedition-"+id);
  assert.equal(get("plate").data.status,"ready");
  assert.equal(get("bolts").data.dim,false);
@@ -17,6 +17,8 @@ test("42 fixed cards, linked stations, separate stock, highlight direct uses",()
 test("catalog filters leave no orphan edges and plan is readable by players",()=>{
  const a=buildBoard(view,{filter:"stations"});
  assert.equal(a.objects.length,3);
+ for(const [filter,n] of Object.entries({camp:5,supplies:5,tools:6,upgrades:4}))
+   assert.equal(buildBoard(view,{filter}).objects.length,n);
  assert.equal(a.connections.length,0);
  assert.equal(buildBoard(view,{query:"ШЕСТЕР"}).objects[0].id,"expedition-gear");
  assert.equal(buildBoard(view,{filter:"ready"}).objects.length,1);

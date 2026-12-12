@@ -64,7 +64,7 @@ import { ensureWorldShieldSpell } from "./data/shield-spell-item.js?v=1.5.102";
 import { ActionsCompendiumService } from "./data/actions-compendium.js?v=1.6.22";
 import { DowntimeCompendiumService } from "./data/downtime-compendium.js?v=1.4.330";
 import { FeatChoiceAutomationService, registerFeatChoiceAutomationHooks } from "./automation/feat-choice-service.js";
-import { EconomyRepository } from "./data/repository.js?v=1.6.44";
+import { EconomyRepository } from "./data/repository.js?v=1.6.47";
 import { TraderService, normalizeTraderState } from "./data/trader-service.js?v=1.5.49";
 import { TradeTransactionService } from "./features/trading/trade-transaction-service.js";
 import { PurchaseBasketService } from "./features/trading/purchase-basket-service.js?v=1.6.43";
@@ -135,8 +135,8 @@ import { MapObjectTokenService } from "./data/map-object-token-service.js?v=1.4.
 import { HeroDollService, HERO_DOLL_ASSIGN_COMMAND, HERO_DOLL_NORMALIZE_COMMAND, HERO_DOLL_CLEAR_COMMAND, HERO_DOLL_PRESET_COMMAND, isValidHeroDollAssignPayload, isValidHeroDollPresetPayload } from "./data/hero-doll-service.js?v=1.5.105";
 import { ImplantService } from "./data/implant-service.js?v=1.6.27";
 import { CraftingService } from "./data/crafting-service.js?v=1.6.32";
-import { ExpeditionCraftingService } from "./application/expedition-crafting.js?v=1.6.44";
-import { createBoardIntegration } from "./integrations/expedition-board.js?v=1.6.45";
+import { ExpeditionCraftingService } from "./application/expedition-crafting.js?v=1.6.47";
+import { createBoardIntegration } from "./integrations/expedition-board.js?v=1.6.47";
 import { CraftDowntimeService } from "./data/craft-downtime-service.js?v=1.4.96-craft-calendar";
 import { ItemUpgradeService } from "./data/item-upgrade-service.js?v=1.6.9";
 import { SpikedTrimService, registerSpikedTrimHooks } from "./combat/spiked-trim-service.js?v=1.6.20";
@@ -8540,6 +8540,10 @@ export class RebreyaMainModule {
     await this.alchemyCraftingApp.render({ force: true });
     bringAppToFront(this.alchemyCraftingApp);
     return this.alchemyCraftingApp;
+  }
+
+  getExpeditionVehicleEffects(groupId) {
+    return this.expeditionCrafting.vehicleEffects(groupId);
   }
 
   async openExpeditionRecipeBook({groupActorId,sceneId = globalThis.canvas?.scene?.id} = {}) {

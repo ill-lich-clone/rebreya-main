@@ -39,3 +39,21 @@ test("missing wheel IDs do not block other available units",()=>{
  const result=step(state,"car",{action:"fill"},{"expedition-wheel":4,"expedition-engine":1});
  assert.deepEqual(result.inputs,{"expedition-engine":1});
 });
+test("removable upgrades only affect the active complete car", async()=>{
+ const {vehicleEffects}=await import("../scripts/engine/expedition-assembly.js");
+ let s=empty();
+ for(const id of ["engine","trans","chassis","wheel","tank","electric","body"])
+   s=step(s,id,{count:id==="wheel"?8:2}).state;
+ s=step(s,"car",{count:2}).state;
+ const itemId=s.items.at(-1).id;
+ const request={itemId,action:"equip",station:"lookout"};
+ const equipped=step(s,"car",request);
+ assert.equal(equipped.inputs["expedition-lookout"],1);
+ assert.throws(()=>step(equipped.state,"car",request));
+ assert.equal(vehicleEffects(equipped.state).sight,0);
+ const active=step(equipped.state,"car",{itemId,action:"activate"}).state;
+ assert.equal(vehicleEffects(active).sight,1);
+ assert.equal(vehicleEffects(step(active,"car",{itemId:s.items.at(-2).id,action:"activate"}).state).sight,0);
+ assert.equal(step(active,"car",{...request,action:"unequip"}).outputs["expedition-lookout"],1);
+ assert.equal(step(active,"car",{itemId,action:"break"}).outputs["expedition-lookout"],1);
+});

@@ -4,7 +4,7 @@ import {recipes,maximum,quote,raw} from "../scripts/data/expedition-recipes.js";
 test("from empty stock to car with all stations, no hidden dependencies",()=>{
  const need={car:1,bench:1,forge:1,furnace:1};
  const spare={}; let energy=0;
- assert.equal(recipes.length,33);
+ assert.equal(recipes.length,53);
  for(const r of [...recipes].reverse()){
   const count=need[r.id]||0; delete need[r.id];
   if(!count)continue;

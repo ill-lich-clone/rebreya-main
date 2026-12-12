@@ -1,8 +1,8 @@
-import {cards,buildBoard} from "../integrations/expedition-board.js?v=1.6.45";
-import {plan} from "../engine/expedition-planner.js";
-import {raw} from "../data/expedition-recipes.js";
-import {byId,recipes,stations,maximum,quote} from "../data/expedition-recipes.js";
-import {complete,installed,slots,stationReady,progressCost,usableStock} from "../engine/expedition-assembly.js";
+import {cards,buildBoard} from "../integrations/expedition-board.js?v=1.6.47";
+import {plan} from "../engine/expedition-planner.js?v=1.6.47";
+import {raw} from "../data/expedition-recipes.js?v=1.6.47";
+import {byId,recipes,stations,upgrades,maximum,quote} from "../data/expedition-recipes.js?v=1.6.47";
+import {complete,installed,slots,stationReady,progressCost,usableStock} from "../engine/expedition-assembly.js?v=1.6.47";
 
 const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);
 const button=(cmd,title,value="",disabled=false)=>'<button type="button" data-cmd="'+cmd+'" data-value="'+esc(value)+'" '+(disabled?"disabled":"")+'>'+esc(title)+'</button>';
@@ -50,12 +50,17 @@ function assemblyMarkup(view,nav,r,item){
   }
   if(item){
     if(view.assembly.active===item.id)content+="<strong>Активная машина</strong>";
-    else if(editable&&complete(item))content+=button("activate","Использовать станции машины");
-    for(const station of stations){
+    else if(editable&&complete(item))content+=button("activate","Сделать активной машиной");
+    for(const station of [...stations,...upgrades]){
+      if(station===upgrades[0])content+="<h3>Улучшения машины</h3>";
       const equipped=item.stations.includes(station);
       const title=byId.get(station).name;
       if(editable&&(equipped||complete(item)))content+=button(equipped?"unequip":"equip",(equipped?"Снять · ":"Установить · ")+title,station,!equipped&&!(view.stock["expedition-"+station]>=1));
       else if(equipped)content+="<div>"+esc(title)+"</div>";
+      if(upgrades.includes(station)){
+        content+=button("link","Рецепт · "+title,byId.get(station).output);
+        if(equipped)content+="<small>"+esc(byId.get(station).effect)+"</small>";
+      }
     }
   }
   return content;
@@ -100,6 +105,7 @@ export function panelMarkup(view,nav){
     '</small><h2>'+esc(c.name)+'</h2><b>На складе · '+(stock[c.id]??0)+'</b></div></header>';
   if(view.pending)html+='<div class="ec-alert">Не завершено · '+esc(view.pending.name)+button("resume","Завершить операцию")+'</div>';
   if(r){
+    if(r.effect)html+="<p>"+esc(r.effect)+" Установите на готовый автомобиль и включите его улучшения в настройках путешествия.</p>";
     if(r.tier>=4)html+=assemblyMarkup(view,nav,r,item);
     html+=button("tree","Показать необходимые компоненты");
     if(r.station)html+=button("link",(canUse?"✓ ":"Нужна станция · ")+byId.get(r.station).name,"expedition-"+r.station);

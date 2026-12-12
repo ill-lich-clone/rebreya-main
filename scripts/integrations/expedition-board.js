@@ -1,8 +1,12 @@
-import {recipes,raw,maximum,stations} from "../data/expedition-recipes.js";
-import {stationReady,usableStock} from "../engine/expedition-assembly.js";
+import {recipes,raw,maximum,stations} from "../data/expedition-recipes.js?v=1.6.47";
+import {stationReady,usableStock} from "../engine/expedition-assembly.js?v=1.6.47";
 
 export const PROVIDER="rebreya-main.expedition";
 export const TYPE="rebreya-main.recipe";
+const sections={
+  camp:["Лагерь",3,8.25],supplies:["Вода и еда",4,6.25],
+  tools:["Инструменты",5,0],upgrades:["Улучшения",5,7.25]
+};
 const names={ready:"Можно изготовить",short:"Мало материалов",station:"Нет станции",raw:"Сырьё"};
 const colors={ready:0x8cd4a3,short:0xe7bb70,station:0xf18472,raw:0x9babb9};
 const label={text:"",position:.5,style:{fontFamily:"Signika",fontSize:12,color:"#aab3bd",bold:false,italic:false,align:"center"}};
@@ -23,16 +27,18 @@ export function buildBoard(view,{selected,dx=0,dy=0,query="",filter="all"}={}){
   const objects=[];
   for(const c of cards){
     const machine=stations.includes(c.recipeId);
-    const col=!c.recipeId?0:machine?5:c.tier-1;
-    const group=["Сырьё","Детали","Производство","Узлы","Транспорт","Станции"][col];
+    const section=sections[c.category];
+    const col=section?c.category:!c.recipeId?0:machine?5:c.tier-1;
+    const group=section?.[0]??["Сырьё","Детали","Производство","Узлы","Транспорт","Станции"][col];
     const status=!c.recipeId?"raw":!stationReady(view.assembly,view.stock,c.station)?"station":maximum(c,c.recipeId==="car"?usableStock(view.assembly,view.stock):view.stock)>0?"ready":"short";
     if(!c.name.toLowerCase().replaceAll("ё","е").includes(match))continue;
+    if(Object.hasOwn(sections,filter)&&filter!==c.category)continue;
     if(filter==="ready"&&status!=="ready"||filter==="stations"&&!machine||
        filter==="parts"&&![1,2].includes(col)||filter==="transport"&&![3,4].includes(col))continue;
     const index=rows.get(col)??0;
     rows.set(col,index+1);
-    const x=compact?objects.length%3:machine?4:col;
-    const y=compact?Math.floor(objects.length/3):machine?index+2:index;
+    const x=compact?objects.length%3:section?section[1]:machine?4:col;
+    const y=compact?Math.floor(objects.length/3):section?index+section[2]:machine?index+2.25:index;
     objects.push({id:c.id,type:TYPE,x:80+x*310+dx,y:104+y*124+dy,width:274,height:100,rotation:0,zIndex:1,locked:true,
       data:{name:c.name,img:c.img,status,quantity:c.quantity??1,stock:view.stock[c.id]??0,groupId:view.groupId,
         dim:false,selected:selected===c.id,group:!compact&&!index?group:"",heading:machine?"СТАНЦИЯ":c.tier?"ТИР "+c.tier:"СЫРЬЁ"}});
@@ -152,7 +158,7 @@ export function createBoardIntegration(main){
       current={groupId:id,root,memberIds:new Set(view.memberIds)};
     }
     if(!panel){
-      const {createPanel}=await import("../ui/expedition-board-panel.js?v=1.6.45");
+      const {createPanel}=await import("../ui/expedition-board-panel.js?v=1.6.47");
       panel=createPanel({service,view,refresh,root:current.root});
     }
     await panel.select(key);
@@ -185,7 +191,7 @@ export function createBoardIntegration(main){
         toolbar=document.createElement("nav");
         toolbar.className="ec-catalog";
         toolbar.innerHTML='<input type="search" placeholder="Найти рецепт…" aria-label="Поиск">'+
-          [["all","Всё"],["ready","Доступно"],["stations","Станции"],["parts","Детали"],["transport","Транспорт"]]
+          [["all","Всё"],["ready","Доступно"],["stations","Станции"],["parts","Детали"],["transport","Транспорт"],...Object.entries(sections).map(([k,[title]])=>[k,title])]
             .map(([id,title])=>'<button data-filter="'+id+'" aria-pressed="'+(id===filter.filter)+'">'+title+'</button>').join("")+
           '<small>Двойной щелчок · открыть</small>';
         toolbar.onkeydown=e=>e.stopPropagation();

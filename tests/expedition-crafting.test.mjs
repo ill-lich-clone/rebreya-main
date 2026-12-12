@@ -99,10 +99,16 @@ test("all board recipes use real catalog items and retired recipes stay disabled
   }
   const ids = new Set(catalog.map(item => item.id));
   const view = service.snapshot(group.id);
-  assert.equal(view.recipes.length,33);
+  const gear=JSON.parse(await readFile(new URL("../data/gear.json",import.meta.url),"utf8"));
+  assert.equal(view.recipes.length,53);
+  assert.equal(new Set(view.recipes.filter(r=>r.gearId).map(r=>r.gearId)).size,16);
   for(const recipe of view.recipes) {
     assert.ok(recipe.needs.every(([id]) => ids.has(id)));
-    assert.ok(ids.has(recipe.output));
+    if(recipe.gearId){
+      assert.ok(gear.some(x=>x.id===recipe.gearId&&x.name===recipe.name&&+x.rank<=3));
+      assert.ok(!ids.has(recipe.output));
+      await access(new URL("../"+recipe.img.replace("modules/rebreya-main/",""),import.meta.url));
+    }else assert.ok(ids.has(recipe.output));
   }
   for (const recipeId of ["traction","fortification"]) {
     await assert.rejects(service.craft({groupId:group.id,actorId:actor.id,recipeId}),/Рецепт недоступен/);
@@ -251,4 +257,19 @@ test("whole production chain consumes exact shared stock and releases nested par
  assert.equal(stock["expedition-engine"],1);
  assert.equal(stock["expedition-wheel"],4);
  assert.equal((await service.board(group.id)).assembly.items.length,10);
+});
+test("gear crafting resumes once and reads native gear stacks",async()=>{
+ const {service,group,actor,state}=fixture();
+ const api=service.api.inventoryService;
+ const give=api.addLootgenRowToInventoryOnce;
+ api.addLootgenRowToInventoryOnce=async(row,...rest)=>{
+   assert.deepEqual(row,{sourceType:"gear",sourceId:"fakel",quantity:2});
+   return give(row,...rest);
+ };
+ state.fail=true;
+ await assert.rejects(service.craft({groupId:group.id,actorId:actor.id,recipeId:"torch",count:2}),/grant response lost/);
+ await service.craft({groupId:group.id,resume:true});
+ assert.equal(state.output,2);
+ group.items=[{flags:{"rebreya-main":{sourceType:"gear",gearId:"fakel",sourceId:"fakel"}},system:{quantity:2}}];
+ assert.equal((await service.board(group.id)).stock["expedition-torch"],2);
 });

@@ -1,9 +1,14 @@
-import {byId,stations,quote} from "../data/expedition-recipes.js";
+import {byId,stations,quote,upgrades} from "../data/expedition-recipes.js?v=1.6.47";
 
 export const empty=()=>({revision:0,active:null,items:[]});
 export const slots=r=>r.needs.reduce((sum,[,,n])=>sum+n,0);
 export const installed=item=>Object.values(item.parts).reduce((s,n)=>s+n,0);
 export const complete=item=>installed(item)===slots(byId.get(item.recipe));
+export function vehicleEffects(state){
+  const car=state?.active&&state.items?.find(item=>item.id===state.active&&item.recipe==="car"&&complete(item));
+  const mounted=id=>Number(Boolean(car&&car.stations?.includes(id)));
+  return {sight:mounted("lookout"),speed:mounted("drive"),offroad:mounted("offroad"),economy:mounted("economy")};
+}
 export function stationReady(state,stock,id){
   return !id || stock["expedition-"+id]>=1 ||
     state.items.some(item=>item.id===state.active && item.stations.includes(id));
@@ -49,7 +54,7 @@ export function assemble(previous,r,options,stock,randomId){
     check(item&&r.id==="car"&&(action==="unequip"||complete(item)));
     if(action==="activate")state.active=item.id;
     else{
-      check(stations.includes(station));
+      check(stations.includes(station)||upgrades.includes(station));
       const equip=action==="equip";
       check(item.stations.includes(station)!==equip);
       item.stations=equip?[...item.stations,station]:item.stations.filter(x=>x!==station);

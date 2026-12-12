@@ -1,5 +1,5 @@
-import {recipes,byId} from "../data/expedition-recipes.js";
-import {usableStock,stationReady,progressCost,installed,slots} from "./expedition-assembly.js";
+import {recipes,byId} from "../data/expedition-recipes.js?v=1.6.47";
+import {usableStock,stationReady,progressCost,installed,slots} from "./expedition-assembly.js?v=1.6.47";
 const producers=new Map(recipes.map(r=>[r.output,r]));
 
 // One private stock ledger for all sibling branches, including batch surplus.

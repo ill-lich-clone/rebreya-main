@@ -7,11 +7,11 @@ const ENERGY = "expeditionCraftEnergy";
 const FORTIFICATIONS = "expeditionFortifications";
 const flagPath = key => `flags.${MODULE_ID}.${key}`;
 
-import {recipes,raw,byId,quote} from "../data/expedition-recipes.js";
-import {empty,assemble,stationReady} from "../engine/expedition-assembly.js";
+import {recipes,raw,byId,quote,gearOutputs} from "../data/expedition-recipes.js?v=1.6.47";
+import {empty,assemble,stationReady,vehicleEffects} from "../engine/expedition-assembly.js?v=1.6.47";
 const PROJECTS="expeditionAssembly";
 import {readInventoryItemQuantity} from "../data/inventory-material-quantity.js?v=1.4.377";
-const resources=new Set([...raw.map(x=>x.id),...recipes.map(x=>x.output)]);
+const resources=new Set([...raw.map(x=>x.id),...recipes.filter(x=>!x.gearId).map(x=>x.output)]);
 const ingredientsOf=map=>Object.entries(map).map(([materialId,quantity])=>({materialId,quantity}));
 const message="Состав группы или сборка изменились. Обновите доску.";
 
@@ -40,6 +40,13 @@ export class ExpeditionCraftingService {
     const context = this.api.getGroupContext({groupActorId:groupId});
     if (!groupId || context?.groupActor?.id !== groupId) throw Error("Выберите группу экспедиции.");
     return {...context,members:context.members.filter(actor => actor.type === "character")};
+  }
+
+  vehicleEffects(groupId){
+    requireGM();
+    const group=game.actors.get(groupId);
+    if(group?.type!=="group"||group.getFlag(MODULE_ID,PENDING))return vehicleEffects(null);
+    return vehicleEffects(group.getFlag(MODULE_ID,PROJECTS));
   }
 
   snapshot(groupId) {
@@ -75,6 +82,11 @@ export class ExpeditionCraftingService {
     const stock={};
     for(const item of groupActor.items?.values?.()??[]){
       const flags=item.flags?.[MODULE_ID];
+      const gearKey=flags&&gearOutputs.get(flags.gearId??flags.sourceId);
+      if(gearKey&&(flags.sourceType==="gear"||(!flags.sourceType&&flags.gearId))){
+        stock[gearKey]=(stock[gearKey]??0)+readInventoryItemQuantity(item.toObject?.()??item);
+        continue;
+      }
       if(!flags||!/^material(s)?$|^материал(ы)?$/iu.test(String(flags.sourceType??"material").trim()))continue;
       const keys=new Set([flags.sourceId,flags.materialId,flags.predominantMaterialId].filter(k=>resources.has(k)));
       if(!keys.size)continue;
@@ -103,7 +115,7 @@ export class ExpeditionCraftingService {
     }
     const plan=assemble(current,recipe,request,available,()=>foundry.utils.randomID());
     const ingredients=ingredientsOf(plan.inputs);
-    const outputs=Object.entries(plan.outputs).map(([sourceId,quantity])=>({sourceType:"material",sourceId,quantity}));
+    const outputs=Object.entries(plan.outputs).map(([sourceId,quantity])=>recipe.gearId?{sourceType:"gear",sourceId:recipe.gearId,quantity}:{sourceType:"material",sourceId,quantity});
     const inventory=this.api.inventoryService;
     if(ingredients.length&&!(await inventory.getCraftResourceAvailability({groupId,ingredients})).sufficient)
       throw Error("На складе группы не хватает материалов.");

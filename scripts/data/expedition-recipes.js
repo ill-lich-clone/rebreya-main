@@ -55,6 +55,37 @@ recipe("tank","Топливная система",1,6,{plate:2,bolts:3,hose:2,pu
 recipe("electric","Электрика",1,6,{wire:4,winding:1,battery:1,bolts:2},"Фонарь, направленный","bench",4);
 recipe("body","Кузов с рамой",1,16,{plate:16,bolts:12,mount:6,seat:4,panel:2,blank:20},"Ящик, деревянный","bench",4);
 recipe("car","Автомобиль",1,8,{engine:1,trans:1,chassis:1,wheel:4,tank:1,electric:1,body:1},"Телега","bench",5);
+function gear(category,id,gearId,name,ingredients,energy,station=null){
+  recipe(id,name,1,energy,ingredients,name,station);
+  Object.assign(recipes.at(-1),{gearId,category});
+}
+gear("camp","sack","meshok","Мешок",{tkan:1},1);
+gear("camp","blanket","odeyalo","Одеяло",{tkan:3},2);
+gear("camp","sleepingBag","spal-nik","Спальник",{tkan:5,kozha:2},4);
+gear("camp","backpack","ryukzak","Рюкзак",{tkan:2,kozha:2,belt:1,bolts:2},4);
+gear("camp","tent","palatka-dvukhmestnaya","Палатка, двухместная",{tkan:8,derevo:8,belt:2,mount:4},8);
+gear("supplies","waterskin","burdyuk","Бурдюк",{kozha:2,tkan:1},2);
+gear("supplies","bucket","vedro","Ведро",{plate:2,bolts:2},2);
+gear("supplies","canister","metallicheskaya-kanistra","Металлическая канистра",{plate:4,bolts:2,seal:1},3);
+gear("supplies","fishing","komplekt-dlya-rybalki","Комплект для рыбалки",{derevo:2,tkan:1,wire:1,bolts:1},3);
+gear("supplies","barrel","bochka","Бочка",{derevo:30,plate:6,bolts:8},6,"bench");
+gear("tools","torch","fakel","Факел",{derevo:1,tkan:.5},1);
+gear("tools","tinder","trutnitsa","Трутница",{kamen:1,plate:1,tkan:.25},1);
+gear("tools","shovel","lopata","Лопата",{derevo:2,plate:2,bolts:2},2);
+gear("tools","crowbar","lomik","Ломик",{ingot:2,derevo:1},2,"forge");
+gear("tools","hook","kryuk-koshka","Крюк-кошка",{ingot:2,bolts:2,derevo:1},3,"forge");
+gear("tools","lantern","fonar-zakrytyy","Фонарь, закрытый",{plate:1,steklo:1,wire:1,bolts:2},3,"bench");
+
+function upgrade(id,name,ingredients,energy,image,effect){
+  recipe(id,name,1,energy,ingredients,image,"bench");
+  Object.assign(recipes.at(-1),{category:"upgrades",effect});
+}
+upgrade("lookout","Смотровая площадка",{plate:3,mount:4,bolts:6,steklo:2},6,"Фонарь, направленный","Обзор машины увеличивается на 1 гекс.");
+upgrade("drive","Настроенный привод",{blank:1,mech:2,bearing:2,belt:1,bolts:4},10,"Лестничный механизм","Запас дневного хода увеличивается на 1.");
+upgrade("offroad","Вездеходная подвеска",{spring:4,bearing:2,mount:4,bolts:6,rubber:4},8,"Цепь","В лесу и горах стоимость хода выше 1 снижается на 1.");
+upgrade("economy","Экономичный насос",{pump:1,filter:2,hose:2,mech:1,seal:2},6,"Масло (фляга)","Повышенный множитель расхода топлива снижается на 1.");
+export const upgrades=recipes.filter(r=>r.category==="upgrades").map(r=>r.id);
+export const gearOutputs=new Map(recipes.filter(r=>r.gearId).map(r=>[r.gearId,r.output]));
 export const byId=new Map(recipes.map(r=>[r.id,r]));
 export const stations=["bench","forge","furnace"];
 export function maximum(recipe,stock){
