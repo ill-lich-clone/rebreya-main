@@ -340,7 +340,7 @@ import {
   isValidStorageTokenCharacterPayload,
   storageCharacterTokenUuidForClaim
 } from "./data/storage-command-service.js?v=1.6.22";
-import { registerCombatHooks } from "./combat/hooks.js?v=1.6.39";
+import { registerCombatHooks } from "./combat/hooks.js?v=1.6.48";
 import { SandChildService } from "./combat/sand-child-service.js?v=1.6.16";
 import { SandChildPlacement } from "./ui/sand-child-placement.js?v=1.6.16";
 import { registerSandChildCommands } from "./infrastructure/foundry/sand-child-command.js?v=1.6.16";

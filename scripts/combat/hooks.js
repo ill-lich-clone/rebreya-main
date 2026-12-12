@@ -1,4 +1,5 @@
 import { MODULE_ID } from "../constants.js";
+import { startSteelWind } from "./renna-steel-wind.js?v=1.6.48";
 import { canUseCraftedPotion } from "../data/alchemy-crafting-rules.js?v=1.5.72";
 import { hasGroupedCombatPhases } from "../integrations/grouped-combat-effects.js?v=1.5.87";
 import { getActiveGm, isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
@@ -58,6 +59,7 @@ function combatTurnChangeDirection(previous = {}, current = {}) {
 }
 
 export function registerCombatHooks(moduleApi) {
+  Hooks.on("midi-qol.preTargetingV2", context => startSteelWind(context));
   const sandChild = moduleApi?.sandChildService;
   if (sandChild && globalThis.game?.system?.id === "dnd5e") {
     const runSand = task => Promise.resolve(task).catch(error => console.error(`${MODULE_ID} | Sand Child automation failed.`, error));
