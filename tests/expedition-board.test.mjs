@@ -9,10 +9,29 @@ test("42 fixed cards, linked stations, separate stock, highlight direct uses",()
  const get=id=>b.objects.find(x=>x.id==="expedition-"+id);
  assert.equal(get("plate").data.status,"ready");
  assert.equal(get("bolts").data.dim,false);
- assert.equal(get("car").data.dim,true);
+ assert.equal(get("car").data.dim,false);
  assert.equal(get("gear").data.status,"station");
  assert.ok(b.connections.some(c=>c.start.objectId==="expedition-forge"&&c.end.objectId==="expedition-gear"));
  assert.ok(b.objects.every(o=>o.locked&&o.type===TYPE));
+});
+test("catalog filters leave no orphan edges and plan is readable by players",()=>{
+ const a=buildBoard(view,{filter:"stations"});
+ assert.equal(a.objects.length,3);
+ assert.equal(a.connections.length,0);
+ assert.equal(buildBoard(view,{query:"ШЕСТЕР"}).objects[0].id,"expedition-gear");
+ assert.equal(buildBoard(view,{filter:"ready"}).objects.length,1);
+ const html=panelMarkup(view,{selected:"expedition-car",history:[],count:1});
+ assert.match(html,/Показать необходимые компоненты/);
+});
+test("tree opens ingredient and returns to correct target, raw cards have no plan",()=>{
+ const nav={selected:"expedition-car",history:[],tree:true,dx:0,dy:0,count:1};
+ assert.match(panelMarkup({...view,stock:{}},nav),/432 эн/);
+ navigate(view,nav,"expedition-scrap");
+ assert.equal(nav.tree,false);
+ assert.doesNotMatch(panelMarkup(view,nav),/Осталось работы/);
+ navigate(view,nav,"back");
+ assert.ok(nav.tree);
+ assert.equal(nav.selected,"expedition-car");
 });
 test("provider repeated install, restricted read, no board writes",async()=>{
  const providers=new Map(),types=new Map();

@@ -136,7 +136,7 @@ import { HeroDollService, HERO_DOLL_ASSIGN_COMMAND, HERO_DOLL_NORMALIZE_COMMAND,
 import { ImplantService } from "./data/implant-service.js?v=1.6.27";
 import { CraftingService } from "./data/crafting-service.js?v=1.6.32";
 import { ExpeditionCraftingService } from "./application/expedition-crafting.js?v=1.6.44";
-import { createBoardIntegration } from "./integrations/expedition-board.js?v=1.6.44";
+import { createBoardIntegration } from "./integrations/expedition-board.js?v=1.6.45";
 import { CraftDowntimeService } from "./data/craft-downtime-service.js?v=1.4.96-craft-calendar";
 import { ItemUpgradeService } from "./data/item-upgrade-service.js?v=1.6.9";
 import { SpikedTrimService, registerSpikedTrimHooks } from "./combat/spiked-trim-service.js?v=1.6.20";

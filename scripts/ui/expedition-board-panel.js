@@ -1,4 +1,6 @@
-import {cards,buildBoard} from "../integrations/expedition-board.js?v=1.6.44";
+import {cards,buildBoard} from "../integrations/expedition-board.js?v=1.6.45";
+import {plan} from "../engine/expedition-planner.js";
+import {raw} from "../data/expedition-recipes.js";
 import {byId,recipes,stations,maximum,quote} from "../data/expedition-recipes.js";
 import {complete,installed,slots,stationReady,progressCost,usableStock} from "../engine/expedition-assembly.js";
 
@@ -25,7 +27,7 @@ export function navigate(view,nav,key,follow=true){
     nav.dx+=from.x-to.x;
     nav.dy+=from.y-to.y;
   }else nav.history=[];
-  Object.assign(nav,{selected:key,itemId:"",count:1,chosen:[]});
+  Object.assign(nav,{selected:key,itemId:"",count:1,chosen:[],tree:false});
 }
 
 function assemblyMarkup(view,nav,r,item){
@@ -59,7 +61,34 @@ function assemblyMarkup(view,nav,r,item){
   return content;
 }
 
+function branch(node,path,expanded){
+  const status=node.needed?node.children.length?"Собрать":"Не хватает":"Готово";
+  const info='<span>'+esc(node.name)+'</span><b>'+node.used+' / '+node.total+'</b><em>'+status+'</em>';
+  const contents=node.children.length
+    ?'<details data-path="'+path+'" '+(expanded?.has(path)?"open":"")+'><summary>'+info+'</summary>'+
+      node.children.map((c,i)=>branch(c,path+"-"+i,expanded)).join("")+'</details>'
+    :'<div>'+info+'</div>';
+  return '<section class="'+(node.needed?"pending":"done")+'">'+button("link","Открыть",node.key)+contents+'</section>';
+}
+
+export function treeMarkup(view,nav){
+  const r=recipeFor(nav),item=currentItem(view,nav);
+  const p=plan(view,r.id,item,item?1:nav.count);
+  const rows=raw.filter(m=>p.required[m.id]>0).map(m=>{
+    const missing=p.missing[m.id];
+    return '<tr><td>'+esc(m.name)+'</td><td>'+(view.stock[m.id]??0)+'</td><td>'+p.required[m.id]+'</td><td class="'+(missing?"missing":"enough")+'">'+missing+'</td></tr>';
+  }).join("");
+  return '<div class="ec-top">'+button("catalog","← Каталог")+'<small>СБОРКА</small>'+button("close","✕")+'</div>'+
+    '<h2>'+esc(r.name)+' · '+(item?esc(short(item.id)):"×"+nav.count*r.quantity)+'</h2>'+
+    '<div class="ec-columns"><div><h3>Компоненты</h3><small>Установлено или доступно / требуется</small>'+
+    p.tree.children.map((node,i)=>branch(node,String(i),nav.expanded)).join("")+
+    (p.tree.children.length?"":"Сборка завершена")+'</div><div><h3>Осталось работы · '+p.energy+' эн.</h3>'+
+    (rows?'<table><thead><tr><th>Сырьё</th><th>Есть</th><th>Нужно</th><th>Дефицит</th></tr></thead><tbody>'+rows+'</tbody></table>':'Дополнительное сырьё не требуется')+
+    '<p>Учтены склад, установленные детали и производство недостающих станций.</p></div></div>';
+}
+
 export function panelMarkup(view,nav){
+  if(nav.tree)return treeMarkup(view,nav);
   const c=cardFor(nav),r=recipeFor(nav),item=currentItem(view,nav);
   const count=item?1:nav.count;
   const stock=r?.id==="car"?usableStock(view.assembly,view.stock):view.stock;
@@ -72,6 +101,7 @@ export function panelMarkup(view,nav){
   if(view.pending)html+='<div class="ec-alert">Не завершено · '+esc(view.pending.name)+button("resume","Завершить операцию")+'</div>';
   if(r){
     if(r.tier>=4)html+=assemblyMarkup(view,nav,r,item);
+    html+=button("tree","Показать необходимые компоненты");
     if(r.station)html+=button("link",(canUse?"✓ ":"Нужна станция · ")+byId.get(r.station).name,"expedition-"+r.station);
     html+='<h3>Компоненты</h3><small>Установлено / требуется · на складе</small>';
     let fill=0;
@@ -110,6 +140,7 @@ export function createPanel({service,view,refresh,root}){
   let busy=false,disposed=false;
   function render(){
     if(disposed||!nav.selected)return;
+    el.classList.toggle("ec-tree",!!nav.tree);
     const y=el.scrollTop;
     el.innerHTML=panelMarkup(view,nav);
     el.scrollTop=y;
@@ -134,8 +165,12 @@ export function createPanel({service,view,refresh,root}){
     const {cmd,value}=target.dataset;
     const groupId=view.groupId;
     try{
-      if(cmd==="close"){nav.selected=null;el.hidden=true;nav.dx=nav.dy=0;await refresh();return;}
+      if(cmd==="close"){nav.selected=null;nav.tree=false;el.hidden=true;nav.dx=nav.dy=0;await refresh();return;}
+      if(cmd==="tree"||cmd==="catalog"){
+        nav.tree=cmd==="tree";nav.expanded=new Set();render();el.scrollTop=0;return;
+      }
       if(cmd==="link"||cmd==="back"){
+        if(nav.tree)nav.expanded=new Set([...el.querySelectorAll("details[open]")].map(n=>n.dataset.path));
         navigate(view,nav,cmd==="back"?"back":value);
         el.scrollTop=0;render();await refresh();return;
       }
@@ -164,6 +199,7 @@ export function createPanel({service,view,refresh,root}){
     async select(key){
       el.hidden=false;
       navigate(view,nav,key,false);
+      nav.tree=false;
       el.scrollTop=0;
       render();await refresh();
     },
@@ -171,6 +207,7 @@ export function createPanel({service,view,refresh,root}){
       view=await service.board(view.groupId);
       if(!view.members.some(m=>m.id===nav.actorId))nav.actorId=view.members[0]?.id;
       if(nav.itemId&&!currentItem(view,nav))nav.itemId="";
+      if(nav.tree)nav.expanded=new Set([...el.querySelectorAll("details[open]")].map(n=>n.dataset.path));
       render();
     },
     destroy(){disposed=true;el.remove();}
