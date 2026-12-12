@@ -64,7 +64,7 @@ import { ensureWorldShieldSpell } from "./data/shield-spell-item.js?v=1.5.102";
 import { ActionsCompendiumService } from "./data/actions-compendium.js?v=1.6.22";
 import { DowntimeCompendiumService } from "./data/downtime-compendium.js?v=1.4.330";
 import { FeatChoiceAutomationService, registerFeatChoiceAutomationHooks } from "./automation/feat-choice-service.js";
-import { EconomyRepository } from "./data/repository.js?v=1.6.40";
+import { EconomyRepository } from "./data/repository.js?v=1.6.44";
 import { TraderService, normalizeTraderState } from "./data/trader-service.js?v=1.5.49";
 import { TradeTransactionService } from "./features/trading/trade-transaction-service.js";
 import { PurchaseBasketService } from "./features/trading/purchase-basket-service.js?v=1.6.43";
@@ -117,7 +117,7 @@ import {
   SOCKET_EVENT_INVENTORY_SOURCE_DEPLETION_RESULT,
   SOCKET_EVENT_INVENTORY_ITEM_ACTION_REQUEST,
   SOCKET_EVENT_INVENTORY_ITEM_ACTION_RESULT
-} from "./data/inventory-service.js?v=1.6.40";
+} from "./data/inventory-service.js?v=1.6.44";
 import {
   InventoryIngressRuleCompilerCache,
   normalizeInventoryIngressRule
@@ -135,7 +135,8 @@ import { MapObjectTokenService } from "./data/map-object-token-service.js?v=1.4.
 import { HeroDollService, HERO_DOLL_ASSIGN_COMMAND, HERO_DOLL_NORMALIZE_COMMAND, HERO_DOLL_CLEAR_COMMAND, HERO_DOLL_PRESET_COMMAND, isValidHeroDollAssignPayload, isValidHeroDollPresetPayload } from "./data/hero-doll-service.js?v=1.5.105";
 import { ImplantService } from "./data/implant-service.js?v=1.6.27";
 import { CraftingService } from "./data/crafting-service.js?v=1.6.32";
-import { ExpeditionCraftingService } from "./application/expedition-crafting.js?v=1.6.43";
+import { ExpeditionCraftingService } from "./application/expedition-crafting.js?v=1.6.44";
+import { createBoardIntegration } from "./integrations/expedition-board.js?v=1.6.44";
 import { CraftDowntimeService } from "./data/craft-downtime-service.js?v=1.4.96-craft-calendar";
 import { ItemUpgradeService } from "./data/item-upgrade-service.js?v=1.6.9";
 import { SpikedTrimService, registerSpikedTrimHooks } from "./combat/spiked-trim-service.js?v=1.6.20";
@@ -436,7 +437,7 @@ import { patchEffectMacroCombatHooks } from "./integrations/effectmacro-compat.j
 import { installCprLegendaryActionCompat } from "./integrations/cpr-legendary-compat.js?v=1.5.45";
 import { patchSmAirshipRenderSettingsHook } from "./integrations/sm-airship-compat.js";
 import { patchDnd5eTooltipRaceGuard, patchDnd5eInventoryResizeGuard } from "./integrations/dnd5e-tooltip-compat.js?v=1.5.21";
-import { registerInventorySyncHooks } from "./integrations/inventory-sync.js?v=1.6.40";
+import { registerInventorySyncHooks } from "./integrations/inventory-sync.js?v=1.6.44";
 import { RebreyaSiteService, createFoundrySettingsAdapter } from "./integrations/rebreya-site-service.js";
 import { SiteSpellsCompendiumService } from "./data/site-spells-compendium.js";
 import { RebreyaCharacterSync } from "./integrations/rebreya-character-sync.js";
@@ -1734,7 +1735,7 @@ export class RebreyaMainModule {
       confirm: async (preview) => {
         const moduleVersion = game.modules.get(MODULE_ID)?.version ?? "0";
         const { promptInventoryIngressConfirmation } = await import(
-          "./ui/inventory-app.js?v=1.6.41"
+          "./ui/inventory-app.js?v=1.6.44"
         );
         return promptInventoryIngressConfirmation(preview);
       }
@@ -8542,6 +8543,7 @@ export class RebreyaMainModule {
   }
 
   async openExpeditionRecipeBook({groupActorId,sceneId = globalThis.canvas?.scene?.id} = {}) {
+    if (await this.expeditionBoard?.open(groupActorId)) return this.expeditionBoard;
     this.expeditionCrafting.snapshot(groupActorId);
     const { ExpeditionRecipeBook } = await import("./ui/expedition-recipe-book.js?v=1.6.43");
     let app = this.expeditionRecipeBook;
@@ -8556,7 +8558,7 @@ export class RebreyaMainModule {
 
   async openInventoryApp(options = {}) {
     try {
-      const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.41");
+      const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.44");
 
       const secondary = options?.newWindow === true;
       const viewKey = "full:secondary";
@@ -8613,7 +8615,7 @@ export class RebreyaMainModule {
     }
 
     const moduleVersion = game.modules?.get?.(MODULE_ID)?.version ?? "1.4.67";
-    const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.41");
+    const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.44");
     const app = new InventoryApp(this, {
       groupActorId: normalizedGroupActorId,
       rootFolderId: normalizedFolderId,
@@ -8940,6 +8942,8 @@ Hooks.once("ready", async () => {
   }
 
   game.rebreyaMain = moduleApi;
+  moduleApi.expeditionBoard = createBoardIntegration(moduleApi);
+  try { moduleApi.expeditionBoard.listen(Hooks); } catch (error) { console.warn("Rebreya | Expedition board unavailable", error); }
   refreshPlayerInventoryQuickButton(moduleApi);
   socketModuleApi = moduleApi;
   const module = game.modules.get(MODULE_ID);

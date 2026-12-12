@@ -6792,3 +6792,17 @@ test("a direct craft reserve debits fixed ingredients and gold exactly once and 
     fixture.restore();
   }
 });
+test("reservation checks station only before first receipt, not on replay",async()=>{
+ const material={id:"iron",name:"Iron",weight:1,priceGold:1};
+ const stock=materialStack({id:"station-iron",material,quantity:4});
+ const group=createActor({id:"station-group",type:"group",managed:true,items:[stock]});
+ const fixture=installFixture({group,actors:[group],moduleApi:{getModel:async()=>({materials:[material]})}});
+ const req={projectId:"station-check",ingredients:[{materialId:"iron",quantity:1}]};
+ const guard={beforeReservation(){throw Error("station missing");}};
+ try{
+   await assert.rejects(fixture.service.reserveCraftResourcesOnce(req,"station-first",guard),/station missing/);
+   await fixture.service.reserveCraftResourcesOnce(req,"station-first");
+   await fixture.service.reserveCraftResourcesOnce(req,"station-first",guard);
+   assert.equal(readInventoryItemQuantity(stock.toObject()),3);
+ }finally{fixture.restore();}
+});

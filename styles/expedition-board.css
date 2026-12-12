@@ -1,0 +1,36 @@
+.rebreya-ex-board {
+  position:absolute; z-index:120; right:18px; top:74px;
+  width:min(365px,92%); max-height:calc(100% - 96px); overflow:auto;
+  padding:16px; background:linear-gradient(155deg,#242e39,#131c25 56%);
+  border:1px solid #806747; border-radius:12px; box-shadow:0 12px 44px #0009;
+  color:#ede6d6; font:15px/1.4 Signika,sans-serif; scrollbar-color:#816e52 #111a22;
+  --button-text-color:#f2ead8; --color-text-primary:#f2ead8;
+}
+.rebreya-ex-board[hidden]{display:none}
+.rebreya-ex-board :is(.ec-row,.ec-top,header,.ec-tags){display:flex;align-items:center;gap:8px;margin-bottom:9px}
+.rebreya-ex-board :is(.ec-top,.ec-row){justify-content:space-between}
+.rebreya-ex-board .ec-top button,.rebreya-ex-board .ec-row button,.rebreya-ex-board .ec-tags button{width:auto}
+.rebreya-ex-board .ec-tags{flex-wrap:wrap;gap:5px}
+.rebreya-ex-board header{gap:13px;padding:10px 0;border-block:1px solid #ffffff1a}
+.rebreya-ex-board header img{width:68px;height:68px;border-radius:8px;border:1px solid #806747}
+.rebreya-ex-board h2,.rebreya-ex-board h3{color:#ffdfaa;font:600 21px/1.15 Signika,sans-serif;margin:4px 0;text-shadow:none;border:0}
+.rebreya-ex-board h3{font-size:17px;margin-top:15px}
+.rebreya-ex-board small{color:#bec9d2;font-size:12px;letter-spacing:.03em}
+.rebreya-ex-board header b{color:#a3cff2}
+.rebreya-ex-board :is(button,select,input[type=number]){
+  width:100%;min-height:30px;border-radius:5px;background:#2c3b48;color:#f4ede0;border:1px solid #475867;
+  font:14px Signika,sans-serif;margin:3px 0;padding:5px 8px;cursor:pointer
+}
+.rebreya-ex-board option{background:#202e39;color:white}
+.rebreya-ex-board button:hover{background:#435363;border-color:#d6af79}
+.rebreya-ex-board button:disabled{opacity:.48;cursor:default}
+.rebreya-ex-board button.ec-part{display:flex;justify-content:space-between;border:0;background:#ffffff08}
+.rebreya-ex-board button.ec-part:hover{background:#ffffff19}
+.rebreya-ex-board .enough b{color:#9ee0b4}
+.rebreya-ex-board .missing b,.rebreya-ex-board .ec-alert{color:#f4bd84}
+.rebreya-ex-board button:is([data-cmd=craft],[data-cmd=fill],[data-cmd=resume]){background:#e3ba7a;color:#151f27;font-weight:bold;min-height:37px}
+.rebreya-ex-board button[data-cmd=break]{color:#f29786}
+.rebreya-ex-board details{margin:8px 0}
+.rebreya-ex-board summary{cursor:pointer;color:#bdccdb}
+.rebreya-ex-board label{display:flex;align-items:center;gap:5px}
+.rebreya-ex-board progress{width:100%;accent-color:#79c8a1}

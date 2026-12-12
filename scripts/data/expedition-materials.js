@@ -1,19 +1,12 @@
-const icons = "modules/rebreya-main/templates/icons/";
-
-const materials = [
-  {id:"expedition-scrap", name:"Металлолом", weight:1, icon:"Materials/Железо.webp"},
-  {id:"expedition-rubber", name:"Резина", weight:0.5, icon:"Materials/Кожа.webp"},
-  {id:"expedition-plate", name:"Пластина", weight:0.75, icon:"Materials/Сталь.webp"},
-  {id:"expedition-bolts", name:"Болты", weight:0.125, icon:"Goods/Стальной болт.webp"},
-  {id:"expedition-patch", name:"Ремонтная заплата", weight:0.25, icon:"Materials/Ткань.webp"},
-  {id:"expedition-traction", name:"Настил под колёса", weight:2, icon:"Materials/Дерево.webp"},
-  {id:"expedition-crate", name:"Грузовой ящик", weight:2, icon:"Goods/Ящик, деревянный.webp"}
-];
+import {raw,recipes} from "./expedition-recipes.js";
 
 export function addExpeditionMaterials(catalog) {
   const rows = Array.isArray(catalog) ? catalog : [];
-  const ids = new Set(rows.map(row => row?.id));
-  return [...rows,...materials.filter(row => !ids.has(row.id)).map(({icon,...row}) => ({
-    ...row,type:"Экспедиция",priceGold:0,img:icons + icon
-  }))];
+  const ids = new Set(rows.map(item=>item.id));
+  const additions=[
+    ...raw.filter(item=>item.id.startsWith("expedition-")),
+    ...recipes.map(({output:id,name,img,weight})=>({id,name,img,weight})),
+    {id:"expedition-traction",name:"Настил под колёса",weight:1,img:"modules/rebreya-main/templates/icons/Materials/Дерево.webp"}
+  ];
+  return [...rows,...additions.filter(item=>!ids.has(item.id)).map(item=>({...item,type:"Экспедиция",priceGold:0}))];
 }

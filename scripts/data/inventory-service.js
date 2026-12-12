@@ -8114,6 +8114,7 @@ export class InventoryService {
     }
     else {
       const stockRequest = await this.#craftStockRequest(request, quote, null, actor);
+      options.beforeReservation?.(actor);
       const receipts = this.#prepareCraftDebitReceipts(actor, stockRequest);
       record = await this.#startCraftMutationRecord(execution, {
         id: operationId,
