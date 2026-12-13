@@ -1,5 +1,5 @@
 import { MODULE_ID } from "../constants.js";
-import { canUseRingEntry } from "../data/spell-storing-ring.js?v=1.6.49";
+import { canUseRingEntry } from "../data/spell-storing-ring.js?v=1.6.50";
 import { isMagicItem } from "../shared/magic-item-classification.js?v=1.5.47";
 
 const registeredHooks = new WeakSet();

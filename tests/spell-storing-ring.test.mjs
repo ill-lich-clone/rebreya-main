@@ -36,6 +36,46 @@ function fixture() {
   return { actor, ring, slot, spell, activities, writes };
 }
 
+test("the chosen copy alone uses its native cast, and stale or unavailable charges cannot be used", async () => {
+  const { useRingSpell } = await import("../scripts/data/spell-storing-ring.js");
+  const { actor, ring, activities, slot } = fixture();
+  actor.system.spells.pact.level = 2;
+  await storeRingSpell(ring, choice);
+  assert.deepEqual(ringOptions(ring).slots.map(s => [s.key, s.value]), [["spell2", 2], ["pact", 1]]);
+  await storeRingSpell(ring, { ...choice, slot: "pact" });
+  const [first, second] = activities.values();
+  const calls = [];
+  for (const e of activities.values()) e.use = async () => { calls.push(e.id); };
+  assert.deepEqual(ringOptions(ring).entries.map(e => e.id), [first.id, second.id]);
+  assert.equal(slot.value, 2);
+  assert.equal(actor.system.spells.pact.value, 0);
+  await assert.rejects(useRingSpell(ring, second.id));
+  ring.system.equipped = true;
+  await assert.rejects(useRingSpell(ring, second.id));
+  ring.system.attuned = true;
+  await useRingSpell(ring, second.id);
+  assert.deepEqual(calls, [second.id]);
+  assert.equal(ringOptions(ring).used, 4); // native cancellation
+  second.uses.spent = 1;
+  await assert.rejects(useRingSpell(ring, second.id));
+  await assert.rejects(useRingSpell(ring, "unknown"));
+  actor.isOwner = false;
+  await assert.rejects(useRingSpell(ring, first.id));
+  assert.deepEqual(calls, [second.id]);
+  assert.equal(slot.value, 2);
+});
+
+test("a foreign UUID cannot select a spell even with a matching embedded id", async () => {
+  const { actor, ring, spell, writes } = fixture();
+  const { droppedRingSpell } = await import("../scripts/data/spell-storing-ring.js");
+  assert.equal(droppedRingSpell(ring, "Actor.other.Item.s"), null);
+  assert.equal(droppedRingSpell(ring, spell.uuid), spell);
+  actor.items.delete(spell.id);
+  assert.equal(droppedRingSpell(ring, spell.uuid), null);
+  assert.equal(writes.length, 0);
+});
+
+
 test("upcast and pact charges fill five levels, freeze spell stats and never cast on insertion", async () => {
   const { actor, ring, slot, spell, activities } = fixture();
   await Promise.all([storeRingSpell(ring, choice), storeRingSpell(ring, choice)]);
@@ -89,28 +129,104 @@ test("reject invalid, spent, stale, unowned and item-granted choices before writ
   assert.equal(f.writes.length, 0);
 });
 
-test("macro and cloned item activity open the same dialog on a live owned ring", async () => {
-  const { openSpellStoringRing } = await import("../scripts/ui/spell-storing-ring.js");
+async function uiModule() {
+  const before = globalThis.foundry;
+  class Base {
+    renders = 0;
+    async render() { this.renders++; this.rendered = true; return this; }
+    bringToFront() { this.raised = true; }
+    maximize() {}
+    _onClose() {}
+    async close() { this.rendered = false; this._onClose({}); }
+  }
+  globalThis.foundry = { applications: { api: { ApplicationV2: Base, HandlebarsApplicationMixin: cls => cls } } };
+  try { return await import("../scripts/ui/spell-storing-ring.js?window-tests"); }
+  finally { globalThis.foundry = before; }
+}
+
+test("macro and cloned item reuse one live ring app, choose another without spending", async () => {
+  const { openSpellStoringRing } = await uiModule();
   const { actor, ring, spell, slot } = fixture();
-  const calls = [];
-  const DialogV2 = { wait: async options => { calls.push(options); return null; } };
+  const DialogV2 = { wait: async () => "second" };
   const context = { actor, DialogV2 };
   spell.name = "<Щит>";
-  await openSpellStoringRing(null, context);
-  await openSpellStoringRing({ ...ring }, context);
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0].content, calls[1].content);
-  assert.match(calls[0].content, /0 из 5/);
-  assert.match(calls[0].content, /&lt;Щит&gt;/);
+  const first = await openSpellStoringRing(null, context);
+  const reopened = await openSpellStoringRing({ ...ring }, context);
+  assert.ok(first);
+  assert.equal(first, reopened);
+  assert.equal(first.renders, 1);
+  assert.equal(first.raised, true);
+  const view = await first._prepareContext();
+  assert.equal(view.used, 0);
+  assert.equal(view.spells.length, 1);
+  assert.equal(view.spells[0].slots.length, 2);
   assert.equal(slot.value, 3);
   const other = { ...ring, id: "second", name: "Другое", system: { ...ring.system, activities: new Map() } };
   actor.items.set(other.id, other);
-  const answers = ["second", choice];
-  DialogV2.wait = async () => answers.shift();
-  await openSpellStoringRing(null, context);
+  const second = await openSpellStoringRing(null, context);
+  assert.notEqual(first, second);
+  assert.equal(second.title, other.name);
+  await second.run("store", choice);
   assert.equal(ringOptions(other).used, 2);
   assert.equal(ringOptions(ring).used, 0);
   assert.equal(slot.value, 2);
+  await first.close();
+  assert.notEqual(first, await openSpellStoringRing(ring, context));
+  await second.close();
+});
+
+test("template escapes names, renders one row with separate pact counts and no spell select", async t => {
+  const { createRequire } = await import("node:module");
+  let hbs;
+  try { hbs = createRequire(import.meta.url)("handlebars"); } catch { return t.skip("Set NODE_PATH to Foundry node_modules"); }
+  const { readFile } = await import("node:fs/promises");
+  const { openSpellStoringRing, matchesSpell } = await uiModule();
+  const { actor, ring, spell } = fixture();
+  actor.system.spells.pact.level = 2;
+  spell.name = "<Щит>";
+  assert.equal(matchesSpell("Ледяное копьё", " КОПЬЕ "), true);
+  assert.equal(matchesSpell("Щит", "шар"), false);
+  const app = await openSpellStoringRing(ring, { actor });
+  const src = await readFile(new URL("../templates/spell-storing-ring.hbs", import.meta.url), "utf8");
+  const html = hbs.compile(src)(await app._prepareContext());
+  assert.doesNotMatch(html, /<select|<Щит>/u);
+  assert.match(html, /&lt;Щит&gt;/u);
+  assert.match(html, /data-slot="spell2"/u);
+  assert.match(html, /data-slot="pact"/u);
+  assert.equal(html.match(/data-spell-row=/gu)?.length, 1);
+  actor.system.spells.pact.level = 3;
+  actor.items.set("other", { ...spell, id: "other", name: "Второе заклинание" });
+  await storeRingSpell(ring, choice);
+  await storeRingSpell(ring, { ...choice, slot: "pact" });
+  const full = hbs.compile(src)(await app._prepareContext());
+  assert.equal(full.match(/Кольцо заполнено/gu)?.length, 1);
+  assert.doesNotMatch(full, /Не хватает места/u);
+  assert.match(full, /data-action="cast"/u);
+  await app.close();
+});
+
+test("plain hover text preserves damage and link labels without Foundry syntax", async () => {
+  const { spellHint } = await uiModule();
+  assert.equal(spellHint("Урон [[/r 1d4 + 1]].<br>См. @UUID[Item.foo]{Щит}."), "Урон 1d4 + 1.\nСм. Щит.");
+});
+
+test("updates are scoped to the ring and its owner, coalesced and released on close", async () => {
+  const { openSpellStoringRing } = await uiModule();
+  const { actor, ring } = fixture();
+  const listeners = new Map();
+  const hooks = { on(name, fn) { listeners.set(name, fn); return fn; }, off(name) { listeners.delete(name); } };
+  const app = await openSpellStoringRing(ring, { actor, hooks });
+  listeners.get("updateActor")(actor, { system: { attributes: { hp: { value: 4 } } } });
+  listeners.get("updateActor")({}, { system: { spells: {} } });
+  listeners.get("updateItem")({ actor, id: "other", type: "equipment" }, { system: { activities: {} } });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(app.renders, 1);
+  listeners.get("updateActor")(actor, { system: { spells: { spell2: { value: 1 } } } });
+  listeners.get("updateItem")(ring, { system: { attuned: true } });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(app.renders, 2);
+  await app.close();
+  assert.equal(listeners.size, 0);
 });
 
 test("activity hook opens the ring without posting a utility use", async () => {
@@ -157,27 +273,24 @@ test("consumption fails closed if another cast and recharge removed the open dia
   assert.equal(prepareRingUse({ item: cached }, {}), true); // unrelated orphan links are outside ring scope
 });
 
-test("Foundry DialogV2 cancel and overflow refusal close silently without spending", async () => {
-  const { openSpellStoringRing } = await import("../scripts/ui/spell-storing-ring.js");
+test("overflow refusal keeps the window open and explicit loss spends exactly one slot", async () => {
+  const { openSpellStoringRing } = await uiModule();
   const { ring, slot } = fixture();
-  const original = globalThis.ui, warnings = [];
-  globalThis.ui = { notifications: { warn: message => warnings.push(message) } };
-  try {
-    const DialogV2 = { wait: async ({ buttons }) => buttons[0].callback() ?? buttons[0].action };
-    await openSpellStoringRing(ring, { DialogV2 });
-    assert.equal(slot.value, 3);
-    await storeRingSpell(ring, choice);
-    await storeRingSpell(ring, choice);
-    let asked = 0;
-    DialogV2.wait = async ({ buttons }) => buttons[1].callback(null, { form: { elements: { choice: { value: "0" } } } });
-    DialogV2.confirm = async () => { asked++; return false; };
-    await openSpellStoringRing(ring, { DialogV2 });
-    assert.equal(asked, 1);
-    assert.equal(slot.value, 1);
-    assert.deepEqual(warnings, []);
-  } finally { globalThis.ui = original; }
+  await storeRingSpell(ring, choice);
+  await storeRingSpell(ring, choice);
+  let asked = 0;
+  const DialogV2 = { confirm: async () => ++asked === 2 };
+  const app = await openSpellStoringRing(ring, { DialogV2 });
+  await app.run("store", choice);
+  assert.equal(asked, 1);
+  assert.equal(slot.value, 1);
+  assert.equal(app.rendered, true);
+  await app.run("store", choice);
+  assert.equal(asked, 2);
+  assert.equal(slot.value, 0);
+  assert.equal(ringOptions(ring).used, 4);
+  await app.close();
 });
-
 
 test("failed ring update restores the spent slot", async () => {
   const { ring, slot } = fixture();

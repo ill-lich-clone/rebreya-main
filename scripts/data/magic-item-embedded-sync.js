@@ -1,4 +1,4 @@
-import { SPELL_RING_ID } from "./spell-storing-ring.js?v=1.6.49";
+import { SPELL_RING_ID } from "./spell-storing-ring.js?v=1.6.50";
 
 const MODULE_ID = "rebreya-main";
 const DEFERRED_EMBEDDED_ITEM_NAMES = new Set([

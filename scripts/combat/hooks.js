@@ -1,5 +1,5 @@
 import { MODULE_ID } from "../constants.js";
-import { isSpellRing, prepareRingUse } from "../data/spell-storing-ring.js?v=1.6.49";
+import { isSpellRing, prepareRingUse } from "../data/spell-storing-ring.js?v=1.6.50";
 import { startSteelWind } from "./renna-steel-wind.js?v=1.6.48";
 import { canUseCraftedPotion } from "../data/alchemy-crafting-rules.js?v=1.5.72";
 import { hasGroupedCombatPhases } from "../integrations/grouped-combat-effects.js?v=1.5.87";

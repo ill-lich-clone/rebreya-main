@@ -30,25 +30,52 @@ function spellSlots(actor) {
   return slots;
 }
 
-export function ringOptions(ring) {
+function requireOwner(ring) {
   const actor = ring?.actor;
   if (!actor?.isOwner || ring.isOwner === false || !isSpellRing(ring) || actor.items.get(ring.id) !== ring) {
     throw Error("Выберите своё Кольцо хранения заклинаний.");
   }
+  return actor;
+}
+
+export function droppedRingSpell(ring, uuid) {
+  if (typeof uuid !== "string" || !uuid) return null;
+  const actor = requireOwner(ring);
+  const spell = actor.items.get(uuid.split(".").at(-1));
+  return spell?.uuid === uuid && availableSpell(spell)
+    && spellSlots(actor).some(slot => slot.level >= spell.system.level) ? spell : null;
+}
+
+export async function useRingSpell(ring, id) {
+  requireOwner(ring);
+  const entry = ring.system.activities.get(id);
+  if (!isStored(entry) || !canUseRingEntry(entry) || entry.type !== "cast") {
+    throw Error("Заклинание недоступно. Проверьте содержимое, экипировку и настройку кольца.");
+  }
+  return entry.use();
+}
+
+export function ringContents(ring) {
   const entries = [], spent = [];
   let used = 0;
   for (const activity of ring.system.activities.values()) {
     if (!isStored(activity)) continue;
     if (activity.uses.spent > 0) spent.push(activity.id);
     else {
-      entries.push({ name: activity.name, level: activity.spell.level });
+      entries.push({ id: activity.id, name: activity.name, level: activity.spell.level,
+        img: activity.img, usable: canUseRingEntry(activity) });
       used += activity.spell.level;
     }
   }
+  return { entries, used, spent };
+}
+
+export function ringOptions(ring) {
+  const actor = requireOwner(ring);
   const slots = spellSlots(actor);
   const spells = Array.from(actor.items.values()).filter(availableSpell)
     .filter(spell => slots.some(slot => slot.level >= spell.system.level));
-  return { entries, used, spent, slots, spells };
+  return { ...ringContents(ring), slots, spells };
 }
 
 function storedActivity(id, actor, source, level) {
@@ -82,12 +109,13 @@ function storedActivity(id, actor, source, level) {
 export async function storeRingSpell(ring, { spellId, slot, allowLoss = false }) {
   const actor = ring?.actor;
   if (pending.has(actor)) return "busy";
-  const { spells, slots, used, spent } = ringOptions(ring);
-  const source = spells.find(item => item.id === spellId);
-  const selected = slots.find(entry => entry.key === slot);
-  if (!source || !selected || selected.level < source.system.level) {
+  requireOwner(ring);
+  const source = actor.items.get(spellId);
+  const selected = spellSlots(actor).find(entry => entry.key === slot);
+  if (!source || !availableSpell(source) || !selected || selected.level < source.system.level) {
     throw Error("Заклинание или ячейка больше недоступны.");
   }
+  const { used, spent } = ringContents(ring);
   const overflow = used + selected.level > 5;
   if (overflow && !allowLoss) return "overflow";
   const path = `system.spells.${slot}.value`;
