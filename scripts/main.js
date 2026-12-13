@@ -41,7 +41,8 @@ import { ALCHEMY_EXTRACTION_COMMAND, registerAlchemyExtractionCommands } from ".
 import { AlchemyReagentService, registerAlchemyReagentSettings } from "./data/alchemy-reagent-service.js?v=1.5.72";
 import { repairWorldAmmunitionCompatibility } from "./data/ammunition-compatibility.js?v=1.5.31";
 import { repairDfredsExhaustionIcons } from "./integrations/dfreds-exhaustion-icons.js?v=1.5.69";
-import { MagicItemsCompendiumService } from "./data/magic-items-compendium.js?v=1.6.29";
+import { MagicItemsCompendiumService } from "./data/magic-items-compendium.js?v=1.6.49";
+import { openSpellStoringRing } from "./ui/spell-storing-ring.js?v=1.6.49";
 import { FeatsCompendiumService, repairOwnedHardySpirit, syncOwnedHardySpirit } from "./data/feats-compendium.js?v=1.6.25";
 import { GlossaryCompendiumService } from "./data/glossary-compendium.js?v=1.4.330";
 import { BackgroundsCompendiumService } from "./data/backgrounds-compendium.js?v=1.4.330";
@@ -340,7 +341,7 @@ import {
   isValidStorageTokenCharacterPayload,
   storageCharacterTokenUuidForClaim
 } from "./data/storage-command-service.js?v=1.6.22";
-import { registerCombatHooks } from "./combat/hooks.js?v=1.6.48";
+import { registerCombatHooks } from "./combat/hooks.js?v=1.6.49";
 import { SandChildService } from "./combat/sand-child-service.js?v=1.6.16";
 import { SandChildPlacement } from "./ui/sand-child-placement.js?v=1.6.16";
 import { registerSandChildCommands } from "./infrastructure/foundry/sand-child-command.js?v=1.6.16";
@@ -404,7 +405,7 @@ import { registerClassCombatCommands } from "./infrastructure/foundry/class-comb
 import { registerEliasConcentrationCommand, registerEliasConcentrationHooks } from "./combat/elias-concentration.js?v=1.6.35";
 import { RaceAutomationService, SOCKET_EVENT_RACE_AUTOMATION } from "./combat/race-automation-service.js?v=1.5.70";
 import { GrappleAutomationService, GRAPPLE_LINK_FLAG, getTwistedLinkForToken } from "./combat/grapple-automation-service.js?v=1.5.81";
-import { GrappleMacroService } from "./combat/grapple-macro-service.js?v=1.6.13";
+import { GrappleMacroService } from "./combat/grapple-macro-service.js?v=1.6.49";
 import { GrapplePlacementPreview } from "./combat/grapple-placement-preview.js?v=1.5.59";
 import { getActorHandReservations } from "./integrations/held-items.js?v=1.5.29";
 import { CraftsmanGadgetService } from "./combat/craftsman-gadget-service.js?v=1.5.60";
@@ -423,7 +424,7 @@ import {
   extendDnd5eItemTypes,
   registerDnd5eSheetExtensions,
   registerRebreyaWeaponBaseItemsFromGearPack
-} from "./integrations/dnd5e-sheet-extensions.js?v=1.6.27";
+} from "./integrations/dnd5e-sheet-extensions.js?v=1.6.49";
 import { registerHeldShieldArmorClassPatch } from "./integrations/held-shield-ac.js?v=1.6.28";
 import { registerEquipmentBonusPatches } from "./integrations/equipment-bonuses.js?v=1.5.59";
 import { registerTravelMapHooks } from "./integrations/travel-map-hooks.js?v=1.4.141-auraeffects-inactive-scene";
@@ -8734,6 +8735,10 @@ export class RebreyaMainModule {
       ?? model.gear.find((entry) => entry.id === gearId)
       ?? model.gear.find((entry) => normalizeLookupText(entry.name) === normalizedFallbackName);
     return this.gearCompendium.openGear(gearItem);
+  }
+
+  openSpellStoringRing(ring = null) {
+    return openSpellStoringRing(ring);
   }
 
   async openMagicItemById(magicItemId, fallbackName = "") {

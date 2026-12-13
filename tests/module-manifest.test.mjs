@@ -59,7 +59,7 @@ test("current release advances the module cache version", async () => {
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   assert.ok(readme.includes(`- Версия: \`${manifest.version}\`.`), "README release must match module.json");
   assert.ok(readme.includes(`\`${manifest.esmodules[0]}\``), "README entrypoint must match module.json");
-  assert.equal(manifest.version, "1.6.48");
+  assert.equal(manifest.version, "1.6.49");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   for (const entry of [manifest.esmodules[0], "scripts/main-1.6.38.js", "scripts/main-1.6.37.js", "scripts/main-1.6.36.js", "scripts/main-1.6.35.js", "scripts/main-1.6.34.js", "scripts/main-1.6.33.js", "scripts/main-1.6.32.js", "scripts/main-1.6.16.js", "scripts/main-1.6.11.js", "scripts/main-1.6.3.js", "scripts/main-1.6.2.js", "scripts/main-1.5.107.js", "scripts/main-1.5.99.js", "scripts/main-1.5.86.js", "scripts/main-1.5.85.js", "scripts/main-1.5.84.js"]) {
     assert.equal((await readFile(new URL(`../${entry}`, import.meta.url), "utf8")).trim(), 'import "./main.js";');
@@ -188,7 +188,7 @@ test("module manifest loads an unpinned canonical entrypoint for page-refresh up
   const manifest = JSON.parse(await readFile(manifestUrl, "utf8"));
   const [entrypoint] = manifest.esmodules;
 
-  assert.equal(manifest.version, "1.6.48");
+  assert.equal(manifest.version, "1.6.49");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.doesNotMatch(entrypoint, /[?#]/u);
 
@@ -311,7 +311,7 @@ test("production registers the hidden GiantTribe advancement before race compend
   );
   assert.match(
     entrypointSource,
-    /dnd5e-sheet-extensions\.js\?v=1\.6\.27/u
+    /dnd5e-sheet-extensions\.js\?v=1\.6\.49/u
   );
   assert.match(
     entrypointSource,
@@ -400,7 +400,7 @@ test("current entrypoint cache-busts the changed craft durability and transfer g
 
   assert.match(
     canonicalSource,
-    /integrations\/dnd5e-sheet-extensions\.js\?v=1\.6\.27/u
+    /integrations\/dnd5e-sheet-extensions\.js\?v=1\.6\.49/u
   );
   assert.match(sheetSource, /\.\/universal-belt\.js\?v=1\.5\.72/u);
 
@@ -715,7 +715,7 @@ test("combat automation imports preserve their released cache busts", async () =
 
   assert.match(
     entrypointSource,
-    /combat\/hooks\.js\?v=1\.6\.48(?=["'])/u,
+    /combat\/hooks\.js\?v=1\.6\.49(?=["'])/u,
   );
   assert.match(entrypointSource, /curse-eater-automation-service\.js\?v=1\.6\.34(?=["'])/u);
   assert.match(
@@ -775,7 +775,7 @@ test("paladin dogma automation is constructed and routed through the current com
   );
   assert.match(
     entrypointSource,
-    /combat\/hooks\.js\?v=1\.6\.48(?=["'])/u
+    /combat\/hooks\.js\?v=1\.6\.49(?=["'])/u
   );
   assert.match(
     entrypointSource,
@@ -818,7 +818,7 @@ test("held item integrations preserve their released cache bust", async () => {
 
   assert.match(
     entrypointSource,
-    /dnd5e-sheet-extensions\.js\?v=1\.6\.27/u,
+    /dnd5e-sheet-extensions\.js\?v=1\.6\.49/u,
   );
   assert.match(
     entrypointSource,
@@ -843,7 +843,7 @@ test("automatic owned magic item sync cache-busts its live service graph", async
 
   assert.match(
     entrypointSource,
-    /magic-items-compendium\.js\?v=1\.6\.29/u
+    /magic-items-compendium\.js\?v=1\.6\.49/u
   );
   assert.match(
     entrypointSource,
@@ -851,7 +851,7 @@ test("automatic owned magic item sync cache-busts its live service graph", async
   );
   assert.match(
     compendiumSource,
-    /magic-item-embedded-sync\.js\?v=1\.5\.105/u
+    /magic-item-embedded-sync\.js\?v=1\.6\.49/u
   );
   assert.match(compendiumSource, /magicItem\.js\?v=1\.5\.49/u);
 });

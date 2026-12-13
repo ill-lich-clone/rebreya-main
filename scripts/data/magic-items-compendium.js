@@ -15,7 +15,8 @@ import {
   buildMagicItemAutomationProjection,
   buildMagicItemIdentityIndex,
   resolveEmbeddedMagicItemIdentity
-} from "./magic-item-embedded-sync.js?v=1.5.105";
+} from "./magic-item-embedded-sync.js?v=1.6.49";
+import { SPELL_RING_ID } from "./spell-storing-ring.js?v=1.6.49";
 import { formatMagicAttunement } from "../shared/magic-attunement.js?v=1.5.21";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import {
@@ -598,6 +599,13 @@ async function resolveAntagonizeUuid(game) {
   return spell ? `Compendium.${pack.collection}.Item.${spell._id}` : ANTAGONIZE_UUID;
 }
 const MAGIC_ITEM_UTILITY_DEFINITIONS = {
+  [SPELL_RING_ID]: {
+    activities: [{
+      key: "store-spell", name: "Вложить заклинание", activation: "special", cost: null,
+      chatFlavor: "Сохраните заклинание в кольце, потратив ячейку.",
+      runtime: { action: "store-spell" }
+    }]
+  },
   "амулет-пьяницы": {
     activities: [{
       key: "drinking-healing",
@@ -2151,6 +2159,7 @@ const PARTIAL_PASSIVE_MAGIC_ITEM_IDS = new Set([
   "универсальный-инструмент-1"
 ]);
 const PARTIAL_ACTIVITY_MAGIC_ITEM_IDS = new Set([
+  SPELL_RING_ID,
   "амулет-пьяницы",
   "колода-карточного-шулера",
   "бусина-силы",
@@ -2304,6 +2313,7 @@ const PARTIAL_ACTIVITY_MAGIC_ITEM_IDS = new Set([
   "щит-пылающего-дредноута"
 ]);
 const ACTIVITY_AUTOMATION_NOTES = new Map([
+  [SPELL_RING_ID, "Владелец вкладывает свои заклинания. Начальные заклинания и расход материальных компонентов учитываются вручную."],
   ["амулет-пьяницы", "Activity раз в рассвет бросает лечение 4к4 + 4; проверка, что владелец выпил подходящую пинту, остаётся ручной."],
   ["колода-карточного-шулера", "Смертельная сдача автоматизирована как дальнобойная атака заклинанием Ловкостью на 120 футов с уроном 1к8 силовым полем; разбрасывание карт остаётся ручным без подтверждённого spell UUID."],
   ["бусина-силы", "Одноразовая activity автоматизирует спасбросок Ловкости Сл 15 и 5к4 урона силовым полем при провале; заключение, выталкивание и перемещение сферы остаются ручными."],
@@ -3708,7 +3718,9 @@ export function createMagicItemData(item, folderIdByPath, iconLookup = null, act
   const descriptionHtml = buildDescriptionHtml(item, classification);
   const magicItemAutomation = resolveMagicItemAutomationDefinition(item);
   const systemData = buildSystemData(item, classification, descriptionHtml);
-  if (getSpellcastingItemDefinition(item.id) || item.id === "меч-мести") systemData.attunement = "required";
+  if (getSpellcastingItemDefinition(item.id) || item.id === "меч-мести" || item.id === SPELL_RING_ID) {
+    systemData.attunement = "required";
+  }
   const armorProfile = classification.documentType === "equipment"
     ? resolveMagicArmorProfile(item, activityOptions.gear) : null;
   if (armorProfile) {

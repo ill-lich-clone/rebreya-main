@@ -11,7 +11,7 @@ import { TransportCompendiumService } from "../scripts/data/transport-compendium
 import { BuiltinStorageActorService } from "../scripts/data/builtin-storage-actor-service.js?v=1.5.68";
 import { StorageOpenSoundService } from "../scripts/data/storage-open-sound-service.js?v=1.4.145-coin-icons-storage-sound";
 import { GrappleAutomationService } from "../scripts/combat/grapple-automation-service.js?v=1.5.81";
-import { GrappleMacroService } from "../scripts/combat/grapple-macro-service.js?v=1.6.13";
+import { GrappleMacroService } from "../scripts/combat/grapple-macro-service.js?v=1.6.49";
 import { SandChildService } from "../scripts/combat/sand-child-service.js?v=1.6.16";
 import { GrapplePlacementPreview } from "../scripts/combat/grapple-placement-preview.js?v=1.5.59";
 import {
@@ -63,7 +63,7 @@ test("current release reuses the catalog icon cache graph", async () => {
     ...sharedCacheImporters.map((name) => readFile(new URL(`../scripts/data/${name}.js`, import.meta.url), "utf8"))
   ]);
   const manifest = JSON.parse(manifestSource);
-  assert.equal(manifest.version, "1.6.48");
+  assert.equal(manifest.version, "1.6.49");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.match(mainSource, /application\/equipment-size-service\.js\?v=1\.6\.4/u);
   assert.match(mainSource, /combat\/reaction-queue-service\.js\?v=1\.6\.0/u);
@@ -89,7 +89,8 @@ test("current release reuses the catalog icon cache graph", async () => {
       : ["actions-compendium", "transport-compendium",
       "materials-compendium"].includes(name) ? "1\\.6\\.22"
       : name === "spells-compendium" ? "1\\.5\\.102"
-      : ["gear-compendium","magic-items-compendium"].includes(name) ? "1\\.6\\.29"
+      : name === "magic-items-compendium" ? "1\\.6\\.49"
+      : name === "gear-compendium" ? "1\\.6\\.29"
         : name === "classes-compendium" ? "1\\.6\\.23"
         : "1\\.4\\.330";
     assert.match(mainSource, new RegExp(`data/${name}\\.js\\?v=${cacheVersion}`, "u"));

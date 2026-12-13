@@ -8,6 +8,29 @@ function moduleFlags(overrides = {}) {
   return { [MODULE_ID]: { ...overrides } };
 }
 
+test("spell ring sync requires attunement without replacing stored spells or manual utility", () => {
+  const magicItemId = "кольцо-хранения-заклинаний";
+  const flags = moduleFlags({ magicItemId });
+  const stored = { _id: "saved", type: "cast", spell: { uuid: "Actor.a.Item.s" },
+    flags: moduleFlags({ storedSpell: true }), uses: { spent: 1 } };
+  const manual = { _id: "custom", name: "Осмотреть", type: "utility" };
+  const charge = { _id: "charge", type: "utility", flags: moduleFlags({ magicItemAutomation: true,
+    magicItemRuntime: { action: "store-spell" } }) };
+  const item = { _id: "r", type: "equipment", flags, effects: [],
+    system: { quantity: 1, activities: { saved: stored, custom: manual } } };
+  const projection = embeddedSync.buildMagicItemAutomationProjection({ flags, type: "equipment",
+    system: { attunement: "required", activities: { charge } } });
+  const apply = () => embeddedSync.buildEmbeddedMagicItemPatch(item, projection, { status: "resolved", magicItemId });
+  const result = apply();
+  assert.equal(result.update.system.attunement, "required");
+  assert.deepEqual(result.update.system.activities, { saved: stored, custom: manual, charge });
+  assert.deepEqual(result.activityIdsToDelete, []);
+  item.flags = result.update.flags;
+  Object.assign(item.system, result.update.system);
+  assert.equal(apply().status, "unchanged");
+});
+
+
 test("legacy Necklace of Fireballs changes type in place and preserves owned item fields", () => {
   const id = "ожерелье-огненных-шаров";
   const flags = moduleFlags({ magicItemId: id, foundryType: "consumable", foundrySubtype: "potion" });

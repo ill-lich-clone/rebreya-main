@@ -1,4 +1,5 @@
 import { MODULE_ID } from "../constants.js";
+import { isSpellRing, prepareRingUse } from "../data/spell-storing-ring.js?v=1.6.49";
 import { startSteelWind } from "./renna-steel-wind.js?v=1.6.48";
 import { canUseCraftedPotion } from "../data/alchemy-crafting-rules.js?v=1.5.72";
 import { hasGroupedCombatPhases } from "../integrations/grouped-combat-effects.js?v=1.5.87";
@@ -397,6 +398,14 @@ export function registerCombatHooks(moduleApi) {
   }
 
   if (hasMagicItemsCompendium) {
+    Hooks.on("dnd5e.preUseActivity", (activity, usage) => {
+      if (activity?.flags?.[MODULE_ID]?.magicItemRuntime?.action === "store-spell" && isSpellRing(activity.item)) {
+        void moduleApi.openSpellStoringRing(activity.item);
+        return false;
+      }
+      return prepareRingUse(activity, usage);
+    });
+    Hooks.on("dnd5e.preActivityConsumption", prepareRingUse);
     Hooks.on("dnd5e.preApplyDamage", (actor, amount, updates, options) => {
       return moduleApi.magicItemsCompendium.captureDnd5ePreApplyDamage?.(actor, amount, updates, options) ?? true;
     });

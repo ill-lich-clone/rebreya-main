@@ -1,4 +1,5 @@
 import { MODULE_ID } from "../constants.js";
+import { canUseRingEntry } from "../data/spell-storing-ring.js?v=1.6.49";
 import { isMagicItem } from "../shared/magic-item-classification.js?v=1.5.47";
 
 const registeredHooks = new WeakSet();
@@ -9,8 +10,8 @@ export function filterMagicItemSpellbook(actor, context) {
   const equipped = new Set(Object.values(slots).map(slot => slot?.itemId).filter(Boolean));
   section.items = section.items.filter(spell => {
     const cachedFor = spell.getFlag?.("dnd5e", "cachedFor") ?? spell.flags?.dnd5e?.cachedFor;
-    const item = cachedFor ? spell.system?.linkedActivity?.item : null;
-    return !isMagicItem(item) || equipped.has(item.id);
+    const entry = cachedFor ? spell.system?.linkedActivity : null;
+    return !isMagicItem(entry?.item) || (equipped.has(entry.item.id) && canUseRingEntry(entry));
   });
 }
 

@@ -25,6 +25,19 @@ globalThis.CONST ??= {
 
 const magicItemsCompendium = await import("../scripts/data/magic-items-compendium.js");
 
+test("spell ring grants a free loading action even before attunement", () => {
+  const [item] = magicItemsCompendium.normalizeMagicItems(MAGIC_ITEMS.filter(i => i.id === "кольцо-хранения-заклинаний"));
+  const ring = magicItemsCompendium.createMagicItemData(item, new Map());
+  assert.equal(ring.system.attunement, "required");
+  const [charge] = Object.values(ring.system.activities);
+  assert.equal(charge.name, "Вложить заклинание");
+  assert.equal(charge.type, "utility");
+  assert.equal(charge.flags["rebreya-main"].magicItemRuntime.action, "store-spell");
+  assert.deepEqual(charge.consumption.targets, []);
+  assert.equal(charge.consumption.spellSlot, false);
+});
+
+
 test("Necklace of Fireballs is wondrous equipment with expendable beads", () => {
   const original = MAGIC_ITEMS.find(item => item.id === "ожерелье-огненных-шаров");
   const [item] = magicItemsCompendium.normalizeMagicItems([original]);
@@ -435,7 +448,7 @@ test("catalog gap report locks current coverage totals by rarity", () => {
     [
       { rarity: "Обычный", total: 102, full: 34, partial: 16, manual: 52, candidates: 21 },
       { rarity: "Необычный", total: 170, full: 70, partial: 52, manual: 48, candidates: 33 },
-      { rarity: "Редкий", total: 192, full: 66, partial: 63, manual: 63, candidates: 51 },
+      { rarity: "Редкий", total: 192, full: 66, partial: 64, manual: 62, candidates: 50 },
       { rarity: "Очень редкий", total: 124, full: 37, partial: 43, manual: 44, candidates: 33 },
       { rarity: "Легендарный", total: 82, full: 26, partial: 28, manual: 28, candidates: 27 },
       { rarity: "Артефакт", total: 1, full: 0, partial: 0, manual: 1, candidates: 1 },
