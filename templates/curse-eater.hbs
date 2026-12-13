@@ -1,0 +1,54 @@
+<section class="ce-body">
+  <header class="ce-summary">
+    <img src="{{img}}" alt="" width="54" height="54">
+    <div class="ce-owner"><strong>{{actorName}}</strong><span>Пожиратель проклятий</span></div>
+    <div class="ce-progress">
+      <div>Ступень <b>{{tier}} из 8</b></div>
+      <div class="ce-meter" aria-hidden="true">{{#each rows}}<span class="{{#if active}}lit{{/if}}"></span>{{/each}}</div>
+    </div>
+  </header>
+  <div class="ce-hint">
+    {{#if next}}
+      <i class="fa-solid fa-arrow-up" aria-hidden="true"></i>
+      <span>До {{next.numeral}} ступени нужно ещё одно проклятие. <b>{{nextMinimum}}{{#unless artifact}} или выше{{/unless}}</b></span>
+    {{else}}
+      <i class="fa-solid fa-check" aria-hidden="true"></i> Достигнута высшая ступень
+    {{/if}}
+  </div>
+  {{#if empty}}<p class="ce-empty">Наденьте проклятый предмет на кукле героя. Активные эффекты «Проклят» тоже учитываются.</p>{{/if}}
+  <div class="ce-columns"><span>Бонусы ступеней</span><span>Проклятие</span></div>
+  <div class="ce-list">
+    {{#each rows}}
+      <div class="ce-row {{#if active}}active{{else if next}}next{{/if}}">
+        <div class="ce-bonus">
+          <span class="ce-number" data-tooltip="{{minimum}}{{#unless manual}} или выше{{/unless}}">{{numeral}}</span>
+          <div>{{bonus}}
+            {{#if choose}}
+              <div class="ce-choice">
+                {{#if ../pair}}<span>{{../pair}}</span>{{/if}}
+                <button type="button" data-action="choose">{{#if ../pair}}Изменить{{else}}Выбрать{{/if}}</button>
+              </div>
+            {{/if}}
+            {{#if manual}}<small>Штрафы снимает Мастер</small>{{/if}}
+          </div>
+        </div>
+        {{#if source}}
+          <div class="ce-source">
+            <img width="32" height="32" src="{{source.img}}" alt="">
+            <div><strong>{{source.name}}</strong><small>{{source.origin}} · {{source.rarityLabel}}</small></div>
+          </div>
+        {{else}}
+          <div class="ce-locked"><i class="fa-solid fa-lock" aria-hidden="true"></i> {{minimum}}{{#unless manual}} или выше{{/unless}}</div>
+        {{/if}}
+      </div>
+    {{/each}}
+    {{#if remaining}}
+      <div class="ce-columns">Не зачтены</div>
+      {{#each remaining}}
+        <div class="ce-source ce-extra"><img width="32" height="32" src="{{img}}" alt="">
+          <div><strong>{{name}}</strong><small>{{origin}} · {{rarityLabel}}</small></div>
+        </div>
+      {{/each}}
+    {{/if}}
+  </div>
+</section>

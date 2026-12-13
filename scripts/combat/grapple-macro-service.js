@@ -15,6 +15,7 @@ export const DECAYING_RECOVERY_MACRO_SOURCE_ID = "decaying-recovery-macro";
 export const MOUNTED_MACRO_SOURCE_ID = "mounted-toggle-macro";
 export const ABSORB_SAND_MACRO_SOURCE_ID = "absorb-sand-macro";
 const SPELL_RING_MACRO_SOURCE_ID = "spell-storing-ring-macro";
+const CURSE_EATER_MACRO_SOURCE_ID = "curse-eater-macro";
 
 const MANAGED_FLAG = "managed";
 const SOURCE_ID_FLAG = "sourceId";
@@ -207,6 +208,10 @@ export class GrappleMacroService {
     const folderId = documentId(folder);
     if (!folderId) throw new Error("Grapple macro folder has no id");
     const macros = [
+      await this.#syncMacro(game, CURSE_EATER_MACRO_SOURCE_ID, macroData({
+        name: "Пожиратель проклятий", command: "await game.rebreyaMain?.openCurseEater?.();",
+        sourceId: CURSE_EATER_MACRO_SOURCE_ID, folderId, observerOwnershipLevel: this.#observerOwnershipLevel
+      })),
       await this.#syncMacro(game, SPELL_RING_MACRO_SOURCE_ID, macroData({
         name: "Кольцо хранения заклинаний", command: "await game.rebreyaMain?.openSpellStoringRing?.();",
         sourceId: SPELL_RING_MACRO_SOURCE_ID, folderId, observerOwnershipLevel: this.#observerOwnershipLevel

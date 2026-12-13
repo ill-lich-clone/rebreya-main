@@ -210,11 +210,15 @@ test("Curse Eater compendium entry delegates all tier mechanics to its runtime s
 
   assert.ok(curseEater);
   assert.deepEqual(curseEater.effects, []);
-  assert.deepEqual(curseEater.system.activities, {});
+  const activity = curseEater.system.activities.rmCurseEaterView;
+  assert.equal(activity.type, "utility");
+  assert.equal(activity.flags["rebreya-main"].curseEaterWindow, true);
+  assert.deepEqual(activity.consumption.targets, []);
+  assert.equal(activity.consumption.spellSlot, false);
   assert.equal(curseEater.flags["rebreya-main"].automation.status, "active");
   assert.match(
     curseEater.flags["rebreya-main"].automation.notes,
-    /Ступени 1–7.+ступень 8 вручную/u
+    /Ступени 1–7.+8.+характеристик.+Мастер/u
   );
 });
 

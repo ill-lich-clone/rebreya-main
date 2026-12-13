@@ -1,5 +1,6 @@
 import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js?v=1.6.3";
 import { MODULE_ID } from "../constants.js";
+import { createCurseEaterActivity, CURSE_EATER_ACTIVITY_ID } from "../data/curse-eater-activity.js?v=1.6.51";
 import { getInstalledUpgradeItems } from "../data/item-upgrade-service.js?v=1.6.9";
 
 export const CURSE_EATER_RARITY = Object.freeze({
@@ -183,6 +184,10 @@ function collectActiveCurseEffects(actor) {
 }
 
 export function calculateCurseEaterProgress(items = []) {
+  return matchCurseSources(items).progress;
+}
+
+function matchCurseSources(items) {
   const available = (Array.isArray(items) ? items : [])
     .map((item) => ({
       ...item,
@@ -204,10 +209,31 @@ export function calculateCurseEaterProgress(items = []) {
     usedItems.push(available.splice(itemIndex, 1)[0]);
   }
 
+  const progress = { tier: usedItems.length, usedItemIds: usedItems.map(item => item.itemId), usedItems };
+  return { progress, remaining: available };
+}
+
+function windowSnapshot(actor, feat, { progress, remaining }) {
+  if (!feat || !actor.isOwner) return null;
+  // A lower rarity can free a stronger source for a later tier.
+  let position = progress.tier;
+  while (position > 0 && position < CURSE_EATER_TIER_REQUIREMENTS.length
+    && progress.usedItems[position - 1].rarity >= CURSE_EATER_TIER_REQUIREMENTS[position]) {
+    position--;
+  }
+  const describe = row => {
+    const direct = row.curseId === row.itemId;
+    const host = actor.items.get(row.itemId);
+    const source = direct ? actor.effects.get(row.itemId) : actor.items.get(row.curseId) ?? host;
+    return { ...row, name: source?.name || row.itemName, img: source?.img || host?.img || "icons/svg/aura.svg",
+      origin: direct ? "Эффект" : row.curseId ? row.itemName : "Предмет" };
+  };
   return {
-    tier: usedItems.length,
-    usedItemIds: usedItems.map((item) => item.itemId),
-    usedItems
+    actorName: actor.name, img: feat.img || "icons/svg/aura.svg", tier: progress.tier,
+    abilities: normalizeAbilityChoice(readModuleFlag(actor, "curseEater")?.abilities),
+    requirements: CURSE_EATER_TIER_REQUIREMENTS,
+    nextMinimum: CURSE_EATER_TIER_REQUIREMENTS[position] ?? null,
+    usedItems: progress.usedItems.map(describe), remaining: remaining.map(describe)
   };
 }
 
@@ -242,7 +268,7 @@ function bindAbilityChoiceValidation(_event, dialog) {
   update();
 }
 
-export async function promptCurseEaterAbilityChoice() {
+export async function promptCurseEaterAbilityChoice(current = []) {
   const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2
     ?? globalThis.DialogV2
     ?? null;
@@ -256,23 +282,21 @@ export async function promptCurseEaterAbilityChoice() {
     ["wis", "Мудрость"],
     ["cha", "Харизма"]
   ];
-  const options = abilities
-    .map(([value, label]) => `<option value="${value}">${label}</option>`)
+  const options = selected => abilities
+    .map(([value, label]) => `<option value="${value}"${selected === value ? " selected" : ""}>${label}</option>`)
     .join("");
   const result = await DialogV2.wait({
     window: { title: "Пожиратель проклятий" },
     content: `
-      <form>
-        <p>Выберите две разные характеристики. Этот выбор нельзя будет изменить.</p>
+        <p>Выберите две разные характеристики. Каждая получит +1 от VI ступени.</p>
         <div class="form-group">
           <label>Первая характеристика</label>
-          <select name="firstAbility">${options}</select>
+          <select name="firstAbility">${options(current[0])}</select>
         </div>
         <div class="form-group">
           <label>Вторая характеристика</label>
-          <select name="secondAbility">${options}</select>
+          <select name="secondAbility">${options(current[1] ?? "dex")}</select>
         </div>
-      </form>
     `,
     render: bindAbilityChoiceValidation,
     buttons: [
@@ -318,8 +342,11 @@ export function buildCurseEaterEffectData(progress = {}, abilityChoice = []) {
   if (tier >= 5) {
     changes.push(addEffectChange("system.attributes.ac.bonus", "1"));
   }
-  if (tier >= 6 && abilities.length === 2) {
-    changes.push(...abilities.map((ability) => addEffectChange(`system.abilities.${ability}.value`, "1")));
+  if (tier >= 6) {
+    for (const ability of tier >= 8 ? CURSE_EATER_ABILITY_IDS : abilities) {
+      const value = tier >= 8 && abilities.includes(ability) ? "2" : "1";
+      changes.push(addEffectChange(`system.abilities.${ability}.value`, value));
+    }
   }
   if (tier >= 7) {
     changes.push(
@@ -390,6 +417,9 @@ function managedEffectTier(effect) {
 }
 
 export class CurseEaterAutomationService {
+  #windows = new WeakMap();
+  #choosing = new WeakSet();
+
   constructor(options = {}) {
     this.options = options && typeof options === "object" ? options : {};
     this._pendingSyncs = new Map();
@@ -406,7 +436,53 @@ export class CurseEaterAutomationService {
     );
   }
 
+  watchWindow(actor, listener) {
+    this.#windows.set(actor, listener);
+    return () => this.#windows.delete(actor);
+  }
+
+  async #match(actor) {
+    const catalog = await this.options.getUpgradeCatalog?.();
+    return matchCurseSources([...collectActiveCursedItems(actor, catalog), ...collectActiveCurseEffects(actor)]);
+  }
+
+  async readWindow(actor) {
+    if (actor?.type !== "character" || !actor.isOwner) return null;
+    const feat = collectionValues(actor.items).find(isCurseEaterFeat);
+    return feat ? windowSnapshot(actor, feat, await this.#match(actor)) : null;
+  }
+
+  async changeAbilities(actor) {
+    if (await this.#requestChoice(actor)) await this.#scheduleActorSync(actor);
+  }
+
+  async #requestChoice(actor, current) {
+    if (!actor || this.#choosing.has(actor)) return;
+    this.#choosing.add(actor);
+    try {
+      const view = current ?? await this.readWindow(actor);
+      if (!view || view.tier < 6) return;
+      const choose = this.options.chooseAbilities;
+      const selected = normalizeAbilityChoice(await (choose
+        ? choose(actor, view.abilities) : promptCurseEaterAbilityChoice(view.abilities)));
+      if (!selected.length || selected.every(id => view.abilities.includes(id))) return;
+      const latest = await this.readWindow(actor);
+      if (!latest || latest.tier < 6 || latest.abilities.join() !== view.abilities.join()) return;
+      const state = readModuleFlag(actor, "curseEater") ?? {};
+      await actor.setFlag(MODULE_ID, "curseEater", { ...state, abilities: selected });
+      return true;
+    } finally {
+      this.#choosing.delete(actor);
+    }
+  }
+
   applyDnd5ePreUseActivity(activity, usageConfig = {}) {
+    if (activity?.flags?.[MODULE_ID]?.curseEaterWindow && isCurseEaterFeat(activity.item)) {
+      const actor = activity.item.actor;
+      const item = actor?.items?.get(activity.item.id);
+      if (actor?.isOwner && isCurseEaterFeat(item)) this.options.openWindow?.(item);
+      return false;
+    }
     if (
       activity?.type !== "save"
       || usageConfig?.rebreyaCurseEaterDcApplied === true
@@ -426,27 +502,32 @@ export class CurseEaterAutomationService {
     return true;
   }
 
-  #scheduleActorSync(actor) {
+  #scheduleActorSync(actor, immediate = false) {
     if (!actor) return Promise.resolve({ tier: 0, usedItemIds: [], usedItems: [] });
     const current = this._pendingSyncs.get(actor);
-    if (current) return current;
+    if (current) {
+      if (current.running) current.again = true;
+      return current.promise;
+    }
 
     const debounceMs = Math.max(0, Number(this.options.debounceMs ?? 40) || 0);
-    const pending = new Promise((resolve, reject) => {
-      globalThis.setTimeout(async () => {
-        try {
-          resolve(await this.syncActor(actor));
-        }
-        catch (error) {
-          reject(error);
-        }
-        finally {
-          this._pendingSyncs.delete(actor);
-        }
-      }, debounceMs);
+    const pending = { running: false, again: false, prompt: true };
+    const start = immediate ? Promise.resolve() : new Promise(resolve => globalThis.setTimeout(resolve, debounceMs));
+    pending.promise = start.then(async () => {
+      pending.running = true;
+      try {
+        let result;
+        do {
+          pending.again = false;
+          result = await this.#syncOnce(actor, pending);
+        } while (pending.again);
+        return result;
+      } finally {
+        this._pendingSyncs.delete(actor);
+      }
     });
     this._pendingSyncs.set(actor, pending);
-    return pending;
+    return pending.promise;
   }
 
   handleActorChanged(actor, _changed = {}, options = {}) {
@@ -489,9 +570,14 @@ export class CurseEaterAutomationService {
     }
   }
 
-  async syncActor(actor) {
+  syncActor(actor) {
+    return this.#scheduleActorSync(actor, true);
+  }
+
+  async #syncOnce(actor, pending) {
     const emptyProgress = { tier: 0, usedItemIds: [], usedItems: [] };
     if (!actor || actor.type !== "character" || actor.isOwner === false) {
+      this.#windows.get(actor)?.(null);
       return emptyProgress;
     }
 
@@ -499,6 +585,11 @@ export class CurseEaterAutomationService {
     const feats = items.filter(isCurseEaterFeat);
     const hasFeat = feats.length > 0;
     for (const feat of feats) {
+      const activities = feat.system?.activities;
+      if (activities && !(activities.get?.(CURSE_EATER_ACTIVITY_ID) ?? activities[CURSE_EATER_ACTIVITY_ID])) {
+        await feat.update({ [`system.activities.${CURSE_EATER_ACTIVITY_ID}`]: createCurseEaterActivity() },
+          { rebreyaCurseEaterSync: true });
+      }
       const legacyIds = collectionValues(feat.effects)
         .map(documentId)
         .filter((effectId) => LEGACY_CURSE_EATER_EFFECT_IDS.has(effectId));
@@ -510,13 +601,11 @@ export class CurseEaterAutomationService {
       }
     }
 
-    const upgradeCatalog = hasFeat ? await this.options.getUpgradeCatalog?.() : null;
-    const progress = hasFeat
-      ? calculateCurseEaterProgress([
-        ...collectActiveCursedItems(actor, upgradeCatalog),
-        ...collectActiveCurseEffects(actor)
-      ])
-      : emptyProgress;
+    const match = hasFeat ? await this.#match(actor) : { progress: emptyProgress, remaining: [] };
+    const { progress } = match;
+    const publish = () => {
+      if (!pending.again) this.#windows.get(actor)?.(windowSnapshot(actor, feats[0], match));
+    };
     const managedEffects = collectionValues(actor.effects).filter(isManagedCurseEaterEffect);
     const previousTier = managedEffectTier(managedEffects[0]);
 
@@ -529,26 +618,17 @@ export class CurseEaterAutomationService {
         });
       }
       if (previousTier > 0) this.#notifyTierChanged(actor, previousTier, 0);
+      publish();
       return progress;
     }
 
     const actorState = readModuleFlag(actor, "curseEater") ?? {};
-    let abilityChoice = normalizeAbilityChoice(actorState.abilities);
-    if (
-      progress.tier >= 6
-      && abilityChoice.length !== 2
-    ) {
-      const chooseAbilities = typeof this.options.chooseAbilities === "function"
-        ? this.options.chooseAbilities
-        : promptCurseEaterAbilityChoice;
-      const selected = normalizeAbilityChoice(await chooseAbilities(actor));
-      if (selected.length === 2) {
-        abilityChoice = selected;
-        await actor.setFlag(MODULE_ID, "curseEater", {
-          ...actorState,
-          abilities: selected
-        });
-      }
+    const abilityChoice = normalizeAbilityChoice(actorState.abilities);
+    if (pending.prompt && progress.tier >= 6 && !abilityChoice.length && !this.#choosing.has(actor)) {
+      await this.#requestChoice(actor, windowSnapshot(actor, feats[0], match));
+      pending.prompt = false;
+      pending.again = true;
+      return progress;
     }
     const desired = buildCurseEaterEffectData(progress, abilityChoice);
     const [primary, ...duplicates] = managedEffects;
@@ -574,6 +654,7 @@ export class CurseEaterAutomationService {
     }
 
     this.#notifyTierChanged(actor, previousTier, progress.tier);
+    publish();
     return progress;
   }
 }

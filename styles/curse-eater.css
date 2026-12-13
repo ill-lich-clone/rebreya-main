@@ -1,0 +1,96 @@
+.application.rm-curse-eater {
+  --ce-gold: #e6c794;
+  --ce-dim: #b5b0c1;
+  --ce-line: #ffffff17;
+  min-width: min(430px, 98vw);
+  max-width: 98vw;
+  min-height: min(460px, 95vh);
+  max-height: 95vh;
+}
+.rm-curse-eater .window-header { background: #15151b; border-bottom: 1px solid #ad8d575c; }
+.application.rm-curse-eater .window-content {
+  background: radial-gradient(ellipse at 10% -15%, #3b2d50, transparent 50%), #15161d;
+  color: #f2ede6;
+  padding: 0;
+}
+.rm-curse-eater .ce-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  container-type: inline-size;
+  padding: 18px 20px 14px;
+  font-size: 14px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.rm-curse-eater :is(.ce-summary, .ce-hint, .ce-bonus, .ce-choice, .ce-source, .ce-locked) {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.rm-curse-eater .ce-summary { gap: 14px; }
+.rm-curse-eater .ce-summary img { border: 1px solid #aa8855; border-radius: 50%; box-shadow: 0 0 18px #aa78ed4a; }
+.rm-curse-eater .ce-owner { flex: 1; display: grid; gap: 4px; color: #c7bbd8; font-size: 13px; }
+.rm-curse-eater .ce-owner strong { font-size: 19px; color: #f2ede6; }
+.rm-curse-eater .ce-progress { width: 36%; min-width: 140px; font-size: 13px; color: var(--ce-dim); }
+.rm-curse-eater .ce-progress div { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+.rm-curse-eater .ce-progress b { font-size: 16px; color: #eee2ff; }
+.rm-curse-eater .ce-meter { margin-top: 7px; }
+.rm-curse-eater .ce-meter span { flex: 1; height: 9px; border: 1px solid #554960; background: #262333; border-radius: 3px; }
+.rm-curse-eater .ce-meter .lit { background: linear-gradient(#d2afff, #9062cc); border-color: #bd96ed; box-shadow: 0 0 8px #ae80fc42; }
+.rm-curse-eater .ce-hint { padding: 10px 12px; margin-top: 16px; color: #d6c9e9; border: 1px solid #ab87da40; border-radius: 7px; background: #9b70c413; }
+.rm-curse-eater .ce-hint b { color: #efe1ff; }
+.rm-curse-eater .ce-empty { color: var(--ce-dim); margin: 10px 0 0; }
+.rm-curse-eater .ce-list { overflow: auto; min-height: 0; scrollbar-color: #716385 transparent; }
+.rm-curse-eater :is(.ce-row, .ce-columns) {
+  display: grid;
+  grid-template-columns: minmax(0, 55fr) minmax(0, 45fr);
+  gap: 12px;
+  align-items: center;
+  padding: 9px 11px;
+}
+.rm-curse-eater .ce-columns { color: var(--ce-gold); font-weight: 600; margin-top: 5px; }
+.rm-curse-eater .ce-row {
+  border: 1px solid var(--ce-line);
+  border-radius: 8px;
+  min-height: 56px;
+  margin-bottom: 5px;
+  color: var(--ce-dim);
+  background: #ffffff03;
+}
+.rm-curse-eater .ce-row.active { background: #ffffff09; color: #f3efe8; }
+.rm-curse-eater .ce-row.next { border-color: #b68beb70; background: #b689f40c; color: #e8dafb; }
+.rm-curse-eater .ce-number {
+  text-align: center;
+  flex: 0 0 33px;
+  padding-block: 6px;
+  background: #ffffff06;
+  border-radius: 7px;
+  font-weight: 600;
+}
+.rm-curse-eater .active .ce-number { color: #e3caff; background: #a776e331; }
+.rm-curse-eater .ce-source img { border-radius: 6px; border: 1px solid #a7865459; flex: none; }
+.rm-curse-eater .ce-source strong { color: var(--ce-gold); }
+.rm-curse-eater .ce-extra { padding: 7px 11px; }
+.rm-curse-eater .ce-list small { display: block; font-size: 12px; color: var(--ce-dim); margin-top: 2px; }
+.rm-curse-eater .ce-locked { font-size: 13px; }
+.rm-curse-eater .ce-locked i { opacity: .6; }
+.rm-curse-eater .ce-choice { flex-wrap: wrap; gap: 5px 8px; color: #d5baff; margin-top: 4px; font-size: 12px; }
+.rm-curse-eater .ce-choice button {
+  width: auto;
+  min-height: 25px;
+  height: auto;
+  padding: 2px 8px;
+  font-size: 12px;
+  background: #513f69;
+  border: 1px solid #b995e8a8;
+  color: #fff;
+}
+.rm-curse-eater .ce-choice button:is(:hover, :focus-visible) { background: #68528a; }
+@container (max-width: 475px) {
+  .rm-curse-eater .ce-row { grid-template-columns: 1fr; gap: 6px; }
+  .rm-curse-eater .ce-row > :last-child { margin-left: 43px; }
+  .rm-curse-eater .ce-columns span + span { display: none; }
+  .rm-curse-eater .ce-summary img { display: none; }
+}

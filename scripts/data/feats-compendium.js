@@ -16,6 +16,7 @@ import {
   normalizeFolderPath,
   resolveNamedIcon
 } from "./compendium-utils.js?v=1.4.327";
+import { createCurseEaterActivity, CURSE_EATER_ACTIVITY_ID } from "./curse-eater-activity.js?v=1.6.51";
 import { syncManagedDocumentsOnActiveGm } from "./managed-compendium-sync.js?v=1.4.330";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import { buildSlug } from "./item-classification.js?v=1.6.29";
@@ -354,7 +355,7 @@ function applyFeatAutomationOverrides(feat) {
       effects: [],
       system: {
         ...feat.system,
-        activities: {}
+        activities: { [CURSE_EATER_ACTIVITY_ID]: createCurseEaterActivity() }
       },
       flags: {
         ...feat.flags,
@@ -363,7 +364,7 @@ function applyFeatAutomationOverrides(feat) {
           automation: {
             ...(isPlainObject(moduleFlags.automation) ? moduleFlags.automation : {}),
             status: "active",
-            notes: "Ступени 1–7 автоматизированы сервисом Пожирателя проклятий; ступень 8 вручную."
+            notes: "Ступени 1–7 автоматизированы. На ступени 8 автоматически добавляется +1 ко всем характеристикам. Штрафы снимает Мастер."
           }
         }
       }

@@ -43,7 +43,8 @@ import { repairWorldAmmunitionCompatibility } from "./data/ammunition-compatibil
 import { repairDfredsExhaustionIcons } from "./integrations/dfreds-exhaustion-icons.js?v=1.5.69";
 import { MagicItemsCompendiumService } from "./data/magic-items-compendium.js?v=1.6.50";
 import { openSpellStoringRing } from "./ui/spell-storing-ring.js?v=1.6.50";
-import { FeatsCompendiumService, repairOwnedHardySpirit, syncOwnedHardySpirit } from "./data/feats-compendium.js?v=1.6.25";
+import { openCurseEater } from "./ui/curse-eater.js?v=1.6.51";
+import { FeatsCompendiumService, repairOwnedHardySpirit, syncOwnedHardySpirit } from "./data/feats-compendium.js?v=1.6.51";
 import { GlossaryCompendiumService } from "./data/glossary-compendium.js?v=1.4.330";
 import { BackgroundsCompendiumService } from "./data/backgrounds-compendium.js?v=1.4.330";
 import { StatesCompendiumService } from "./data/states-compendium.js?v=1.4.330";
@@ -365,7 +366,7 @@ import { ReactionQueueService } from "./combat/reaction-queue-service.js?v=1.6.0
 import { MidiReactionAdapter } from "./integrations/midi-reaction-adapter.js?v=1.6.2";
 import { LongRestPipelineService } from "./rest/long-rest-pipeline-service.js";
 import { RuneKnightAutomationService } from "./combat/rune-knight-automation-service.js?v=1.6.23";
-import { CurseEaterAutomationService } from "./combat/curse-eater-automation-service.js?v=1.6.34";
+import { CurseEaterAutomationService } from "./combat/curse-eater-automation-service.js?v=1.6.51";
 import { CurseUpgradeAutomationService } from "./combat/curse-upgrade-automation-service.js?v=1.5.101";
 import { registerCurseUpgradeSocketCommands } from "./integrations/curse-upgrade-socket.js?v=1.5.60";
 import { SpellAutomationService } from "./combat/spell-automation-service.js?v=1.5.61";
@@ -397,7 +398,7 @@ import { RogueAutomationService } from "./combat/rogue-automation-service.js?v=1
 import {
   PERFORMER_APPLY_RESULT_COMMAND,
   PerformerAutomationService
-} from "./combat/performer-automation-service.js?v=1.6.25";
+} from "./combat/performer-automation-service.js?v=1.6.51";
 import { BardicInspirationCompatService } from "./combat/bardic-inspiration-compat-service.js?v=1.5.60";
 import { registerBardicInspirationCommand, registerBladeFlourishCommand, registerBladeFlourishSpeedCommand } from "./infrastructure/foundry/bardic-inspiration-command.js?v=1.5.56";
 import { MOUNTED_TOGGLE_COMMAND, registerMountedToggleCommand, registerMountedChargeDamageCommand } from "./infrastructure/foundry/mounted-charge-command.js?v=1.5.58";
@@ -405,7 +406,7 @@ import { registerClassCombatCommands } from "./infrastructure/foundry/class-comb
 import { registerEliasConcentrationCommand, registerEliasConcentrationHooks } from "./combat/elias-concentration.js?v=1.6.35";
 import { RaceAutomationService, SOCKET_EVENT_RACE_AUTOMATION } from "./combat/race-automation-service.js?v=1.5.70";
 import { GrappleAutomationService, GRAPPLE_LINK_FLAG, getTwistedLinkForToken } from "./combat/grapple-automation-service.js?v=1.5.81";
-import { GrappleMacroService } from "./combat/grapple-macro-service.js?v=1.6.49";
+import { GrappleMacroService } from "./combat/grapple-macro-service.js?v=1.6.51";
 import { GrapplePlacementPreview } from "./combat/grapple-placement-preview.js?v=1.5.59";
 import { getActorHandReservations } from "./integrations/held-items.js?v=1.5.29";
 import { CraftsmanGadgetService } from "./combat/craftsman-gadget-service.js?v=1.5.60";
@@ -2117,6 +2118,7 @@ export class RebreyaMainModule {
     });
     this.runeKnightAutomationService = new RuneKnightAutomationService(this);
     this.curseEaterAutomationService = new CurseEaterAutomationService({
+      openWindow: item => this.openCurseEater(item),
       getUpgradeCatalog: async () => (await this.getModel()).gearById
     });
     this.curseUpgradeAutomationService = new CurseUpgradeAutomationService(this);
@@ -8735,6 +8737,10 @@ export class RebreyaMainModule {
       ?? model.gear.find((entry) => entry.id === gearId)
       ?? model.gear.find((entry) => normalizeLookupText(entry.name) === normalizedFallbackName);
     return this.gearCompendium.openGear(gearItem);
+  }
+
+  openCurseEater(item = null) {
+    return openCurseEater(item, { service: this.curseEaterAutomationService });
   }
 
   openSpellStoringRing(ring = null) {
