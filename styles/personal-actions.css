@@ -1,0 +1,50 @@
+.rm-modification-tab__points progress { max-width: 100%; width: 145px; height: 7px; accent-color: var(--rm-accent); }
+.rm-modification-tab .rm-modification-overview {
+  padding: 10px 14px;
+  background: var(--rm-surface-panel);
+  color: var(--rm-text-primary);
+  border: 1px solid var(--rm-border-default);
+  border-radius: 8px;
+  max-height: 210px;
+  overflow: auto;
+}
+.rm-modification-overview summary, .rm-treatment summary { cursor: pointer; color: var(--rm-accent-strong); }
+.rm-modification-overview p { margin: 5px 0; }
+.rm-modification-overview p:has(strong) { border-top: 1px solid var(--rm-hairline); padding-top: 6px; }
+.rm-implant-dialog [data-implant-changes] {
+  grid-column: 1 / -1;
+  max-height: min(14vh, 105px);
+  overflow: auto;
+  white-space: pre-line;
+  color: var(--rm-accent-strong);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.application.rm-treat-wounds .window-content { background: var(--rm-surface-window); }
+.rm-treatment { display: grid; gap: 12px; color: var(--rm-text-primary); }
+.rm-treatment p { margin: 0; }
+.rm-treatment-cost { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.rm-treatment-cost span, .rm-treatment details {
+  background: var(--rm-surface-panel);
+  padding: 10px;
+  border: 1px solid var(--rm-border-default);
+  border-radius: 6px;
+}
+.rm-treatment-cost span { font-size: 12px; color: var(--rm-text-secondary); }
+.rm-treatment-cost strong { display: block; margin-top: 4px; color: var(--rm-accent-strong); font-size: 15px; }
+.rm-treatment label { display: block; min-width: 0; }
+.rm-treatment details label { margin-top: 10px; }
+.rm-treatment :is(select,input[type="number"]) { width: 100%; margin-top: 4px; }
+.rm-treatment label:has([type="checkbox"]) { display: flex; align-items: center; gap: 6px; }
+
+.application.rm-treat-wounds .window-content { padding: 14px; }
+.rm-treat-wounds .dialog-form { display: grid; gap: 14px; align-content: start; }
+.rm-treat-wounds .form-footer { display: flex; gap: 8px; }
+.rm-treat-wounds .form-footer button { flex: 1; }
+.rm-treat-wounds [data-action="confirm"]:enabled { background: var(--rm-accent); color: var(--rm-color-ink); font-weight: bold; }
+.rm-treatment :is(select,input[type="number"]), .rm-implant-dialog .rm-implant-dialog__settings :is(select,input[type="number"]) {
+  background-color: var(--rm-surface-input);
+  color: var(--rm-text-primary);
+  border: 1px solid var(--rm-border-default);
+}
+.application.rm-implant-dialog .window-content { background: var(--rm-surface-window); }

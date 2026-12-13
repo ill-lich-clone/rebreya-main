@@ -320,16 +320,35 @@ export class ImplantService {
         Number(right.installed) - Number(left.installed)
         || left.name.localeCompare(right.name, "ru")
       ));
-    const used = entries
-      .filter((entry) => entry.installed)
-      .reduce((sum, entry) => sum + (entry.spentPoints * entry.installedCount), 0);
+    let used = 0;
+    let effectiveCount = 0;
+    const byName = new Map();
+    const installedEntries = [], availableEntries = [];
+    for (const entry of entries) {
+      if (!byName.has(entry.name)) byName.set(entry.name, []);
+      byName.get(entry.name).push(entry);
+      if (entry.installed) {
+        installedEntries.push(entry);
+        used += entry.spentPoints * entry.installedCount;
+        if (entry.effective) effectiveCount += entry.installedCount;
+      } else availableEntries.push(entry);
+    }
+    // Number identical items independently of the installed-first display order.
+    for (const group of byName.values()) {
+      if (group.length > 1) group.sort((a, b) => a.itemId.localeCompare(b.itemId));
+      group.forEach((entry, index) => {
+        entry.copyLabel = group.length > 1 ? "№" + (index + 1) : "";
+        entry.displayName = entry.copyLabel ? entry.name + " " + entry.copyLabel : entry.name;
+      });
+    }
     return {
       capacity,
       used,
       remaining: capacity - used,
       entries,
-      installedEntries: entries.filter((entry) => entry.installed),
-      availableEntries: entries.filter((entry) => !entry.installed),
+      effectiveCount,
+      installedEntries,
+      availableEntries,
       artisanTools: collectionValues(actor?.items)
         .filter((item) => (
           item?.type === "tool"
@@ -729,7 +748,7 @@ export class ImplantService {
     const DialogV2 = globalThis.foundry?.applications?.api?.DialogV2 ?? globalThis.DialogV2;
     if (typeof DialogV2?.wait !== "function") return null;
 
-    const { promptImplantLoadout } = await import("../ui/implant-loadout-dialog.js?v=1.6.21");
+    const { promptImplantLoadout } = await import("../ui/implant-loadout-dialog.js?v=1.6.54");
     return promptImplantLoadout(DialogV2, snapshot, progress);
   }
 }

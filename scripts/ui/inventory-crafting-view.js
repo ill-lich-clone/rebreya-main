@@ -95,7 +95,7 @@ export class InventoryCraftingView {
     this.mode = "order";
     this.step = "item";
     this.recipeKey = "";
-    this.browsing = false;
+    this.browseOpen = true;
     this.editor = null;
     this.message = "";
     this.error = "";
@@ -141,10 +141,6 @@ export class InventoryCraftingView {
     root.addEventListener("toggle", (event) => {
       if (!event.target.matches?.("[data-craft-browse]")) return;
       this.browseOpen = event.target.open;
-      if (this.browseOpen && !this.browsing) void this.run(async () => {
-        this.browsing = true;
-        await this.reload();
-      });
     }, {...listenerOptions,capture:true});
     root.addEventListener("dragover", (event) => {
       const zone = event.target.closest("[data-craft-drop]");
@@ -177,7 +173,9 @@ export class InventoryCraftingView {
 
   async reload() {
     const previous = this.catalog;
-    this.catalog = await this.api.getCraftOrderOptions({...this.filter,includeRecipes:this.browsing});
+    const includeRecipes = this.mode === "order" && this.step === "item";
+    this.catalog = await this.api.getCraftOrderOptions({...this.filter,includeRecipes});
+    this.recipesLoaded = includeRecipes;
     if (previous?.groupId && previous.groupId !== this.catalog.groupId) this.clearRecipe();
     if (previous?.actorId && previous.actorId !== this.catalog.actorId) {
       this.selection = {...this.selection,toolItemId:"",workshopId:""};
@@ -191,6 +189,8 @@ export class InventoryCraftingView {
     const activeId = this.recipe?.profileId;
     if (activeId && !this.catalog.profiles.some((profile) => profile.id === activeId)) this.clearRecipe();
     if (this.recipe) this.intent = this.orderIntent(this.recipe);
+    // A change of group, permissions or profiles can return us to the picker mid-request.
+    if (!includeRecipes && this.mode === "order" && this.step === "item") await this.reload();
   }
 
   orderIntent(recipe) {
@@ -205,6 +205,7 @@ export class InventoryCraftingView {
   }
 
   clearRecipe() {
+    this.browseOpen = true;
     this.step = "item";
     this.dropped = null;
     this.recipe = null;
@@ -274,7 +275,6 @@ export class InventoryCraftingView {
   async submit(kind, data) {
     if (kind === "search") {
       this.filter = {...this.filter,profileId:field(data,"profileId"),search:field(data,"search")};
-      this.browsing = true;
       this.browseOpen = true;
       await this.reload();
       return;
@@ -334,12 +334,17 @@ export class InventoryCraftingView {
     }
     if (action === "order" || action === "rules") {
       this.mode = action;
+      if (action === "order" && this.step === "item" && !this.recipesLoaded) await this.reload();
       if (action === "rules") this.editor ??= structuredClone(this.catalog.profiles[0] ?? newRule());
       return;
+    }
+    if (action === "open-alchemy" && this.mode === "order" && this.step === "item" && this.catalog.actorId) {
+      return this.api.openAlchemyCraftingApp({actorId:this.catalog.actorId});
     }
     if (action === "clear-recipe") {
       this.clearRecipe();
       this.showStep("item");
+      if (!this.recipesLoaded) await this.reload();
     }
     if (action === "edit-conditions" && this.step === "quote") this.showStep("conditions");
     if (action === "recheck" && this.step === "quote") {
@@ -482,7 +487,8 @@ export class InventoryCraftingView {
       isGM:c.isGM, canOrder:c.crafters.length > 0, rulesMode:this.mode === "rules", error:this.error, message:this.message,
       actors:options(c.crafters.map(({id,name}) => [id,name]),c.actorId),search:this.filter.search,
       profiles:options([["","Все типы"],...c.profiles.map(({id,label}) => [id,label])],this.filter.profileId),
-      recipes:options(c.recipes.map((entry) => [keyOf(entry),entry.label + " · " + entry.profileLabel]),this.recipeKey),
+      recipes:this.mode === "order" && this.step === "item"
+        ? options(c.recipes.map((entry) => [keyOf(entry),entry.label + " · " + entry.profileLabel]),this.recipeKey) : [],
       hiddenResults:c.resultCount > c.recipes.length, quantity:s.quantity, hours:s.hoursPerDay,
       browseOpen:this.browseOpen, recipeKey:this.recipeKey,
       step:this.step, chooseItem:this.step === "item", configureOrder:this.step === "conditions", reviewOrder:this.step === "quote",

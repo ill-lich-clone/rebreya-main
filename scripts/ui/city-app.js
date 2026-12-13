@@ -318,6 +318,28 @@ export class CityEconomyApp extends HandlebarsApplicationMixin(ApplicationV2) {
       return;
     }
 
+    const search = element.querySelector("[data-trader-search]");
+    if (search) {
+      const shops = [...element.querySelectorAll("[data-trader-text]")].map(row => ({
+        row, text: row.dataset.traderText.toLocaleLowerCase("ru-RU")
+      }));
+      const noMatches = element.querySelector("[data-trader-empty]");
+      const filter = () => {
+        this.traderSearch = search.value;
+        const query = search.value.trim().toLocaleLowerCase("ru-RU");
+        let count = 0;
+        for (const {row, text} of shops) {
+          const visible = text.includes(query);
+          if (visible) count++;
+          if (row.hidden === visible) row.hidden = !visible;
+        }
+        noMatches.hidden = count !== 0;
+      };
+      search.value = this.traderSearch ?? "";
+      search.addEventListener("input", filter);
+      if (search.value) filter();
+    }
+
     const publicCityHero = element.querySelector(".rm-public-city-hero[data-city-image-url]");
     const publicCityImageUrl = String(publicCityHero?.dataset.cityImageUrl ?? "").trim();
     if (publicCityHero && publicCityImageUrl) {

@@ -71,3 +71,12 @@ test("EconomyApp retains the GM model branch and isolates the public template", 
     assert.equal(publicBranch.includes(forbidden), false, forbidden);
   }
 });
+
+test("GM city table keeps all metrics, filters, limit and audit permissions", async () => {
+  const html = (await readFile(new URL("../templates/economy-app.hbs", import.meta.url), "utf8")).split("<!-- public-economy:end -->")[1];
+  const table = html.match(/<table[\s\S]*?<\/table>/)?.[0] ?? "";
+  for (const key of ["open-city","population","totalProduction","totalDemand","totalDeficit","totalSurplus","netBalance","selfSufficiencyRate","activeEventNames"]) assert.ok(table.includes(key), key);
+  assert.equal(html.match(/data-filter=/g).length,5);
+  assert.match(html,/cityListLimited/);
+  assert.match(html,/canManageTradeAudit[\s\S]*<details[^>]*hasTradeAuditLog/);
+});

@@ -1,6 +1,10 @@
 @import url("./combat-turn-title.css?v=1.5.83");
 @import url("./spell-storing-ring.css?v=1.6.53");
 @import url("./curse-eater.css?v=1.6.53");
+@import url("./alchemy-crafting.css?v=1.6.54");
+@import url("./inventory-workspace.css?v=1.6.54");
+@import url("./gm-workspace.css?v=1.6.54");
+@import url("./personal-actions.css?v=1.6.54");
 
 .rm-sand-placement {
   position: fixed;

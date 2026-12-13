@@ -12,6 +12,11 @@
           <span class="rm-muted">Ремесленник</span><strong>{{actorName}}</strong>
         {{/if}}
       </form>
+      {{#unless rulesMode}}{{#if chooseItem}}
+        <button type="button" class="rm-button rm-button--small" data-craft-action="open-alchemy">
+          <i class="fa-solid fa-flask" aria-hidden="true"></i> Алхимия
+        </button>
+      {{/if}}{{/unless}}
     {{/if}}
     {{#if isGM}}
       {{#if rulesMode}}
@@ -145,6 +150,7 @@
         <section class="rm-crafting__step {{#if chooseItem}}rm-crafting__step--current{{else}}rm-crafting__step--done{{/if}}" data-craft-step="item" {{#if chooseItem}}aria-current="step"{{/if}}>
           <h4 {{#if chooseItem}}data-craft-current tabindex="-1"{{/if}}>Предмет</h4>
           {{#if chooseItem}}
+            <div class="rm-crafting__picker">
             <div class="rm-crafting__drop" data-craft-drop aria-label="Перетащить предмет для крафта">
               <i class="fa-solid fa-box-open" aria-hidden="true"></i>
               <div class="rm-crafting__card">
@@ -169,6 +175,7 @@
                 {{#if hiddenResults}}<p class="rm-muted rm-crafting__browse-result">Показаны первые 150 рецептов.</p>{{/if}}
               </form>
             </details>
+            </div>
           {{else}}
             <div class="rm-crafting__picked">
               {{#if cardImage}}<img src="{{cardImage}}" alt="" loading="lazy">{{else}}<i class="fa-solid fa-cube" aria-hidden="true"></i>{{/if}}

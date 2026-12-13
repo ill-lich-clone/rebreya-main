@@ -67,7 +67,7 @@ import { ActionsCompendiumService } from "./data/actions-compendium.js?v=1.6.22"
 import { DowntimeCompendiumService } from "./data/downtime-compendium.js?v=1.4.330";
 import { FeatChoiceAutomationService, registerFeatChoiceAutomationHooks } from "./automation/feat-choice-service.js";
 import { EconomyRepository } from "./data/repository.js?v=1.6.47";
-import { TraderService, normalizeTraderState } from "./data/trader-service.js?v=1.5.49";
+import { TraderService, normalizeTraderState } from "./data/trader-service.js?v=1.6.54";
 import { TradeTransactionService } from "./features/trading/trade-transaction-service.js";
 import { PurchaseBasketService } from "./features/trading/purchase-basket-service.js?v=1.6.43";
 import {
@@ -135,7 +135,7 @@ import {
 import { DurabilityService } from "./data/durability-service.js?v=1.4.154-corpse-storage-broken-name";
 import { MapObjectTokenService } from "./data/map-object-token-service.js?v=1.4.97-map-object-token";
 import { HeroDollService, HERO_DOLL_ASSIGN_COMMAND, HERO_DOLL_NORMALIZE_COMMAND, HERO_DOLL_CLEAR_COMMAND, HERO_DOLL_PRESET_COMMAND, isValidHeroDollAssignPayload, isValidHeroDollPresetPayload } from "./data/hero-doll-service.js?v=1.5.105";
-import { ImplantService } from "./data/implant-service.js?v=1.6.27";
+import { ImplantService } from "./data/implant-service.js?v=1.6.54";
 import { CraftingService } from "./data/crafting-service.js?v=1.6.32";
 import { ExpeditionCraftingService } from "./application/expedition-crafting.js?v=1.6.47";
 import { createBoardIntegration } from "./integrations/expedition-board.js?v=1.6.47";
@@ -150,7 +150,7 @@ import { TreatWoundsService } from "./application/treat-wounds-service.js?v=1.5.
 import { TreatWoundsDnd5eAdapter } from "./integrations/treat-wounds-dnd5e-adapter.js?v=1.5.16";
 import { TreatWoundsDocuments } from "./infrastructure/foundry/treat-wounds-documents.js?v=1.5.16";
 import { TREAT_WOUNDS_ACTIONS, isValidTreatWoundsPayload, authorizeTreatWoundsSender } from "./infrastructure/foundry/treat-wounds-command-contract.js?v=1.5.16";
-import { resolveTreatWoundsSelection, promptTreatWounds, buildTreatWoundsChatContent, bindTreatWoundsChat } from "./ui/treat-wounds-dialog.js?v=1.5.16";
+import { resolveTreatWoundsSelection, promptTreatWounds, buildTreatWoundsChatContent, bindTreatWoundsChat } from "./ui/treat-wounds-dialog.js?v=1.6.54";
 import { DisarmRollAdapter } from "./integrations/disarm-roll-adapter.js?v=1.4.384";
 import { DisarmDocuments } from "./infrastructure/foundry/disarm-documents.js?v=1.5.70";
 import { DISARM_ACTIONS, isValidDisarmPayload, authorizeDisarmSender } from "./infrastructure/foundry/disarm-command-contract.js?v=1.4.276";
@@ -425,7 +425,7 @@ import {
   extendDnd5eItemTypes,
   registerDnd5eSheetExtensions,
   registerRebreyaWeaponBaseItemsFromGearPack
-} from "./integrations/dnd5e-sheet-extensions.js?v=1.6.50";
+} from "./integrations/dnd5e-sheet-extensions.js?v=1.6.54";
 import { registerHeldShieldArmorClassPatch } from "./integrations/held-shield-ac.js?v=1.6.28";
 import { registerEquipmentBonusPatches } from "./integrations/equipment-bonuses.js?v=1.5.59";
 import { registerTravelMapHooks } from "./integrations/travel-map-hooks.js?v=1.4.141-auraeffects-inactive-scene";
@@ -1737,7 +1737,7 @@ export class RebreyaMainModule {
       confirm: async (preview) => {
         const moduleVersion = game.modules.get(MODULE_ID)?.version ?? "0";
         const { promptInventoryIngressConfirmation } = await import(
-          "./ui/inventory-app.js?v=1.6.44"
+          "./ui/inventory-app.js?v=1.6.54"
         );
         return promptInventoryIngressConfirmation(preview);
       }
@@ -8383,7 +8383,7 @@ export class RebreyaMainModule {
 
   async openCityApp(cityId) {
     try {
-      const { CityEconomyApp } = await import("./ui/city-app.js?v=1.4.136-public-city-background");
+      const { CityEconomyApp } = await import("./ui/city-app.js?v=1.6.54");
 
       let app = this.cityApps.get(cityId);
       if (!app) {
@@ -8532,7 +8532,7 @@ export class RebreyaMainModule {
 
   async openAlchemyCraftingApp({ actorId } = {}) {
     const { groupId } = this.groupContextService.resolveReferenceForCurrentUser();
-    const { AlchemyCraftingApp } = await import("./ui/alchemy-crafting-app.js?v=1.5.72");
+    const { AlchemyCraftingApp } = await import("./ui/alchemy-crafting-app.js?v=1.6.54");
     if (!this.alchemyCraftingApp || this.alchemyCraftingApp.groupId !== groupId) {
       await this.alchemyCraftingApp?.close();
       this.alchemyCraftingApp = new AlchemyCraftingApp(this, groupId, actorId);
@@ -8565,7 +8565,7 @@ export class RebreyaMainModule {
 
   async openInventoryApp(options = {}) {
     try {
-      const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.44");
+      const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.54");
 
       const secondary = options?.newWindow === true;
       const viewKey = "full:secondary";
@@ -8622,7 +8622,7 @@ export class RebreyaMainModule {
     }
 
     const moduleVersion = game.modules?.get?.(MODULE_ID)?.version ?? "1.4.67";
-    const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.44");
+    const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.54");
     const app = new InventoryApp(this, {
       groupActorId: normalizedGroupActorId,
       rootFolderId: normalizedFolderId,

@@ -71,7 +71,7 @@ const ApplicationBase = applications ? applications.HandlebarsApplicationMixin(a
 export class AlchemyCraftingApp extends ApplicationBase {
   static DEFAULT_OPTIONS = {
     id: "rebreya-alchemy-crafting", classes: ["rebreya-main", "rm-alchemy-crafting"],
-    window: { title: "Алхимия", resizable: true }, position: { width: 570, height: "auto" }
+    window: { title: "Алхимия", resizable: true }, position: { width: 890, height: 680 }
   };
   static PARTS = { main: { template: `modules/${MODULE_ID}/templates/alchemy-crafting.hbs` } };
 
@@ -88,19 +88,31 @@ export class AlchemyCraftingApp extends ApplicationBase {
   }
 
   resetRecipe(productId) {
+    this.showDetail = Boolean(productId);
     this.productId = productId;
+    this.operationId = null;
     this.catalystKey = "";
     this.selection = { optionIndex: 0, ability: this.selection?.ability ?? "int" };
+  }
+
+  selectRecipe(productId) {
+    this.showDetail = Boolean(productId);
+    if (!productId || productId === this.productId) return;
+    this.resetRecipe(productId);
+    this.error = "";
   }
 
   async _prepareContext() {
     const group = this.moduleApi.groupContextService.resolveReferenceForGroup(this.groupId);
     const user = globalThis.game.user;
     const actors = group.members.filter((actor) => actor.type === "character" && (user.isGM || actor.testUserPermission(user, "OWNER")));
-    if (!actors.some((actor) => actor.id === this.actorId)) {
+    if (!actors.length) return { noActor: true };
+    if (this.actorId && !actors.some(actor => actor.id === this.actorId)) {
+      return { chooseReplacement: true, actors: actors.map(({ id, name }) => ({ id, name })) };
+    }
+    if (!this.actorId) {
       this.actorId = actors.some((actor) => actor.id === user.character?.id) ? user.character.id : actors[0]?.id;
     }
-    if (!this.actorId) return { noActor: true };
     this.snapshot = await this.service.view({
       groupId: this.groupId, actorId: this.actorId, mode: this.mode,
       productId: this.productId, selection: this.selection, catalystKey: this.catalystKey
@@ -108,7 +120,7 @@ export class AlchemyCraftingApp extends ApplicationBase {
     return {
       ...buildAlchemyCraftingView(this.snapshot, this),
       actors: actors.map((actor) => ({ id: actor.id, name: actor.name, selected: actor.id === this.actorId })),
-      chooseActor: actors.length > 1, error: this.error, busy: this.busy
+      showDetail: this.showDetail, chooseActor: actors.length > 1, error: this.error, busy: this.busy
     };
   }
 
@@ -171,11 +183,15 @@ export class AlchemyCraftingApp extends ApplicationBase {
     element.addEventListener("click", (event) => {
       const button = event.target.closest("button");
       if (!button || this.busy) return;
-      if (button.dataset.craftProduct) {
-        this.operationId = null;
-        this.resetRecipe(button.dataset.craftProduct);
-        this.error = "";
-        void this.render({ force: true });
+      if (button.dataset.craftProduct || button.hasAttribute("data-craft-back")) {
+        const productId = button.dataset.craftProduct ?? "";
+        const changed = productId && productId !== this.productId;
+        this.selectRecipe(productId);
+        if (changed) void this.render({ force: true });
+        else {
+          element.querySelector(".rm-alchemy-workspace").classList.toggle("is-detail", this.showDetail);
+          element.querySelector(this.showDetail ? "[data-craft-back]" : "[data-craft-search]")?.focus();
+        }
       } else if (button.dataset.craftAction) {
         void this.runAction(button.dataset.craftAction);
       }

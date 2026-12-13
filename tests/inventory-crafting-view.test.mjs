@@ -75,7 +75,8 @@ async function wizard(t, makeQuote = () => ({})) {
   const calls = [];
   const actors = [{id:"hero",name:"Герой"},{id:"ally",name:"Союзник"}];
   const screen = new view.InventoryCraftingView({
-    getCraftOrderOptions:async ({actorId}) => ({
+    getCraftOrderOptions:async ({actorId,includeRecipes}) => ({
+      included:includeRecipes,
       groupId:"party",actorId:actorId || "hero",crafters:actors,
       profiles:[{id:"gear"},{id:"upgrade"}],recipes:[],workshops:[],orders:[]
     }),
@@ -217,4 +218,42 @@ test("the party stops at the first blocked check and exposes time only after the
   assert.equal(context().quote.overtime,true);
   assert.equal(context().quote.days,"150");
   assert.equal(context().quote.perHour,"0,625");
+});
+
+test("initial catalogue comes with the first request, hides on selection and returns on replace", async (t) => {
+  const {screen,context,root} = await wizard(t);
+  assert.equal(context().browseOpen, true);
+  assert.equal(screen.catalog.included, true);
+  await screen.chooseRecipe(craftRecipe);
+  await screen.paint();
+  assert.equal(context().browseOpen, false);
+  await screen.action({dataset:{craftAction:"clear-recipe"}},root);
+  await screen.paint();
+  assert.equal(context().browseOpen, true);
+});
+
+test("empty craft picker opens alchemy for the selected crafter without submitting a quote", async (t) => {
+  const { screen,root,calls } = await wizard(t);
+  screen.api.openAlchemyCraftingApp = options => calls.push(options);
+  await screen.action({dataset:{craftAction:"open-alchemy"}},root);
+  assert.deepEqual(calls,[{ actorId:"hero" }]);
+});
+
+test("conditions and rules skip the catalog scan and restore recipes on returning to the picker", async t => {
+  const {screen,root} = await wizard(t);
+  const requests = [];
+  const get = screen.api.getCraftOrderOptions;
+  screen.api.getCraftOrderOptions = async options => {
+    requests.push(options.includeRecipes);
+    return {...await get(options), isGM:true};
+  };
+  await screen.chooseRecipe(craftRecipe);
+  await screen.reload();
+  assert.deepEqual(requests,[false]);
+  await screen.action({dataset:{craftAction:"clear-recipe"}},root);
+  await screen.action({dataset:{craftAction:"rules"}},root);
+  await screen.reload();
+  await screen.action({dataset:{craftAction:"order"}},root);
+  assert.deepEqual(requests,[false,true,false,true]);
+  assert.equal(screen.catalog.included,true);
 });

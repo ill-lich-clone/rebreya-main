@@ -2421,7 +2421,8 @@ export class TraderService {
         traderState
         && String(traderState.assortmentSeedSalt ?? "").trim() === seedSalt
       );
-      const inventory = isMonthlyFresh && Array.isArray(traderState?.inventory) ? traderState.inventory : [];
+      const inventoryKnown = isMonthlyFresh && Array.isArray(traderState?.inventory);
+      const inventory = inventoryKnown ? traderState.inventory : [];
       const totalQuantity = inventory.reduce((sum, item) => sum + Math.max(0, Math.floor(toNumber(item.quantity, 0))), 0);
       const assortmentStatus = String(traderState?.assortmentStatus ?? "").trim().toLowerCase();
       const statusLabel = !traderState
@@ -2465,6 +2466,7 @@ export class TraderService {
         merchantRole: plan.merchantRole ?? "",
         shopSubtype: plan.shopSubtype ?? plan.name ?? "",
         portrait: String(traderState?.portrait ?? ""),
+        inventoryKnown,
         totalDistinctItems: inventory.filter((item) => toNumber(item.quantity, 0) > 0).length,
         totalQuantity,
         totalTraderValue: plan.targetTraderValue,

@@ -46,11 +46,11 @@ function renderImplant(entry, tools) {
       <label class="rm-implant-dialog__choice">
         <img src="${escapeHtml(entry.img || "icons/svg/item-bag.svg")}" alt="">
         <span class="rm-implant-dialog__name">
-          <strong>${escapeHtml(entry.name)}</strong>
+          <strong>${escapeHtml(entry.displayName ?? entry.name)}</strong>
           <small>${escapeHtml(entry.type)}${entry.installed ? " · Установлен" : ""}</small>
         </span>
         <span class="rm-implant-dialog__price">${entry.installable ? `${price} оч.` : "—"}</span>
-        <input type="checkbox" name="installed" aria-label="Установить ${escapeHtml(entry.name)}"
+        <input type="checkbox" name="installed" aria-label="Установить ${escapeHtml(entry.displayName ?? entry.name)}"
                ${entry.installed ? "checked" : ""} ${blocked && !entry.installed ? "disabled" : ""}>
       </label>
       ${status ? `<p class="rm-implant-dialog__status">${escapeHtml(status)}</p>` : ""}
@@ -78,18 +78,42 @@ function readSelection(row) {
   };
 }
 
-function bindLoadout(element, capacity) {
+export function describeImplantChange(entry, next, tools) {
+  const name = entry.displayName ?? entry.name;
+  if (!next.installed) return entry.installed ? "Снять · " + name : "";
+  const changes = [];
+  const tool = id => tools.find(t => t.id === id)?.name ?? "нет";
+  if (!entry.installed) {
+    changes.push("× " + next.installedCount, next.spentPoints + " оч. за шт.");
+    if (next.united) changes.push("объединение");
+    if (next.artisanToolId) changes.push(tool(next.artisanToolId));
+    return "Установить · " + name + " · " + changes.join(", ");
+  }
+  if (entry.installedCount !== next.installedCount) changes.push("количество " + entry.installedCount + " → " + next.installedCount);
+  if (entry.spentPoints !== next.spentPoints) changes.push("очков за шт. " + entry.spentPoints + " → " + next.spentPoints);
+  if (entry.united !== next.united) changes.push("объединение " + (next.united ? "вкл." : "выкл."));
+  if (entry.artisanToolId !== next.artisanToolId) changes.push(tool(entry.artisanToolId) + " → " + tool(next.artisanToolId));
+  return changes.length ? name + " · " + changes.join(", ") : "";
+}
+
+function bindLoadout(element, { capacity, entries, artisanTools }) {
   const form = element.querySelector(".dialog-form");
   const total = form.querySelector("[data-implant-total]");
   const remaining = form.querySelector("[data-implant-remaining]");
   const meter = form.querySelector("progress");
   const apply = form.querySelector('[data-action="install"]');
+  const preview = form.querySelector("[data-implant-changes]");
   const rows = [...form.querySelectorAll("[data-implant-row]")];
+  const original = new Map(entries.map(entry => [entry.itemId, entry]));
   const refresh = () => {
     let used = 0;
     let invalid = false;
+    const changes = [];
     for (const row of rows) {
-      const { installed, spentPoints, installedCount } = readSelection(row);
+      const next = readSelection(row);
+      const { installed, spentPoints, installedCount } = next;
+      const change = describeImplantChange(original.get(next.itemId), next, artisanTools);
+      if (change) changes.push(change);
       const settings = row.querySelector("[data-implant-settings]");
       if (settings) {
         settings.hidden = !installed;
@@ -102,6 +126,7 @@ function bindLoadout(element, capacity) {
       used += spentPoints * installedCount;
       invalid ||= row.dataset.blocked === "true";
     }
+    preview.textContent = changes.join("\n") || "Без изменений";
     total.textContent = `${used} / ${capacity}`;
     remaining.textContent = used > capacity
       ? `Превышение на ${used - capacity}`
@@ -124,6 +149,7 @@ export function promptImplantLoadout(DialogV2, snapshot, progress) {
       </div>
       <progress max="${Math.max(1, capacity)}" value="${used}" aria-label="Выбранные очки модификации"></progress>
       <small data-implant-remaining role="status">Свободно ${remaining}</small>
+      <div data-implant-changes aria-live="polite"></div>
     </section>
     <ul class="rm-implant-dialog__list" aria-label="Импланты">
       ${entries.map((entry) => renderImplant(entry, artisanTools)).join("")}
@@ -137,7 +163,7 @@ export function promptImplantLoadout(DialogV2, snapshot, progress) {
     window: { title: (progress?.total > 1 && progress.title?.("Модифицирование")) || "Модифицирование" },
     modal: true,
     content: container ?? content,
-    render: (_event, dialog) => bindLoadout(dialog.element, capacity),
+    render: (_event, dialog) => bindLoadout(dialog.element, snapshot),
     buttons: [{
       action: "install",
       label: "Применить",

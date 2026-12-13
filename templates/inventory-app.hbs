@@ -5,7 +5,7 @@
 {{else}}
   <section class="rm-inventory-book">
     <section class="rm-shell rm-inventory-shell rm-inventory-shell--compact rm-inventory-book__page scrollable" data-tab="{{activeTab}}">
-      <header class="rm-inventory-book__header{{#if tabs.isInventory}} rm-inventory-book__header--inventory{{/if}}{{#if tabs.isTravel}} rm-inventory-book__header--travel{{/if}}{{#if tabs.isTransport}} rm-inventory-book__header--transport{{/if}}">
+      <header class="rm-inventory-book__header{{#if tabs.isInventory}} rm-inventory-book__header--inventory{{/if}}{{#if tabs.isTravel}} rm-inventory-book__header--travel{{/if}}{{#if tabs.isTransport}} rm-inventory-book__header--transport{{/if}}"{{#if compactHeader}} data-compact{{/if}}>
         {{#if tabs.isTravel}}
           <div
             class="rm-inventory-book__travel-parallax"
@@ -99,6 +99,11 @@
           </section>
         </div>
 
+        {{#if canResizeHeader}}
+          <button type="button" data-toggle-panorama aria-label="Панорама" aria-expanded="{{#if compactHeader}}false{{else}}true{{/if}}">
+            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i> Панорама
+          </button>
+        {{/if}}
         <div class="rm-inventory-book__controls">
           {{#if tabs.isCalendar}}
             <section class="rm-inventory-book__calendar-today rm-inventory-book__panel" aria-label="Сегодняшняя дата">

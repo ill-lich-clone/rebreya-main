@@ -2505,8 +2505,9 @@ function patchHeroDollPartContext(CharacterActorSheet, moduleApi, { characterTab
         for (const item of items) {
           const native = prepared.itemContext?.[item.id];
           const entry = entriesById.get(item.id);
-          const subtitle = entry?.unavailableReason
+          const reason = entry?.unavailableReason
             || (entry?.compatibility.requiresUnion && !entry.united ? entry.compatibility.label : "");
+          const subtitle = [entry?.copyLabel, reason].filter(Boolean).join(" · ");
           const isExpanded = this.expandedSections?.get(`items.${item.id}`) === true;
           itemContext[item.id] = {
             ...native,
@@ -6423,6 +6424,37 @@ export function upsertOwnedMagicAttunement(root, item) {
   section.prepend(line);
 }
 
+export function bindAlchemyCraftingAction(root, item, moduleApi) {
+  if (item?.type !== "tool" || !moduleApi?.openAlchemyCraftingApp || root.querySelector("[data-alchemy-crafting]")) return;
+  const canOpen = () => {
+    const actor = item.actor;
+    if (actor?.type !== "character" || !actor.isOwner || !actor.id || resolveAlchemyToolRank(item) == null) return false;
+    try {
+      return moduleApi.groupContextService.resolveReferenceForCurrentUser().members.some(member => member.id === actor.id);
+    } catch {
+      return false;
+    }
+  };
+  if (!canOpen()) return;
+  const button = root.ownerDocument.createElement("button");
+  button.type = "button";
+  button.dataset.alchemyCrafting = "true";
+  button.className = "rm-alchemy-extraction-action";
+  button.textContent = "Алхимия";
+  button.addEventListener("click", async () => {
+    if (button.disabled) return;
+    if (!canOpen()) {
+      globalThis.ui?.notifications?.warn?.("Проверьте инструменты и состав текущей группы.");
+      return;
+    }
+    button.disabled = true;
+    try { await moduleApi.openAlchemyCraftingApp({ actorId: item.actor.id }); }
+    catch (error) { globalThis.ui?.notifications?.warn?.(error.message); }
+    finally { button.disabled = false; }
+  });
+  (root.querySelector(".sheet-header") ?? root).prepend(button);
+}
+
 function bindItemSheetEnhancements(root, app, moduleApi = null) {
   const item = getItemFromSheetApp(app);
   if (!item) {
@@ -6441,6 +6473,7 @@ function bindItemSheetEnhancements(root, app, moduleApi = null) {
   upsertWeaponAttackTraitsField(root, app);
   bindWeaponPropertyGlossary(root);
   bindItemUpgradeSheet(root, app, moduleApi, {openContextMenu:openHeldItemContextMenu});
+  bindAlchemyCraftingAction(root, item, moduleApi);
   void bindAlchemyExtractionAction(root, item, moduleApi).catch((error) => {
     console.error(`${MODULE_ID} | Failed to bind plant extraction action.`, error);
   });
@@ -7763,4 +7796,5 @@ export function registerDnd5eSheetExtensions(moduleApi) {
     }
   });
 }
+import { resolveAlchemyToolRank } from "../data/alchemy-crafting-rules.js?v=1.5.72";
 import { bindAlchemyExtractionAction } from "../ui/alchemy-extraction-dialog.js";

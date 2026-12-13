@@ -1,6 +1,6 @@
 import { planItemInstanceMutation } from "../data/item-instance-rules.js?v=1.4.379";
 import { ReputationPanel } from "./reputation-panel.js?v=1.4.251";
-import { InventoryCraftingView } from "./inventory-crafting-view.js?v=1.6.32";
+import { InventoryCraftingView } from "./inventory-crafting-view.js?v=1.6.54";
 import { MODULE_ID } from "../constants.js";
 import { canViewItem } from "../infrastructure/foundry/item-source-resolver.js?v=1.4.377";
 import { getPlantExtractionData } from "../data/alchemy-extraction-service.js";
@@ -3506,6 +3506,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.inventoryContextCache = null;
     this.missingRootCloseScheduled = false;
     this.activeTab = "inventory";
+    this.compactHeader = true;
     this.search = "";
     this.typeFilter = "all";
     this.sortMode = "name";
@@ -3570,6 +3571,11 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.inventoryContextCache = null;
     this.inventorySearchRenderPending = false;
     return this.render({ force: true, preserveScroll });
+  }
+
+  get headerView() {
+    const canResizeHeader = !this.rootFolderId && ["inventory", "party", "craft", "calendar"].includes(this.activeTab);
+    return { canResizeHeader, compactHeader: canResizeHeader && this.compactHeader };
   }
 
   setActiveTab(tab, { render = true } = {}) {
@@ -5295,6 +5301,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
           canEdit: false
         },
         activeTab: this.activeTab,
+        ...this.headerView,
         activeTabLabel: INVENTORY_TAB_LABELS[this.activeTab] ?? INVENTORY_TAB_LABELS.inventory,
         appDomId: this.id,
         search: this.search,
@@ -7174,6 +7181,14 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
         await this.moduleApi.openInventoryApp({ newWindow: true });
       }, listenerOptions);
     });
+
+    if (context?.canResizeHeader) {
+      element.querySelector("[data-toggle-panorama]")?.addEventListener("click", ({ currentTarget }) => {
+        this.compactHeader = !this.compactHeader;
+        currentTarget.closest("header").toggleAttribute("data-compact", this.compactHeader);
+        currentTarget.setAttribute("aria-expanded", String(!this.compactHeader));
+      }, listenerOptions);
+    }
 
     element.querySelectorAll("[data-action='switch-tab']").forEach((button) => {
       button.addEventListener("click", (event) => {

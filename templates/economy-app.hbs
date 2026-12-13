@@ -160,58 +160,46 @@
       <div class="rm-panel__header">
         <h3>Города</h3>
         <span class="rm-muted">
-          Клик по карточке открывает отдельное окно города.
+          Нажмите название города, чтобы открыть его.
           {{#if cityListLimited}} Показано {{visibleCityCount}} из {{filteredCityCount}}. Остальные открывайте через фильтры.{{/if}}
         </span>
       </div>
-      <div class="rm-city-list">
-        {{#each cities}}
-          <article class="rm-city-card {{#if totalDeficit}}rm-city-card--deficit{{/if}}">
-            <div class="rm-city-card__head">
-              <div>
-                <button type="button" class="rm-link-button" data-action="open-city" data-city-id="{{id}}">{{name}}</button>
-                <p class="rm-muted rm-city-card__context">{{state}} / {{regionName}} / {{cityType}}</p>
-                {{#if activeEventNames.length}}
-                  <p class="rm-muted rm-city-card__context">Ивенты: {{activeEventNames}}</p>
-                {{/if}}
-              </div>
-              <span class="rm-badge rm-self-sufficiency" style="--rm-self-sufficiency-color: {{selfSufficiencyColor}};">{{rmPct selfSufficiencyRate precision=1}}</span>
-            </div>
-
-            <div class="rm-city-card__critical">
-              <span class="rm-badge rm-status-badge rm-status-badge--danger">Дефицит: {{rmNum totalDeficit}}</span>
-              <span class="rm-badge rm-status-badge rm-status-badge--good">Профицит: {{rmNum totalSurplus}}</span>
-              <span class="rm-badge">Баланс: <strong class="{{netBalanceClass}}">{{rmSigned netBalance}}</strong></span>
-            </div>
-
-            <dl class="rm-metric-grid rm-metric-grid--city-secondary">
-              <div>
-                <dt>Население</dt>
-                <dd>{{rmNum population precision=0}}</dd>
-              </div>
-              <div>
-                <dt>Производство</dt>
-                <dd>{{rmNum totalProduction}}</dd>
-              </div>
-              <div>
-                <dt>Спрос</dt>
-                <dd>{{rmNum totalDemand}}</dd>
-              </div>
-            </dl>
-          </article>
-        {{else}}
-          <p class="rm-empty">По текущим фильтрам ничего не найдено.</p>
-        {{/each}}
+      <div class="rm-city-table-scroll">
+        <table class="rm-city-table">
+          <thead><tr>
+            <th scope="col">Город</th><th scope="col">Население</th>
+            <th scope="col">Выпуск</th><th scope="col">Спрос</th>
+            <th scope="col">Дефицит</th><th scope="col">Профицит</th>
+            <th scope="col">Баланс</th><th scope="col" title="Самообеспечение">Обеспеч.</th>
+          </tr></thead>
+          <tbody>
+            {{#each cities}}
+              <tr>
+                <th scope="row">
+                  <button type="button" class="rm-link-button" data-action="open-city" data-city-id="{{id}}">{{name}}</button>
+                  <small>{{state}} / {{regionName}} / {{cityType}}</small>
+                  {{#if activeEventNames.length}}<small>{{activeEventNames}}</small>{{/if}}
+                </th>
+                <td>{{rmNum population precision=0}}</td>
+                <td>{{rmNum totalProduction}}</td>
+                <td>{{rmNum totalDemand}}</td>
+                <td class="{{#if totalDeficit}}rm-negative{{/if}}">{{rmNum totalDeficit}}</td>
+                <td class="rm-positive">{{rmNum totalSurplus}}</td>
+                <td class="{{netBalanceClass}}">{{rmSigned netBalance}}</td>
+                <td><span class="rm-self-sufficiency" style="--rm-self-sufficiency-color: {{selfSufficiencyColor}};">{{rmPct selfSufficiencyRate precision=1}}</span></td>
+              </tr>
+            {{else}}
+              <tr><td colspan="8">По текущим фильтрам ничего не найдено.</td></tr>
+            {{/each}}
+          </tbody>
+        </table>
       </div>
     </div>
 
     <aside class="rm-side-stack">
       {{#if canManageTradeAudit}}
-        <section class="rm-panel">
-          <div class="rm-panel__header">
-            <h3>Последние торговые операции</h3>
-            <span class="rm-muted">{{rmNum tradeAuditCount precision=0}} / 20</span>
-          </div>
+        <details class="rm-panel rm-city-audit" {{#if hasTradeAuditLog}}open{{/if}}>
+          <summary>Последние торговые операции · {{rmNum tradeAuditCount precision=0}} / 20</summary>
           {{#if hasTradeAuditLog}}
             <div class="rm-trade-audit-list">
               {{#each tradeAuditLog}}
@@ -240,7 +228,7 @@
           {{else}}
             <p class="rm-empty">Торговых операций пока нет.</p>
           {{/if}}
-        </section>
+        </details>
       {{/if}}
 
       <section class="rm-panel">

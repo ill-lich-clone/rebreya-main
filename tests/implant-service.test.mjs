@@ -849,3 +849,17 @@ test("implant service registers one interactive long-rest step after Craftsman s
   assert.equal(registrations[0].isEligible({ actor, config: { rebreyaModifyImplants: true } }), true);
   assert.equal(registrations[0].isEligible({ actor: { items: [] }, config: { rebreyaModifyImplants: true } }), false);
 });
+
+test("modification overview counts effective copies and disambiguates items independently of installation", () => {
+  const items = [implantItem({id:"b", installed:true, united:true, quantity:2, installedCount:2}),implantItem({id:"a"})];
+  const service = new ImplantService();
+  const actor = actorStub({prof:5, items});
+  const snapshot = service.getActorSnapshot(actor);
+  assert.equal(snapshot.effectiveCount, 2);
+  assert.equal(snapshot.used, 2);
+  assert.equal(snapshot.installedEntries[0].displayName, "Навесная броня №2");
+  assert.equal(snapshot.availableEntries[0].displayName, "Навесная броня №1");
+  assert.equal(items[0].name, "Навесная броня");
+  items[0].flags[MODULE_ID].implantInstallation.installed = false;
+  assert.equal(service.getActorSnapshot(actor).entries.find(row=>row.itemId==="b").displayName, "Навесная броня №2");
+});

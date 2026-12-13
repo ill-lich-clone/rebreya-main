@@ -45,3 +45,21 @@ test("implant prompt opens modally, has one action and dismisses without applyin
   }), { status: "skipped" });
   assert.equal(apply.mock.callCount(), 0);
 });
+
+test("the read-only overview keeps properties separate and the draft compares every setting", async () => {
+  const html = await readFile(new URL("../templates/modification-tab.hbs",import.meta.url),"utf8");
+  assert.match(html,/modification.effectiveCount/);
+  assert.match(html,/{{#if effective}}[\s\S]*{{effect}}/);
+  const { describeImplantChange } = await import("../scripts/ui/implant-loadout-dialog.js");
+  const current = { displayName:"Станок №1", installed:true, installedCount:1, spentPoints:1, united:false, artisanToolId:"" };
+  const change = patch => describeImplantChange(current,{...current,...patch},[{id:"s",name:"Кузнец"}]);
+  assert.equal(change({}), "");
+  assert.match(change({installed:false}), /Снять.*Станок №1/);
+  assert.match(change({installedCount:2}), /1 → 2/);
+  assert.match(change({spentPoints:3}), /1 → 3/);
+  assert.match(change({united:true}), /объединение/);
+  const safe = {...current,united:true,compatibility:{requiresUnion:false}};
+  assert.match(describeImplantChange(safe,current,[]), /объединение выкл/);
+  assert.match(change({artisanToolId:"s"}), /Кузнец/);
+  assert.match(describeImplantChange({...current,installed:false}, current, []), /Установить/);
+});

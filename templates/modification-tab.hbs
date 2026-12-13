@@ -8,9 +8,24 @@
     <div class="rm-modification-tab__points" aria-label="Очки модификации">
       <span>Очки модификации</span>
       <strong>{{ modification.used }} / {{ modification.capacity }}</strong>
+      {{#if modification.capacity}}<progress value="{{modification.used}}" max="{{modification.capacity}}" aria-label="Занято очков"></progress>{{/if}}
       <small>Свободно: {{ modification.remaining }}</small>
     </div>
   </header>
+
+  <details class="rm-modification-overview">
+    <summary>Действующие импланты · {{modification.effectiveCount}}</summary>
+    {{#each modification.installedEntries}}
+      <p><strong>{{displayName}} × {{installedCount}}</strong> · {{spentPoints}} оч. за шт.</p>
+      {{#if effective}}
+        {{#if effect}}<p>{{effect}}</p>{{/if}}
+      {{else}}
+        <p>Не действует · {{#if unavailableReason}}{{unavailableReason}}{{else}}{{compatibility.label}}{{/if}}</p>
+      {{/if}}
+    {{else}}
+      <p>Нет установленных имплантов</p>
+    {{/each}}
+  </details>
 
   {{> "systems/dnd5e/templates/inventory/inventory.hbs" }}
 </section>
