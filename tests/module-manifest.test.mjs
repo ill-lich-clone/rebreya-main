@@ -59,9 +59,13 @@ test("current release advances the module cache version", async () => {
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   assert.ok(readme.includes(`- Версия: \`${manifest.version}\`.`), "README release must match module.json");
   assert.ok(readme.includes(`\`${manifest.esmodules[0]}\``), "README entrypoint must match module.json");
-  assert.equal(manifest.version, "1.6.52");
+  assert.equal(manifest.version, "1.6.53");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
-  for (const entry of [manifest.esmodules[0], "scripts/main-1.6.51.js", "scripts/main-1.6.50.js", "scripts/main-1.6.49.js", "scripts/main-1.6.48.js", "scripts/main-1.6.38.js", "scripts/main-1.6.37.js", "scripts/main-1.6.36.js", "scripts/main-1.6.35.js", "scripts/main-1.6.34.js", "scripts/main-1.6.33.js", "scripts/main-1.6.32.js", "scripts/main-1.6.16.js", "scripts/main-1.6.11.js", "scripts/main-1.6.3.js", "scripts/main-1.6.2.js", "scripts/main-1.5.107.js", "scripts/main-1.5.99.js", "scripts/main-1.5.86.js", "scripts/main-1.5.85.js", "scripts/main-1.5.84.js"]) {
+  const css = await readFile(new URL("../styles/main.css", import.meta.url), "utf8");
+  for (const name of ["spell-storing-ring", "curse-eater"]) {
+    assert.ok(css.includes(`@import url("./${name}.css?v=1.6.53");`), name);
+  }
+  for (const entry of [manifest.esmodules[0], "scripts/main-1.6.52.js", "scripts/main-1.6.51.js", "scripts/main-1.6.50.js", "scripts/main-1.6.49.js", "scripts/main-1.6.48.js", "scripts/main-1.6.38.js", "scripts/main-1.6.37.js", "scripts/main-1.6.36.js", "scripts/main-1.6.35.js", "scripts/main-1.6.34.js", "scripts/main-1.6.33.js", "scripts/main-1.6.32.js", "scripts/main-1.6.16.js", "scripts/main-1.6.11.js", "scripts/main-1.6.3.js", "scripts/main-1.6.2.js", "scripts/main-1.5.107.js", "scripts/main-1.5.99.js", "scripts/main-1.5.86.js", "scripts/main-1.5.85.js", "scripts/main-1.5.84.js"]) {
     assert.equal((await readFile(new URL(`../${entry}`, import.meta.url), "utf8")).trim(), 'import "./main.js";');
   }
 });
@@ -188,7 +192,7 @@ test("module manifest loads an unpinned canonical entrypoint for page-refresh up
   const manifest = JSON.parse(await readFile(manifestUrl, "utf8"));
   const [entrypoint] = manifest.esmodules;
 
-  assert.equal(manifest.version, "1.6.52");
+  assert.equal(manifest.version, "1.6.53");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.doesNotMatch(entrypoint, /[?#]/u);
 
