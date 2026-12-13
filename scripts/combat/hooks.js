@@ -511,9 +511,13 @@ export function registerCombatHooks(moduleApi) {
     for (const hookName of ["createItem", "updateItem", "deleteItem"]) {
       Hooks.on(hookName, refreshParentActor);
     }
-    for (const hookName of ["createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
+    for (const hookName of ["createActiveEffect", "deleteActiveEffect"]) {
       Hooks.on(hookName, refreshParentActor);
     }
+    Hooks.on("updateActiveEffect", (effect, changed) => {
+      const actor = parentActor(effect);
+      if (actor) index.refreshActor(actor, { effect, changed });
+    });
     Hooks.on("createToken", (tokenDocument) => {
       index.refreshToken(tokenDocument);
     });
@@ -717,6 +721,13 @@ export function registerCombatHooks(moduleApi) {
     });
 
     Hooks.on("updateActor", (actor, changed) => {
+      if (changed && Object.keys(changed).some(key =>
+        key === "ownership" || key === "==ownership" || key === "-=ownership" || key.startsWith("ownership.")
+      )) {
+        moduleApi.combatStatusService.handleActorOwnershipUpdate?.(actor).catch((error) => {
+          console.error(`${MODULE_ID} | Failed to reconcile frightened effects after ownership change.`, error);
+        });
+      }
       moduleApi.combatStatusService.handleActorHpUpdate(actor, changed).catch((error) => {
         console.error(`${MODULE_ID} | Failed to handle actor HP update for status sync.`, error);
       });

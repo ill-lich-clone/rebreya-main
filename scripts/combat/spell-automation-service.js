@@ -330,7 +330,7 @@ export class SpellAutomationService {
       capabilityIndex.registerProvider(
         SPELL_REACTION_CAPABILITY_KIND,
         ({ actor, token }) => this.#capabilitiesForActor(actor, token),
-        { providerId: SPELL_REACTION_PROVIDER_ID }
+        { providerId: SPELL_REACTION_PROVIDER_ID, ignoresPassiveDuration: true }
       );
     }
     const reactionQueueService = this.moduleApi?.reactionQueueService;

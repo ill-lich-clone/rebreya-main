@@ -20,7 +20,7 @@ import {
   isCompatibleAmmunition,
   resolveAmmunitionProfile
 } from "../data/ammunition-compatibility.js?v=1.5.31";
-import { getCharacterSizeRule } from "./size-automation-service.js?v=1.6.3";
+import { getCharacterSizeRule } from "./size-automation-service.js?v=1.6.52";
 import { getNaturalReachFeet } from "./natural-reach.js?v=1.5.70";
 import { calculateFlatDamageRatios } from "./curse-upgrade-damage.js?v=1.5.101";
 import { whirlwindActivityUpdates, isWhirlwindActivity, collectWhirlwindTargets, whirlwindHitTargets, whirlwindEffectTargets, markWhirlwindDamageRolls, applyWhirlwindDamage, registerWhirlwindNativeTargetOptions, routeWhirlwindConsumption } from "./whirlwind-attack.js?v=1.5.70";
@@ -1816,7 +1816,7 @@ export class CombatAttackService {
       index?.registerProvider?.(kind, ({ actor, token }) => {
         const item = this.#attackDefenceFeat(actor, identifier);
         return item ? [{ actorUuid: actor.uuid, tokenUuid: token.uuid, itemUuid: item.uuid }] : [];
-      });
+      }, { ignoresPassiveDuration: true });
     }
     const queue = this.moduleApi?.reactionQueueService;
     if (typeof queue?.registerType === "function") {

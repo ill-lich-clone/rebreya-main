@@ -143,7 +143,7 @@ import { CraftDowntimeService } from "./data/craft-downtime-service.js?v=1.4.96-
 import { ItemUpgradeService } from "./data/item-upgrade-service.js?v=1.6.9";
 import { SpikedTrimService, registerSpikedTrimHooks } from "./combat/spiked-trim-service.js?v=1.6.20";
 import { registerWeaponModCommands } from "./application/weapon-mod-mutation-commands.js?v=1.5.87";
-import { ItemUpgradeAutomationService } from "./automation/item-upgrade-automation-service.js?v=1.6.39";
+import { ItemUpgradeAutomationService } from "./automation/item-upgrade-automation-service.js?v=1.6.52";
 import { ReputationService } from "./application/reputation-service.js?v=1.4.251";
 import { DisarmService } from "./combat/disarm-service.js?v=1.4.384";
 import { TreatWoundsService } from "./application/treat-wounds-service.js?v=1.5.95";
@@ -342,7 +342,7 @@ import {
   isValidStorageTokenCharacterPayload,
   storageCharacterTokenUuidForClaim
 } from "./data/storage-command-service.js?v=1.6.22";
-import { registerCombatHooks } from "./combat/hooks.js?v=1.6.50";
+import { registerCombatHooks } from "./combat/hooks.js?v=1.6.52";
 import { SandChildService } from "./combat/sand-child-service.js?v=1.6.16";
 import { SandChildPlacement } from "./ui/sand-child-placement.js?v=1.6.16";
 import { registerSandChildCommands } from "./infrastructure/foundry/sand-child-command.js?v=1.6.16";
@@ -353,23 +353,23 @@ import { createGroupedCombatEffects } from "./integrations/grouped-combat-effect
 import { registerGroupedCombatRuntime, runStartCombatMacro, runEndCombatTurnMacro } from "./integrations/grouped-combat-runtime.js?v=1.5.96";
 import { installDnd5eRoundRecoveryOptimization } from "./integrations/dnd5e-round-recovery.js?v=1.5.90";
 import { planRebreyaCombatAutomation } from "./combat/grouped-turn-automation.js?v=1.5.87";
-import { CombatAttackService } from "./combat/attack-service.js?v=1.6.39";
+import { CombatAttackService } from "./combat/attack-service.js?v=1.6.52";
 import { ImplantAutomationService } from "./combat/implant-automation-service.js?v=1.4.397";
-import { SizeAutomationService } from "./combat/size-automation-service.js?v=1.6.3";
+import { SizeAutomationService } from "./combat/size-automation-service.js?v=1.6.52";
 import { EquipmentSizeService } from "./application/equipment-size-service.js?v=1.6.4";
 import { registerEquipmentSizeCommands } from "./application/equipment-size-commands.js?v=1.4.393";
 import { runCreatureSizeMacro } from "./integrations/creature-size-macro.js?v=1.4.393";
 import { getHeldEquipmentWeapons, readEquipmentItemData } from "./integrations/equipment-size.js?v=1.4.393";
 import { buildEquipmentSizeUpdate, registerEquipmentSizeItemHooks } from "./integrations/equipment-size.js?v=1.4.393";
-import { ReactionCapabilityIndex } from "./combat/reaction-capability-index.js?v=1.5.102";
+import { ReactionCapabilityIndex } from "./combat/reaction-capability-index.js?v=1.6.52";
 import { ReactionQueueService } from "./combat/reaction-queue-service.js?v=1.6.0";
 import { MidiReactionAdapter } from "./integrations/midi-reaction-adapter.js?v=1.6.2";
 import { LongRestPipelineService } from "./rest/long-rest-pipeline-service.js";
-import { RuneKnightAutomationService } from "./combat/rune-knight-automation-service.js?v=1.6.23";
+import { RuneKnightAutomationService } from "./combat/rune-knight-automation-service.js?v=1.6.52";
 import { CurseEaterAutomationService } from "./combat/curse-eater-automation-service.js?v=1.6.51";
 import { CurseUpgradeAutomationService } from "./combat/curse-upgrade-automation-service.js?v=1.5.101";
 import { registerCurseUpgradeSocketCommands } from "./integrations/curse-upgrade-socket.js?v=1.5.60";
-import { SpellAutomationService } from "./combat/spell-automation-service.js?v=1.5.61";
+import { SpellAutomationService } from "./combat/spell-automation-service.js?v=1.6.52";
 import { SpellAutomationRegistry } from "./combat/spell-automation-registry.js";
 import { SpellInstanceRuntime } from "./combat/spell-instance-runtime.js";
 import { SummonLifecycleRuntime } from "./combat/summon-lifecycle-runtime.js";
@@ -378,7 +378,7 @@ import { SpellInterceptionRuntime } from "./combat/spell-interception-runtime.js
 import { SpellAreaRuntime } from "./combat/spell-area-runtime.js";
 import { SpellAutomationHookBridge } from "./combat/spell-automation-hook-bridge.js";
 import { registerRadialStatusEffects } from "./combat/radial-status-effects.js";
-import { CombatStatusService, DECAYING_DAMAGE_OVERTIME_LABEL, registerCombatStatusConfig } from "./combat/status-service.js?v=1.6.37";
+import { CombatStatusService, DECAYING_DAMAGE_OVERTIME_LABEL, registerCombatStatusConfig } from "./combat/status-service.js?v=1.6.52";
 import { DecayingRecoveryService } from "./combat/decaying-recovery-service.js";
 import { bindDecayingRecoveryChat, publishDecayingRecoveryPrompt, requestRecoveryOnce, runDecayingRecoveryMacro } from "./integrations/decaying-recovery-ui.js";
 import { AlchemyBombRuntimeService } from "./combat/alchemy-bomb-runtime-service.js?v=1.5.59";

@@ -7,6 +7,46 @@ import { registerCombatHooks } from "../scripts/combat/hooks.js";
 import { isCombatActorActive } from "../scripts/combat/turn-group-rules.js";
 import { createStableGearDocumentId } from "../scripts/data/gear-document-ids.js";
 
+test("HP and unrelated effect changes skip full copies of 98 ordinary items", async t => {
+  let clones = 0;
+  const previous = { game: globalThis.game, Hooks: globalThis.Hooks };
+  t.after(() => Object.assign(globalThis, previous));
+  const hooks = new Map();
+  globalThis.game = { scenes: [] };
+  globalThis.Hooks = { on(name, fn) { (hooks.get(name) ?? hooks.set(name, []).get(name)).push(fn); } };
+  const items = Array.from({length:98}, (_, i) => ({
+    id: String(i), _source: {system:{activities: i % 2 ? {} : { manual: { type: "utility" } }}},
+    toObject() { clones++; return structuredClone(this._source); }
+  }));
+  const actor = { uuid:"Actor.hero", documentName:"Actor", items, effects:[], createEmbeddedDocuments:assert.fail };
+  const service = new ItemUpgradeAutomationService({worldMutationCoordinator:new WorldMutationCoordinator()},
+    {isAuthority:()=>true, readActor:()=>actor});
+  service.manifest = [];
+  registerCombatHooks({itemUpgradeAutomationService:service});
+  for (const [event, doc, patch] of [
+    ["updateActor", actor, {system:{attributes:{hp:{value:12}}}}],
+    ["updateActiveEffect", {parent:actor}, {duration:{rounds:2}}]
+  ]) {
+    for (const fn of hooks.get(event)) await fn(doc, patch, {});
+    assert.equal(clones, 0);
+  }
+});
+
+test("orphaned managed activities are removed without touching authored activities", async () => {
+  const manual = { _id:"manual", type:"utility", name:"Особое действие" };
+  const marker = { hostItemId:"host", childItemId:"child", effectKey:"legacy", action:"old" };
+  const orphan = { _id:createStableGearDocumentId("weapon-mod:host:child:legacy:old"),
+    flags:{"rebreya-main":{weaponModActivity:marker}} };
+  const source = {system:{activities:{manual,[orphan._id]:orphan}}};
+  const service = new ItemUpgradeAutomationService({}, {isAuthority:()=>true});
+  for (const item of [{_source:source}, {system:{activities:new Map(Object.entries(source.system.activities))}}]) {
+    const writes = [];
+    await service.syncWeaponModActivities({items:[{...item, id:"host", toObject:()=>structuredClone(source),
+      update:async patch=>writes.push(patch)}]});
+    assert.deepEqual(writes, [{"system.==activities":{manual}}]);
+  }
+});
+
 test("one ordinary turn with five participants leaves equipment and world lighting alone", async (t) => {
   const previous = { game: globalThis.game, Hooks: globalThis.Hooks, Actor: globalThis.Actor, Combat: globalThis.Combat, foundry: globalThis.foundry };
   t.after(() => Object.assign(globalThis, previous));
@@ -88,7 +128,7 @@ test("one ordinary turn with five participants leaves equipment and world lighti
   game.rebreyaMain = api;
   api.groupedCombatService = { groupedEnabled: false };
   for (const actor of actors) {
-    Object.defineProperty(actor.items, "contents", { get() { assert.fail("diagnostic scanned an inventory on NEXT"); } });
+    Object.defineProperty(actor.items, "contents", { configurable:true, get() { assert.fail("diagnostic scanned an inventory on NEXT"); } });
   }
   assert.equal(isCombatActorActive(combat, actors[2]), true);
   assert.equal(isCombatActorActive(combat, actors[3]), false, "stored group does not grant another actor an active turn");
@@ -98,6 +138,7 @@ test("one ordinary turn with five participants leaves equipment and world lighti
   assert.deepEqual(actorWrites, [], "ordinary NEXT skips the already-full counter even when a legacy group exists");
   await fire("updateActor", actors[1], { flags: { [ns]: { "==weaponModMovement": { feet: 0 } } } }, {});
   assert.equal(counts.syncs, 0, "legacy replacement syntax is also a turn-only update");
+  for (const actor of actors) Object.defineProperty(actor.items, "contents", {value:[...actor.items]});
   await fire("updateActor", actors[1], { flags: { [ns]: { reactionState: {} } }, system: { attributes: { hp: { max: 7 } } } }, {});
   assert.equal(counts.syncs, 1, "a mixed Actor update still refreshes equipment");
 });

@@ -18,6 +18,16 @@ import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-ef
 const FLAG = "simpleItemUpgrade", PATCH = Symbol.for("rebreya-main.simple-upgrade-item-effects");
 const values = collection => Array.from(collection?.contents ?? collection?.values?.() ?? collection ?? []);
 const getFlag = (document, key) => document?.flags?.[MODULE_ID]?.[key] ?? document?.getFlag?.(MODULE_ID, key);
+
+function needsWeaponModActivities(item) {
+  if (getFlag(item, "weaponMods")) return true;
+  const activities = item._source?.system?.activities ?? item.system?.activities;
+  if (!activities) return false;
+  for (const activity of activities.values?.() ?? Object.values(activities)) {
+    if (activity?.flags?.[MODULE_ID]?.weaponModActivity) return true;
+  }
+  return false;
+}
 const damageSnapshot = system => Object.fromEntries(["base", "versatile"].filter(key => system.damage?.[key])
   .map(key => [key, { number: system.damage[key].number, denomination:system.damage[key].denomination, types: Array.from(system.damage[key].types ?? []) }]));
 const has=(system,key)=>system.properties?.has?.(key)??system.properties?.includes?.(key);
@@ -140,8 +150,8 @@ export class ItemUpgradeAutomationService {
   }
   async syncWeaponModActivities(actor){
     for(const host of values(actor.items)){
+      if (!needsWeaponModActivities(host)) continue;
       const source=host.toObject?.(),raw=source?.system?.activities??{},existing=Array.isArray(raw)?raw:raw instanceof Map?[...raw.values()]:Object.values(raw);
-      if(!getFlag(host,"weaponMods") && !existing.some(activity=>activity.flags?.[MODULE_ID]?.weaponModActivity))continue;
       const mods=readWeaponMods(host,id=>actor.items.get(id),this.weaponModCatalog),desired=buildWeaponModActivities({hostId:host.id,mods,sources:this.weaponModCatalog.gearById,heldHands:getItemHeldHands(host).length,
         grenadeActivities:getFlag(host,"weaponModGrenadeActivities")??[]}),
         result=reconcileWeaponModActivities(existing,desired),after=Object.fromEntries(result.activities.map(activity=>[activity._id,activity]));
@@ -502,11 +512,9 @@ export class ItemUpgradeAutomationService {
   }
 
   #needsStartupSync(actor) {
-    return values(actor.effects).some(effect => getFlag(effect, FLAG)?.managed === true) || values(actor.items).some(item => {
-      if (getFlag(item, "itemUpgrades")?.installed?.length || getFlag(item, "weaponMods") || getFlag(item, "installedWeaponMod")) return true;
-      const activities = item._source?.system?.activities ?? item.system?.activities;
-      return Array.from(activities?.values?.() ?? Object.values(activities ?? {})).some(activity => activity.flags?.[MODULE_ID]?.weaponModActivity);
-    });
+    return values(actor.effects).some(effect => getFlag(effect, FLAG)?.managed === true)
+      || values(actor.items).some(item => getFlag(item, "itemUpgrades")?.installed?.length
+        || getFlag(item, "installedWeaponMod") || needsWeaponModActivities(item));
   }
   async initialize() {
     if (globalThis.game?.system?.id !== "dnd5e") return;

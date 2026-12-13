@@ -92,7 +92,8 @@ function numberValue(value, fallback = 0) {
 function collectionValues(collection) {
   if (!collection) return [];
   if (Array.isArray(collection)) return collection;
-  if (Array.isArray(collection.contents)) return collection.contents;
+  const contents = collection.contents;
+  if (Array.isArray(contents)) return contents;
   if (typeof collection.values === "function") return Array.from(collection.values());
   return [];
 }
@@ -367,24 +368,24 @@ export class RuneKnightAutomationService {
     if (typeof capabilityIndex?.registerProvider === "function") {
       capabilityIndex.registerProvider(
         STONE_REACTION_KIND,
-        ({ actor, token }) => this.#stoneCapabilitiesForActor(actor, token),
-        { providerId: STONE_PROVIDER_ID }
+        context => this.#runeCapabilities(context, "stone"),
+        { providerId: STONE_PROVIDER_ID, ignoresPassiveDuration: true }
       );
       capabilityIndex.registerProvider(
         CLOUD_REACTION_KIND,
-        ({ actor, token }) => this.#hitReactionCapabilitiesForActor(actor, token, "cloud"),
-        { providerId: CLOUD_PROVIDER_ID, ownsActivity: activity => automationId(activity?.item) === "cloud"
+        context => this.#runeCapabilities(context, "cloud"),
+        { providerId: CLOUD_PROVIDER_ID, ignoresPassiveDuration: true, ownsActivity: activity => automationId(activity?.item) === "cloud"
           && firstActivityId(activity.item) === documentId(activity) }
       );
       capabilityIndex.registerProvider(
         RUNIC_SHIELD_REACTION_KIND,
-        ({ actor, token }) => this.#hitReactionCapabilitiesForActor(actor, token, "runic-shield"),
-        { providerId: RUNIC_SHIELD_PROVIDER_ID }
+        context => this.#runeCapabilities(context, "runic-shield"),
+        { providerId: RUNIC_SHIELD_PROVIDER_ID, ignoresPassiveDuration: true }
       );
       capabilityIndex.registerProvider(
         STORM_REACTION_KIND,
-        ({ actor, token }) => this.#stormCapabilitiesForActor(actor, token),
-        { providerId: STORM_PROVIDER_ID }
+        context => this.#stormCapabilitiesForActor(context),
+        { providerId: STORM_PROVIDER_ID, ignoresPassiveDuration: true }
       );
     }
     const queue = this.moduleApi?.reactionQueueService;
@@ -892,11 +893,24 @@ export class RuneKnightAutomationService {
     }
   }
 
-  #stoneCapabilitiesForActor(actor, token) {
-    if (!isActorDocument(actor) || actorIsIncapacitated(actor)) return [];
-    const item = collectionValues(actor?.items).find((entry) => (
-      automationId(entry) === "stone" && this.#itemHasUse(entry)
-    ));
+  #reactionItems(actor, memo) {
+    if (memo?.has(this)) return memo.get(this);
+    const items = new Map();
+    if (isActorDocument(actor) && !actorIsIncapacitated(actor)) {
+      for (const item of collectionValues(actor.items)) {
+        const id = automationId(item);
+        if (items.has(id)) continue;
+        if (id === "storm" || ((id === "stone" || id === "cloud" || id === "runic-shield") && this.#itemHasUse(item))) {
+          items.set(id, item);
+        }
+      }
+    }
+    memo?.set(this, items);
+    return items;
+  }
+
+  #runeCapabilities({ actor, token, memo }, id) {
+    const item = this.#reactionItems(actor, memo).get(id);
     if (!item) return [];
     return [{
       actorUuid: documentUuid(actor) || actorKey(actor),
@@ -928,9 +942,8 @@ export class RuneKnightAutomationService {
     return this.#prepareFireRune(workflow, key);
   }
 
-  #stormCapabilitiesForActor(actor, token) {
-    if (!isActorDocument(actor) || actorIsIncapacitated(actor)) return [];
-    const item = collectionValues(actor?.items).find((entry) => automationId(entry) === "storm");
+  #stormCapabilitiesForActor({ actor, token, memo }) {
+    const item = this.#reactionItems(actor, memo).get("storm");
     if (!item || !this.#hasPropheticState(actor, item)) return [];
     return [{
       actor,
@@ -1092,21 +1105,6 @@ export class RuneKnightAutomationService {
       return Boolean(rollContext.attackRoll && numberValue(rollContext.attackRollCount, 0) > 0);
     }
     return Boolean(rollContext.roll ?? rollContext.result ?? rollContext.rollResult);
-  }
-
-  #hitReactionCapabilitiesForActor(actor, token, id) {
-    if (!isActorDocument(actor) || actorIsIncapacitated(actor)) return [];
-    const item = collectionValues(actor?.items).find((entry) => (
-      automationId(entry) === id && this.#itemHasUse(entry)
-    ));
-    if (!item) return [];
-    return [{
-      actorUuid: documentUuid(actor) || actorKey(actor),
-      tokenUuid: documentUuid(token),
-      itemUuid: documentUuid(item),
-      activityId: firstActivityId(item),
-      ownerUserIds: ownerUserIds(actor)
-    }];
   }
 
   #resolveCloudReaction(workflow, key) {

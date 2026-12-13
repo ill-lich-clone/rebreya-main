@@ -63,13 +63,16 @@ test("current release reuses the catalog icon cache graph", async () => {
     ...sharedCacheImporters.map((name) => readFile(new URL(`../scripts/data/${name}.js`, import.meta.url), "utf8"))
   ]);
   const manifest = JSON.parse(manifestSource);
-  assert.equal(manifest.version, "1.6.51");
+  assert.equal(manifest.version, "1.6.52");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.match(mainSource, /application\/equipment-size-service\.js\?v=1\.6\.4/u);
   assert.match(mainSource, /combat\/reaction-queue-service\.js\?v=1\.6\.0/u);
   assert.match(queueSource, /managed-reaction-session\.js\?v=1\.6\.0/u);
   assert.match(mainSource, /integrations\/midi-reaction-adapter\.js\?v=1\.6\.2/u);
-  assert.match(mainSource, /automation\/item-upgrade-automation-service\.js\?v=1\.6\.39/u);
+  for (const service of ["reaction-capability-index", "rune-knight-automation-service", "spell-automation-service", "size-automation-service"]) {
+    assert.ok(mainSource.includes(`./combat/${service}.js?v=1.6.52"`), service);
+  }
+  assert.match(mainSource, /automation\/item-upgrade-automation-service\.js\?v=1\.6\.52/u);
   assert.match(mainSource, /data\/repository\.js\?v=1\.6\.47/u);
   assert.doesNotMatch(manifestSource, /main-1\.4\.319\.js/u);
   assert.match(mainSource, /data\/inventory-service\.js\?v=1\.6\.44/u);

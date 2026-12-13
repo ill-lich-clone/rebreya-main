@@ -104,6 +104,34 @@ function createActor({ level = 15, prof = 5, items = [], effects = [] } = {}) {
   return actor;
 }
 
+test("all rune reactions share one inventory pass and keep the first usable legacy rune per actor", async () => {
+  const spent = createItem({ id:"spent", automation:"cloud", max:1, spent:1 });
+  const legacy = Object.assign(createItem({ id:"legacy", max:1 }), {name:"Облачная руна"});
+  const storm = createItem({ id:"storm", automation:"storm", max:1 });
+  const prophecy = {flags:{"rebreya-main":{runeKnight:{propheticState:true,sourceItemUuid:storm.uuid}}}};
+  const actor = createActor({ items:[spent, legacy, storm], effects:[prophecy] });
+  const items = actor.items;
+  let itemReads = 0;
+  actor.items = { get contents() { itemReads++; return items; } };
+  const scene = { id:"s", tokens:["a","b"].map(id => ({ id, uuid:"Scene.s.Token."+id, actor })) };
+  const index = new ReactionCapabilityIndex({sceneProvider:()=>scene});
+  await new RuneKnightAutomationService({reactionCapabilityIndex:index}).initialize();
+  index.rebuildScene(scene);
+  assert.equal(itemReads, 1);
+  assert.deepEqual(index.list("rune-cloud").map(row=>row.itemUuid), [legacy.uuid,legacy.uuid]);
+  assert.equal(index.list("rune-storm").length, 2);
+  itemReads = 0;
+  spent.system.uses.spent = 0;
+  prophecy.duration = {expired:true};
+  index.refreshActor(actor);
+  assert.equal(itemReads, 1);
+  assert.deepEqual(index.list("rune-cloud").map(row=>row.itemUuid), [spent.uuid,spent.uuid]);
+  assert.equal(index.has("rune-storm"), false);
+  actor.effects.push({statuses:new Set(["incapacitated"])});
+  index.refreshActor(actor);
+  assert.equal(index.has("rune-cloud"), false);
+});
+
 test("Rune Knight repair keeps spent uses while synchronizing level and PB maxima", async () => {
   const stone = createItem({ id: "stone", automation: "stone", spent: 1, max: 1 });
   const giantMight = createItem({ id: "giant", automation: "giant-might", spent: 1, max: 2 });
