@@ -10,7 +10,7 @@
  */
 import { MODULE_ID, SETTINGS_KEYS } from "../constants.js";
 import { ensureCompendiumFolders, ensurePackSidebarFolder } from "./compendium-utils.js";
-import { buildSpellItemData, folderPathForLevel } from "./site-spell-mapper.js";
+import { buildDescriptionHtml, buildSpellItemData, folderPathForLevel } from "./site-spell-mapper.js";
 import { SiteApiCatalogProvider } from "./catalog-providers/site-api-catalog-provider.js";
 
 export const SITE_SPELLS_COMPENDIUM_NAME = "rebreya-site-spells";
@@ -64,6 +64,32 @@ async function ensurePack() {
 
 function siteFlag(document) {
   return document?.getFlag?.(MODULE_ID, "site") ?? null;
+}
+
+// A template change alone never rewrites a document. Only repair fields
+// whose exact former projection is known, once, on a managed site spell.
+function legacySpellPatch(existing, record, data, baseUrl) {
+  if (siteFlag(existing)?.spellTemplate != null) return null;
+  const { description, duration, range } = existing.system ?? {};
+  const next = data.system;
+  const patch = {};
+  if (description?.value !== next.description.value &&
+      description?.value === buildDescriptionHtml(record, { baseUrl, legacy: true })) {
+    patch["system.description.value"] = next.description.value;
+  }
+  if (duration?.units === "spec" && duration.value == null && !duration.special &&
+      /^(?:1 день|Пока не рассеяно(?: или не сработает)?)$/iu.test(record.duration)) {
+    patch["system.duration.units"] = next.duration.units;
+    if (next.duration.value != null) patch["system.duration.value"] = next.duration.value;
+  }
+  if (range?.units === "spec" && range.value == null && range.special === record.spellRange &&
+      /^Без ограничений$/iu.test(record.spellRange)) {
+    patch["system.range.units"] = next.range.units;
+    patch["system.range.special"] = next.range.special;
+  }
+  if (!Object.keys(patch).length) return null;
+  patch[`flags.${MODULE_ID}.site.spellTemplate`] = data.flags[MODULE_ID].site.spellTemplate;
+  return { _id: existing.id, ...patch };
 }
 
 export class SiteSpellsCompendiumService {
@@ -126,7 +152,9 @@ export class SiteSpellsCompendiumService {
       }
       const currentHash = siteFlag(existing)?.contentHash ?? "";
       if (currentHash && currentHash === data.flags[MODULE_ID].site.contentHash) {
-        unchanged += 1;
+        const patch = legacySpellPatch(existing, record, data, baseUrl);
+        if (patch) toUpdate.push(patch);
+        else unchanged += 1;
         continue;
       }
       toUpdate.push({ _id: existing.id, ...data });

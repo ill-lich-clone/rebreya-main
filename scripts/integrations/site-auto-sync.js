@@ -11,7 +11,7 @@
  * syncs until they return; the next pull/push then reconciles (conflict dialog
  * when both sides moved).
  *
- * Push: any relevant change → mark the Actor pending; after a quiet period
+ * Push: any relevant change → mark the Actor pending; after its own quiet period
  * (debounce) and at least `minPatchGapMs` since the previous PATCH from this
  * client, push one Actor at a time (one request in flight). A push is skipped
  * when the state fingerprint equals the last synced one — this also swallows
@@ -19,7 +19,7 @@
  *
  * Pull: on sheet render (throttled) and every `pollMs`: GET the state; if the
  * site moved and Foundry did not → apply silently; if only Foundry moved →
- * push; if both moved → the conflict dialog, once per remote state.
+ * push; if both moved → the conflict dialog, once per disputed pair.
  *
  * Budget: the site allows 600 state PATCH/hour per IP; the default 8 s gap
  * caps this client at 450/hour however busy combat gets.
@@ -61,15 +61,17 @@ export class SiteAutoSync {
     this._onConflict = onConflict;
     this._notify = notify ?? ((kind, message) => globalThis.ui?.notifications?.[kind]?.(message));
     this.config = { ...AUTO_SYNC_DEFAULTS, ...config };
-    this.pending = new Set();
-    this._lastChangeAt = 0;
+    this.pending = new Map(); // Actor id → end of its quiet period
     this._lastPatchAt = -Infinity;
     this._timer = null;
     this._inFlight = null;
+    this._pushing = null;
     this._pulling = new Set();
+    this._resolving = new Set();
     this._lastRenderPull = new Map();
     this._conflictShown = new Map();
     this._revokedNotified = new Set();
+    this._applyErrors = new WeakMap();
     this._interval = null;
   }
 
@@ -98,17 +100,29 @@ export class SiteAutoSync {
   notifyChange(actor, options = {}) {
     if (options?.rebreyaSiteSync) return; // our own pull/acknowledge
     if (!this.isElected(actor)) return;
-    this.pending.add(actor.id);
-    this._lastChangeAt = this._now();
+    this.pending.set(actor.id, this._now() + this.config.debounceMs);
     this.#kick();
+  }
+
+  // FIFO among ready sheets. A busy sheet must not delay the rest of the party.
+  #nextPending(now) {
+    let next;
+    for (const [id, due] of this.pending) {
+      if (this._pulling.has(id) || this._resolving.has(id)) continue;
+      if (due <= now) return { id, due };
+      if (!next || due < next.due) next = { id, due };
+    }
+    return next;
   }
 
   #kick() {
     if (this._timer || this._inFlight || !this.pending.size) return;
     const now = this._now();
+    const next = this.#nextPending(now);
+    if (!next) return; // A GET or a decision wakes the queue in its finally block.
     const wait = Math.max(
       0,
-      this.config.debounceMs - (now - this._lastChangeAt),
+      next.due - now,
       this._lastPatchAt + this.config.minPatchGapMs - now,
     );
     this._timer = this._timers.setTimeout(() => {
@@ -123,20 +137,27 @@ export class SiteAutoSync {
   /** Push the oldest pending Actor (at most one request in flight). */
   async #processOne() {
     const now = this._now();
-    if (now - this._lastChangeAt < this.config.debounceMs) return; // still busy — #kick re-arms
-    const [actorId] = this.pending;
-    if (!actorId) return;
+    const next = this.#nextPending(now);
+    if (!next || next.due > now) return; // changed again — #kick re-arms
+    const actorId = next.id;
     this.pending.delete(actorId);
     const actor = this.game?.actors?.get?.(actorId);
     if (!actor || !this.isElected(actor)) return;
     const sync = this.characterSync;
     if (!sync.isLocallyDirty(actor)) return; // nothing new (e.g. echo of a pull)
     this._lastPatchAt = now;
+    this._pushing = actorId;
     try {
       const res = await sync.pushState(actor);
-      if (res?.conflict) await this.#conflict(actor, res);
+      if (res?.ok) {
+        this._applyErrors.delete(actor);
+        this._conflictShown.delete(actorId);
+      }
+      if (res?.conflict) void this.#conflict(actor, res);
     } catch (error) {
       this.#handleError(actor, error);
+    } finally {
+      this._pushing = null;
     }
   }
 
@@ -147,29 +168,40 @@ export class SiteAutoSync {
    * @returns {Promise<"skipped"|"same"|"pushed"|"applied"|"conflict"|"error">}
    */
   async pullActor(actor) {
-    if (!this.isElected(actor) || this._pulling.has(actor.id) || this.pending.has(actor.id)) return "skipped";
+    if (!this.isElected(actor) || this._pushing === actor.id || this._pulling.has(actor.id)
+      || this._resolving.has(actor.id) || this.pending.has(actor.id)) return "skipped";
     this._pulling.add(actor.id);
     try {
       const sync = this.characterSync;
       const remote = await sync.fetchRemoteState(actor);
+      if (!this.isElected(actor) || this.pending.has(actor.id)) return "skipped";
       const remoteHash = remote?.stateHash ?? "";
       const known = sync.getLink(actor)?.lastStateHash ?? "";
       const dirty = sync.isLocallyDirty(actor);
+      if (!dirty || (remoteHash && remoteHash === known)) this._conflictShown.delete(actor.id);
       if (!remoteHash || remoteHash === known) {
         if (dirty) { this.notifyChange(actor); return "pushed"; }
         return "same";
       }
       if (!dirty) {
         await sync.applySiteState(actor, remote);
+        this._applyErrors.delete(actor);
         return "applied";
       }
-      await this.#conflict(actor, { ok: false, conflict: true, remote, remoteHash });
+      if (sync.getLink(actor)?.syncBaseline) {
+        // The serialized push queue reconciles disjoint fields. It opens a
+        // dialog only when the same value actually diverged on both sides.
+        this.notifyChange(actor);
+        return "pushed";
+      }
+      void this.#conflict(actor, { ok: false, conflict: true, remote, remoteHash });
       return "conflict";
     } catch (error) {
       this.#handleError(actor, error);
       return "error";
     } finally {
       this._pulling.delete(actor.id);
+      this.#kick();
     }
   }
 
@@ -212,18 +244,45 @@ export class SiteAutoSync {
     this._interval = null;
     if (this._timer) this._timers.clearTimeout(this._timer);
     this._timer = null;
+    // The cancelled timer no longer owns these actors. On restart pullAll()
+    // compares the live sheet to the last acknowledgement and requeues edits.
+    // Keeping the IDs here would make every subsequent pull skip them.
+    this.pending.clear();
   }
 
   // --- Errors / conflicts ---------------------------------------------------------
 
   async #conflict(actor, conflict) {
-    const hash = conflict?.remoteHash ?? conflict?.remote?.stateHash ?? "";
-    if (this._conflictShown.get(actor.id) === hash) return; // asked already for this site state
-    this._conflictShown.set(actor.id, hash);
-    if (this._onConflict) await this._onConflict(actor, conflict);
+    // A player can leave this dialog open for minutes. Pause only their Actor,
+    // not the global push slot or the sequential poll of the rest of the party.
+    if (!this._onConflict || this._resolving.has(actor.id)) return;
+    try {
+      const hash = conflict?.remoteHash ?? conflict?.remote?.stateHash ?? "";
+      const sync = this.characterSync;
+      const link = sync.getLink(actor);
+      const pair = JSON.stringify([link?.baseUrl, link?.id, hash, sync.localSignature(actor)]);
+      if (this._conflictShown.get(actor.id) === pair) return;
+      this._conflictShown.set(actor.id, pair);
+      this._resolving.add(actor.id);
+      await this._onConflict(actor, conflict);
+      if (!sync.isLocallyDirty(actor)) this._conflictShown.delete(actor.id);
+    } catch (error) {
+      this._conflictShown.delete(actor.id);
+      this.#handleError(actor, error);
+    } finally {
+      this._resolving.delete(actor.id);
+      this.#kick();
+    }
   }
 
   #handleError(actor, error) {
+    if (error?.name === "SiteStateApplyError") {
+      if (this._applyErrors.get(actor) !== error.message) {
+        this._applyErrors.set(actor, error.message);
+        this._notify("warn", `«${actor.name}»: ${error.message}`);
+      }
+      return;
+    }
     if (error?.name === "LinkRevoked") {
       if (!this._revokedNotified.has(actor.id)) {
         this._revokedNotified.add(actor.id);

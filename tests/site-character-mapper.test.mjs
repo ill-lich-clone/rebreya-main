@@ -149,6 +149,31 @@ test("empty character degrades to safe defaults, never throws", () => {
   assert.equal(u.system.currency, undefined);
 });
 
+test("import carries readable selected options for the current classes only, without granting effects", () => {
+  const record = { classSlug: "91-fighter", gameClass: "Воин", data: {
+    multiclass: [{ classSlug: "104-warlock", gameClass: "Колдун" }],
+    chosenOptions: ["91-fighter::Защита", "104-warlock::Таинственные воззвания::Взор двух умов",
+      "105-wizard::Книга заклинаний", "91-fighter::Защита", null, "foo"],
+  } };
+  const link = buildSiteCharacterFlags(record)["rebreya-main"].siteCharacter;
+  assert.deepEqual(link.chosenOptions, ["Воин: Защита", "Колдун: Взор двух умов"]);
+  assert.deepEqual(buildSiteCharacterFlags({})["rebreya-main"].siteCharacter.chosenOptions, []);
+});
+
+test("a subclass change keeps class options but stops advertising the former subclass's selections", () => {
+  const record = { gameClass: "Воин", classSlug: "91-fighter", subclass: "Рунный рыцарь", data: {
+    multiclass: [{ classSlug: "97-ranger", gameClass: "Следопыт", subclass: "Охотник" }],
+    chosenOptions: [
+      "91-fighter::Защита",
+      "91-fighter::Мастер боевых искусств · Боевое превосходство::Парирование",
+      "91-fighter::Рунный рыцарь · Резчик рун::Огненная руна",
+      "97-ranger::Охотник · Добыча охотника::Убийца колоссов",
+    ],
+  } };
+  const link = buildSiteCharacterFlags(record)["rebreya-main"].siteCharacter;
+  assert.deepEqual(link.chosenOptions, ["Воин: Защита", "Воин: Огненная руна", "Следопыт: Убийца колоссов"]);
+});
+
 test("identity flags stamp site linkage", () => {
   const flags = buildSiteCharacterFlags(CHAR, { ownerUserId: "u1" });
   const f = flags["rebreya-main"].siteCharacter;
@@ -263,6 +288,33 @@ test("readUsedSlots accepts site keys (\"1\") and legacy keys (\"spell1\")", () 
 });
 
 import { buildSlotValueUpdate } from "../scripts/data/site-character-mapper.js";
+
+test("legacy pact spend is never guessed from an ambiguous level or multiclass", () => {
+  const pact = { level: 2, max: 2, value: 0 };
+  assert.deepEqual(buildSlotValueUpdate({ pact }, { spell2: 2 }), { pact: { value: 0 } });
+  assert.deepEqual(buildSlotValueUpdate({ pact }, { 1: 1 }), {});
+  assert.deepEqual(buildSlotValueUpdate({ pact }, { 1: 1, 2: 1 }), {});
+  assert.deepEqual(buildSlotValueUpdate({ pact, spell1: { max: 2 } }, { 2: 1 }), {});
+  assert.deepEqual(buildSlotValueUpdate({ pact }, { pact: 0, 2: 2 }), { pact: { value: 2 } });
+});
+
+test("a sheet without a configured limit must not set the Actor's max HP to zero", () => {
+  const { system } = buildActorStateUpdate({ currentHp: 8, maxHp: 0 });
+  assert.deepEqual(system.attributes.hp, { value: 8 });
+});
+
+test("temp HP and pact magic round-trip separately, including zero on a rest", () => {
+  const actor = { attributes: { hp: { value: 12, max: 20, temp: 6 } },
+    spells: { pact: { value: 1, max: 2 }, spell1: { value: 4, max: 4 } } };
+  const patch = buildStatePatch(actor);
+  assert.equal(patch.tempHp, 6);
+  assert.deepEqual(patch.usedSlots, { 1: 0, pact: 1 });
+  assert.deepEqual(buildSlotValueUpdate(actor.spells, { pact: 0 }), { pact: { value: 2 } });
+  assert.deepEqual(buildSlotValueUpdate(actor.spells, { 1: 1 }, { fillMissing: true }),
+    { spell1: { value: 3 }, pact: { value: 2 } });
+  assert.deepEqual(buildActorStateUpdate({ tempHp: 0 }).system.attributes.hp, { temp: 0 });
+  assert.equal(buildCharacterActorUpdate({ ...CHAR, data: { tempHp: 6 } }).system.attributes.hp.temp, 6);
+});
 
 test("buildSlotValueUpdate: max − site spent; fillMissing fills fresh class slots (dnd5e leaves value 0)", () => {
   const spells = { spell1: { max: 4, value: 0 }, spell2: { max: 3, value: 0 }, spell3: { max: 2, value: 0 }, spell4: { max: 0, value: 0 } };

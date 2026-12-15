@@ -81,13 +81,34 @@ function makeAuto(world, clock, extra = {}) {
     now: clock.now,
     timers: clock.timers,
     worldEnabled: () => extra.worldOn ?? true,
-    onConflict: async (actor, c) => { conflicts.push(c.remoteHash); },
+    onConflict: extra.onConflict ?? (async (actor, c) => { conflicts.push(c.remoteHash); }),
     notify: (kind, msg) => notes.push([kind, msg]),
   });
   return { auto, conflicts, notes };
 }
 
 // --- Tests ---------------------------------------------------------------------------------
+
+test("an unapplied condition warns once per failure, then retries and clears on success", async () => {
+  const clock = makeClock();
+  const world = makeWorld({ clock });
+  const { auto, notes } = makeAuto(world, clock);
+  const apply = world.characterSync.applySiteState;
+  const reject = async () => { throw Object.assign(new Error("Не применено состояние."), { name: "SiteStateApplyError" }); };
+  world.site.hash = "h1";
+  world.characterSync.applySiteState = reject;
+  assert.equal(await auto.pullActor(world.actor), "error");
+  assert.equal(await auto.pullActor(world.actor), "error");
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0][0], "warn");
+  assert.match(notes[0][1], /Не применено состояние/u);
+  world.characterSync.applySiteState = apply;
+  assert.equal(await auto.pullActor(world.actor), "applied");
+  world.site.hash = "h2";
+  world.characterSync.applySiteState = reject;
+  assert.equal(await auto.pullActor(world.actor), "error");
+  assert.equal(notes.length, 2);
+});
 
 test("debounce: a burst of changes becomes one PATCH ~2 s after the last change", async () => {
   const clock = makeClock();
@@ -184,6 +205,39 @@ test("pull: site moved, Foundry did not → applied silently", async () => {
   assert.deepEqual(world.site.patches, []);
 });
 
+test("a pull cannot race an in-flight push on the same actor", async () => {
+  const clock = makeClock();
+  const world = makeWorld({ clock, pushDelayMs: 4000 });
+  const { auto } = makeAuto(world, clock);
+  world.actor.local.hp = 10;
+  auto.notifyChange(world.actor);
+  await clock.advance(2500);
+  assert.equal(world.site.inFlight, 1);
+  assert.equal(await auto.pullActor(world.actor), "skipped");
+  assert.equal(world.site.gets, 0);
+  await clock.advance(5000);
+  assert.deepEqual(world.site.patches, [10]);
+});
+
+test("an edit while a GET is pending waits and cannot be overwritten by its stale result", async () => {
+  const clock = makeClock();
+  const world = makeWorld({ clock });
+  const { auto, conflicts } = makeAuto(world, clock);
+  let release;
+  world.characterSync.fetchRemoteState = () => new Promise(resolve => { release = resolve; });
+  const pending = auto.pullActor(world.actor);
+  world.actor.local.hp = 11;
+  auto.notifyChange(world.actor);
+  await clock.advance(5000);
+  assert.deepEqual(world.site.patches, []);
+  release({ currentHp: 1, stateHash: "stale" });
+  assert.equal(await pending, "skipped");
+  await clock.advance(5000);
+  assert.deepEqual(world.site.patches, [11]);
+  assert.deepEqual(conflicts, []);
+  assert.equal(world.actor.local.hp, 11);
+});
+
 test("pull: only Foundry moved → pushed; both moved → conflict dialog once per site state", async () => {
   const clock = makeClock();
   const world = makeWorld({ clock });
@@ -200,6 +254,81 @@ test("pull: only Foundry moved → pushed; both moved → conflict dialog once p
   assert.equal(await auto.pullActor(world.actor), "conflict");
   assert.deepEqual(conflicts, ["h-other"], "dialog shown once for this site state");
   assert.equal(world.actor.local.hp, 3, "neither side silently overwritten");
+});
+
+function makePair(clock) {
+  const first = makeWorld({ clock });
+  const other = makeWorld({ clock });
+  other.actor.id = "A2";
+  const actors = [first.actor, other.actor];
+  first.game.actors = Object.assign(actors, { get: id => actors.find(a => a.id === id) });
+  const service = Object.fromEntries(Object.keys(first.characterSync).map(method => [
+    method, (actor, ...args) => (actor === other.actor ? other : first).characterSync[method](actor, ...args),
+  ]));
+  return { first, other, actors, service };
+}
+
+test("a busy sheet does not restart the quiet period of another pending sheet", async () => {
+  const clock = makeClock();
+  const { first, other, service } = makePair(clock);
+  const { auto } = makeAuto({ ...first, characterSync: service }, clock);
+  first.actor.local.hp = 19;
+  auto.notifyChange(first.actor);
+  other.actor.local.hp = 12;
+  auto.notifyChange(other.actor);
+  for (let i = 0; i < 5; i++) {
+    await clock.advance(500);
+    first.actor.local.hp--;
+    auto.notifyChange(first.actor);
+  }
+  assert.deepEqual(other.site.patches, [12], "the quiet sheet is already up to date");
+  await clock.advance(7499);
+  assert.deepEqual(first.site.patches, [], "the rate limit is still shared");
+  await clock.advance(1);
+  assert.deepEqual(first.site.patches, [14]);
+});
+
+for (const via of ["pull", "push"]) {
+  test(`an unanswered ${via} conflict only pauses that sheet, never another character`, async () => {
+    const clock = makeClock();
+    const { first, other, actors, service } = makePair(clock);
+    let close, shown = 0;
+    const { auto } = makeAuto({ ...first, characterSync: service }, clock, {
+      onConflict: () => new Promise(resolve => { shown++; close = resolve; }),
+    });
+    first.actor.local.hp = 7;
+    first.site.hash = "other";
+    other.actor.local.hp = 17;
+    if (via === "pull") void auto.pullAll();
+    else actors.forEach(a => auto.notifyChange(a));
+    await clock.advance(12_000);
+    assert.equal(shown, 1);
+    assert.deepEqual(other.site.patches, [17]);
+    assert.equal(await auto.pullActor(first.actor), "skipped");
+    first.actor.local.hp = 6;
+    auto.notifyChange(first.actor);
+    await clock.advance(12_000);
+    assert.equal(shown, 1);
+    close();
+    await clock.advance(12_000);
+    assert.equal(shown, 2, "new local value, same remote revision");
+    close();
+    await clock.advance(0);
+    assert.equal(await auto.pullActor(first.actor), "conflict");
+    assert.equal(shown, 2, "a cancelled identical decision is not repeated every poll");
+  });
+}
+
+test("a modern link queues concurrent changes for field reconciliation before a conflict dialog", async () => {
+  const clock = makeClock();
+  const world = makeWorld({ clock });
+  const { auto, conflicts } = makeAuto(world, clock);
+  world.actor.link.syncBaseline = "[{},{}]";
+  world.actor.local.hp = 5;
+  world.site.hash = "new";
+  assert.equal(await auto.pullActor(world.actor), "pushed");
+  assert.equal(auto.pending.has(world.actor.id), true);
+  assert.deepEqual(conflicts, []);
 });
 
 test("poll loop: start() pulls now and every 30 s", async () => {
@@ -229,6 +358,26 @@ test("poll loop runs only while auto-sync is on, and follows the setting", async
   auto.syncLoop();
   await clock.advance(120_000);
   assert.equal(world.site.gets, 2, "stopped again");
+});
+
+test("re-enabling auto-sync resumes an edit paused before the debounce elapsed", async () => {
+  const clock = makeClock();
+  const world = makeWorld({ clock });
+  const settings = { worldOn: true };
+  const { auto } = makeAuto(world, clock, settings);
+  auto.syncLoop();
+  await clock.advance(100);
+  world.actor.local.hp = 13;
+  auto.notifyChange(world.actor);
+  settings.worldOn = false;
+  auto.syncLoop();
+  await clock.advance(45_000);
+  assert.deepEqual(world.site.patches, []);
+  settings.worldOn = true;
+  auto.syncLoop();
+  await clock.advance(65_000);
+  assert.deepEqual(world.site.patches, [13]);
+  assert.equal(await auto.pullActor(world.actor), "same");
 });
 
 test("revoked link: one warning, no retry storm", async () => {

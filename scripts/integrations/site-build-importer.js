@@ -34,6 +34,12 @@ import {
 } from "../data/site-build-resolver.js";
 
 const FLAG = "siteBuild";
+
+function subclassVariant(source) {
+  if (source === "homebrew") return "Авторский подкласс";
+  if (source === "ua") return "Подкласс Unearthed Arcana";
+  return "";
+}
 const SLOT_OVERRIDE_FLAG = "siteSlotOverride";
 const DESCRIPTION_LIMIT = 4000;
 
@@ -54,17 +60,26 @@ export class SiteBuildImporter {
   /**
    * @param {Actor} actor dnd5e character
    * @param {object} character site character record
+   * @param {{preservePlay?:boolean,ensureCurrent?:()=>void}} [options] Synchronous link guard, checked before writes.
    * @returns {Promise<{created:number, classes:string[], warnings:string[]}>}
    */
-  async import(actor, character) {
+  async import(actor, character, { preservePlay = true, ensureCurrent } = {}) {
     const plan = resolveBuildPlan(character);
     const warnings = [];
     const items = [];
+    // Keep gameplay changes (e.g. hit dice) live, but don't apply a plan
+    // based on a different set of classes, origins or previous imports.
+    const composition = () => JSON.stringify(actor.items
+      .filter(i => i.getFlag(MODULE_ID, FLAG) || ["class", "subclass", "race", "background"].includes(i.type))
+      .map(i => [i.id, i.type, i.system?.identifier, i.system?.levels, Boolean(i.getFlag(MODULE_ID, FLAG))])
+      .sort(([a], [b]) => String(a).localeCompare(String(b))));
+    const opening = composition();
     const ours = actor.items.filter((i) => i.getFlag(MODULE_ID, FLAG));
     const oursIds = new Set(ours.map((i) => i.id));
     const foreign = actor.items.filter((i) => !oursIds.has(i.id));
     const foreignClassIds = new Set(foreign.filter((i) => i.type === "class").map((i) => i.system?.identifier));
     const hasForeignClass = (id) => [...foreignClassIds].some((f) => f === id || String(f ?? "").startsWith(`${id}-rework`));
+    const manualPrimary = plan.classes.some(cls => cls.primary && hasForeignClass(cls.identifier));
     const hasForeign = (type) => foreign.some((i) => i.type === type);
 
     const actorUpdate = {};
@@ -103,21 +118,25 @@ export class SiteBuildImporter {
     }
 
     // Build everything first, then swap: a failed lookup never leaves the Actor half-cleared.
-    if (ours.length) await actor.deleteEmbeddedDocuments("Item", ours.map((i) => i.id));
-    let createdCount = 0;
-    if (items.length) {
-      const created = await actor.createEmbeddedDocuments("Item", items, { keepId: true });
-      createdCount = created.length;
-      // Foundry drops an invalid Item from a batch with only a UI error — report it.
-      const createdIds = new Set(created.map((i) => i.id));
-      for (const data of items) {
-        if (!createdIds.has(data._id)) warnings.push(`Не удалось создать «${data.name}» (${data.type}) — dnd5e отклонил данные.`);
+    if (opening !== composition()) {
+      throw new Error("Состав листа изменился во время загрузки. Проверьте классы и повторите обновление.");
+    }
+    if (preservePlay) {
+      for (const cls of items.filter(i => i.type === "class")) {
+        const prior = ours.find(i => i.type === "class" && i.system?.identifier === cls.system?.identifier);
+        const spent = prior?.system?.hd?.spent;
+        if (spent != null) {
+          cls.system.hd ??= {};
+          cls.system.hd.spent = Math.min(spent, cls.system.levels);
+        }
       }
     }
+    const createdCount = await this.#replace(actor, ours, items, warnings, ensureCurrent);
 
     // The Subclass advancement's `document` is a LocalDocumentField: it only
     // validates once the subclass Item exists, so set it after creation.
     for (const link of subclassLinks) {
+      ensureCurrent?.();
       const classItem = actor.items.get(link.classId);
       if (!classItem || !actor.items.get(link.subclassId)) continue;
       try {
@@ -140,15 +159,66 @@ export class SiteBuildImporter {
       Object.assign(actorUpdate, buildSlotOverrideUpdate(null, { apply: false }), { [`flags.${MODULE_ID}.-=${SLOT_OVERRIDE_FLAG}`]: null });
     }
 
-    if (primaryClassId) actorUpdate["system.details.originalClass"] = primaryClassId;
-    if (spellcastingAbility) actorUpdate["system.attributes.spellcasting"] = spellcastingAbility;
-    if (Object.keys(actorUpdate).length) await actor.update(actorUpdate);
+    // A manually assigned primary was deliberately skipped above. Do not
+    // promote the first imported multiclass or change the player's casting stat.
+    if (!manualPrimary && primaryClassId && actor.items.some(item => item.id === primaryClassId)) {
+      actorUpdate["system.details.originalClass"] = primaryClassId;
+      if (spellcastingAbility) actorUpdate["system.attributes.spellcasting"] = spellcastingAbility;
+    }
+    ensureCurrent?.();
+    if (Object.keys(actorUpdate).length) await actor.update(actorUpdate, { rebreyaSiteSync: true });
 
     return {
       created: createdCount,
       classes: plan.classes.map((c) => `${c.name || c.identifier} ${c.level}`),
       warnings,
     };
+  }
+
+  // dnd5e cannot hold two copies of the same class. Snapshot only previous
+  // imports before the swap; Foundry may silently omit invalid documents.
+  async #replace(actor, ours, items, warnings, ensureCurrent) {
+    ensureCurrent?.();
+    const backup = ours.map(i => i.toObject());
+    const options = { rebreyaSiteSync: true };
+    const create = data => {
+      ensureCurrent?.();
+      return actor.createEmbeddedDocuments("Item", data, { ...options, keepId: true });
+    };
+    const remove = async ids => {
+      ensureCurrent?.();
+      await actor.deleteEmbeddedDocuments("Item", ids, options);
+      const requested = new Set(ids);
+      if (actor.items.some(item => requested.has(item.id))) {
+        throw new Error("Не удалось удалить все записи прежнего импорта.");
+      }
+    };
+    try {
+      if (ours.length) await remove(ours.map(i => i.id));
+      const created = items.length ? await create(items) : [];
+      const ids = new Set(created.map(i => i.id));
+      const missing = items.filter(item => !ids.has(item._id));
+      if (missing.length && backup.length) throw new Error(`Не созданы: ${missing.map(i => i.name).join(", ")}.`);
+      for (const data of missing) warnings.push(`Не удалось создать «${data.name}» (${data.type}) — dnd5e отклонил данные.`);
+      return created.length;
+    } catch (error) {
+      if (!backup.length) throw error;
+      // A rollback also writes to the sheet. Never restore a different character's items.
+      ensureCurrent?.();
+      try {
+        const requested = new Set(items.map(item => item._id));
+        const partial = actor.items.filter(i => requested.has(i.id) && i.getFlag(MODULE_ID, FLAG));
+        if (partial.length) await remove(partial.map(i => i.id));
+        const remaining = new Set(actor.items.map(i => i.id));
+        const restore = backup.filter(item => !remaining.has(item._id));
+        if (restore.length) await create(restore);
+        const live = new Set(actor.items.map(i => i.id));
+        if (backup.some(item => !live.has(item._id))) throw new Error("Не все прежние записи вернулись на лист.");
+      } catch (rollback) {
+        throw new Error(`Не удалось восстановить прежние записи: ${rollback.message} Причина импорта: ${error.message}`, { cause: error });
+      }
+      throw new Error(`Прежние записи восстановлены. ${error.message}`, { cause: error });
+    }
   }
 
   // --- Compendium helpers -----------------------------------------------------
@@ -272,6 +342,13 @@ export class SiteBuildImporter {
   }
 
   async #buildSubclass(cls, classIdentifier, fromModule, warnings) {
+    // Neither the SRD nor a module compendium match by name alone proves
+    // ownership of an alternate site edition.
+    const variant = subclassVariant(cls.subclass.source);
+    if (variant) {
+      warnings.push(`${variant} «${cls.subclass.name}»: перенесено название без автоматической выдачи умений.`);
+      return { items: [await this.#subclassPlaceholder(cls, classIdentifier)], subclassId: null, uuid: null };
+    }
     const doc = fromModule
       ? await this.#findRebreya("subclass", { name: cls.subclass.name, classIdentifier })
       : cls.subclass.identifier ? await this.#find("subclass", cls.subclass.identifier, classIdentifier) : null;
@@ -288,9 +365,12 @@ export class SiteBuildImporter {
   }
 
   async #subclassPlaceholder(cls, classIdentifier) {
-    const data = buildPlaceholderItem("subclass", { name: cls.subclass.name, classIdentifier });
+    const source = cls.subclass.source;
+    const data = buildPlaceholderItem("subclass", {
+      name: cls.subclass.name, classIdentifier, description: subclassVariant(source),
+    });
     data._id = randomId();
-    foundry.utils.setProperty(data, `flags.${MODULE_ID}.${FLAG}`, { kind: "subclass" });
+    foundry.utils.setProperty(data, `flags.${MODULE_ID}.${FLAG}`, { kind: "subclass", source });
     return data;
   }
 

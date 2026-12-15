@@ -114,6 +114,50 @@ test("link tokens: per world + actor, private client store, cleared on demand", 
   assert.equal(svc.getLinkToken("A1"), null);
 });
 
+test("parallel changes to different sheets do not lose a new link or restore a removed one", async () => {
+  let stored = {};
+  const adapter = {
+    ...fakeAdapter(),
+    getLinkTokens: () => stored,
+    async setLinkTokens(value) {
+      await Promise.resolve();
+      stored = structuredClone(value);
+    },
+  };
+  const svc = new RebreyaSiteService({ adapter, apiFactory: stubApiFactory() });
+  await svc.setLinkToken("previous", { token: "old", siteId: 2 });
+  await Promise.all([
+    svc.setLinkToken("one", { token: "first", siteId: 7 }),
+    svc.clearLinkToken("previous"),
+    svc.setLinkToken("two", { token: "second", siteId: 8 }),
+  ]);
+  assert.equal(svc.getLinkToken("one")?.siteId, 7);
+  assert.equal(svc.getLinkToken("two")?.siteId, 8);
+  assert.equal(svc.hasLinkToken("previous"), false);
+});
+
+test("a refused change of local connections is reported without blocking the next sheet", async () => {
+  let stored = {};
+  let refuse = true;
+  const adapter = {
+    ...fakeAdapter(),
+    getLinkTokens: () => stored,
+    setLinkTokens: value => { if (!refuse) stored = structuredClone(value); },
+  };
+  const svc = new RebreyaSiteService({ adapter, apiFactory: stubApiFactory() });
+  await assert.rejects(svc.setLinkToken("one", { token: "first", siteId: 7 }), /сохранить.*подключение/iu);
+  refuse = false;
+  await svc.setLinkToken("two", { token: "second", siteId: 8 });
+  await Promise.all([
+    svc.setLinkToken("two", { token: "renewed", siteId: 8 }),
+    svc.clearLinkToken("two", "second"),
+  ]);
+  assert.equal(svc.getLinkToken("two")?.token, "renewed", "late removal must not disconnect a newer link");
+  refuse = true;
+  await assert.rejects(svc.clearLinkToken("two"), /удалить.*подключение/iu);
+  assert.equal(svc.getLinkToken("two")?.siteId, 8);
+});
+
 test("allowLocal dev setting reaches the API factory", () => {
   const factory = stubApiFactory();
   const adapter = { ...fakeAdapter({ baseUrl: "http://127.0.0.1:8000" }), allowLocal: () => true };

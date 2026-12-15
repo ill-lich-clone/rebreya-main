@@ -69,6 +69,15 @@ test("resolveBuildPlan: primary + multiclass levels, total, subclass ids", () =>
   assert.equal(plan.background.identifier, null);
 });
 
+test("UA and homebrew identities survive multiclass import instead of resolving as SRD", () => {
+  const plan = resolveBuildPlan({
+    classSlug: "99-rogue", subclass: "Дуэлянт", level: 4, data: {
+      subclassSource: "homebrew", multiclass: [{ classSlug: "105-wizard", level: 2, subclass: "Школа Воплощения", subclassSource: "ua" }],
+    },
+  });
+  assert.deepEqual(plan.classes.map(c => [c.subclass.source, c.subclass.identifier]), [["homebrew", null], ["ua", null]]);
+});
+
 test("resolveBuildPlan caps the total at 20 and drops empty classes", () => {
   const plan = resolveBuildPlan({ classSlug: "105-wizard", level: 18, data: { multiclass: [{ classSlug: "91-fighter", gameClass: "Воин", level: 5 }] } });
   assert.deepEqual(plan.classes.map((c) => c.level), [18, 2]);

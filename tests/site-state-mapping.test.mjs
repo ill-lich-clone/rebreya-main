@@ -53,6 +53,19 @@ test("stateSignature ignores key order and clientSync, changes with state", () =
   assert.match(a, /^fnv1a:[0-9a-f]{8}$/u);
 });
 
+test("hit dice keep the player's class allocation on unrelated pulls and read old d6/d10 maps", () => {
+  const classes = [
+    { _id: "wiz", system: { levels: 5, hd: { denomination: "d6", spent: 2 } } },
+    { _id: "ftr", system: { levels: 2, hd: { denomination: "d10", spent: 0 } } },
+  ];
+  assert.deepEqual(distributeSpentHitDice(classes, 2), []);
+  assert.deepEqual(distributeSpentHitDice(classes, 3), [{ _id: "ftr", "system.hd.spent": 1 }]);
+  assert.deepEqual(distributeSpentHitDice(classes, 1), [{ _id: "wiz", "system.hd.spent": 1 }]);
+  assert.deepEqual(distributeSpentHitDice(classes, { d6: 1, d10: 1 }), [
+    { _id: "ftr", "system.hd.spent": 1 }, { _id: "wiz", "system.hd.spent": 1 },
+  ]);
+});
+
 test("dnd5e's derived 'bloodied' status is not synced in either direction", () => {
   assert.deepEqual(toSiteConditions(["bloodied", "poisoned"]), ["otravlennyy"]);
   assert.deepEqual(fromSiteConditions(["bloodied", "otravlennyy"]), ["poisoned"]);

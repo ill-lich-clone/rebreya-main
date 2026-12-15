@@ -72,6 +72,12 @@ function makeClient(world, user, { claim, requestTimeoutMs = 2000 } = {}) {
       setLinkToken: async (actorId, data) => { client.linkTokens[actorId] = data; },
     },
     characterSync: {
+      finishCodeImport: async (actor, siteId, token, holder) => {
+        assert.equal(holder, game.user.id);
+        assert.equal(siteId, claim.character.id);
+        await moduleApi.site.setLinkToken(actor.id, { token, siteId });
+        return { ok: true, warnings: [] };
+      },
       importBuild: async (actor, character, opts) => {
         client.imports.push({ actorId: actor.id, name: character.name, opts });
         return { itemsCreated: 3, spellsAdded: 1, classes: ["Воин 5"], warnings: [] };
@@ -198,6 +204,30 @@ test("existing Actor (sheet panel): imports into it and stores the token, no soc
   assert.equal(client.linkTokens.sheetActor.token, CLAIM.linkToken);
   await assert.rejects(() => client.service.importByCode("K7QM2XPA", { actor: { id: "x", isOwner: false } }), /не владелец/);
   assert.equal(world.traffic.length, 0);
+});
+
+test("a different code cannot overwrite a linked sheet without confirmation", async () => {
+  const world = makeWorld([PLAYER]);
+  const client = makeClient(world, PLAYER, { claim: CLAIM });
+  const actor = { id: "existing", isOwner: true };
+  client.service.characterSync.getLink = () => ({ id: 6 });
+  await assert.rejects(client.service.importByCode("placeholder", { actor }), /другого персонажа/iu);
+  assert.deepEqual(client.linkTokens, {});
+  assert.equal(client.imports.length, 0);
+});
+
+test("a replacement confirmation is stale if the sheet changed during the dialog", async () => {
+  const world = makeWorld([PLAYER]);
+  const client = makeClient(world, PLAYER, { claim: CLAIM });
+  const actor = { id: "existing", isOwner: true, life: 20 };
+  client.service.characterSync.getLink = () => ({ id: 6 });
+  client.service.characterSync.localSignature = target => String(target.life);
+  await assert.rejects(client.service.importByCode("placeholder", { actor, confirmReplacement: async () => {
+    actor.life = 13;
+    return true;
+  } }), /изменил/iu);
+  assert.equal(client.imports.length, 0);
+  assert.deepEqual(client.linkTokens, {});
 });
 
 test("invalid code from the site is surfaced and nothing is created or stored", async () => {

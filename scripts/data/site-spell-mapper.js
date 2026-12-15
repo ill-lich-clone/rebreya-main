@@ -8,6 +8,8 @@
  * broken data.
  */
 
+import { renderDescriptionMarkdown } from "./markdown-description.js";
+
 // English school names as the site stores them → dnd5e school codes.
 const SCHOOL_CODES = {
   abjuration: "abj",
@@ -79,7 +81,7 @@ export function parseRange(text) {
   if (feet) return { value: Number(feet[1]), units: "ft", special: "" };
   const miles = lower.match(/(\d+)\s*мил/u);
   if (miles) return { value: Number(miles[1]), units: "mi", special: "" };
-  if (lower.includes("неограничен")) return { value: null, units: "any", special: "" };
+  if (lower.includes("неограничен") || lower === "без ограничений") return { value: null, units: "any", special: "" };
   return { value: null, units: "spec", special: raw };
 }
 
@@ -89,7 +91,7 @@ export function parseDuration(text) {
   const rawLower = raw.toLowerCase();
   // «До рассеивания или срабатывания» is ONE unit, not two alternatives —
   // detect it on the full string before the «или»-splitting below.
-  if (rawLower.includes("рассеива") && rawLower.includes("срабатыв")) {
+  if (/рассеива|рассеяно/u.test(rawLower) && /срабатыв|сработает/u.test(rawLower)) {
     return { value: null, units: "dstr", concentration: false };
   }
   const first = raw.split(/\s+или\s+/iu)[0];
@@ -98,13 +100,13 @@ export function parseDuration(text) {
   const result = { value: null, units: "inst", concentration: lower.includes("концентрац") };
 
   if (!raw || lower.includes("мгновен")) return result;
-  if (lower.includes("рассеива") || lower.includes("рассеет")) return { ...result, units: "disp" };
+  if (/рассеива|рассеет|рассеяно/u.test(lower)) return { ...result, units: "disp" };
   if (lower.includes("особая")) return { ...result, units: "spec" };
   if (lower.includes("раунд")) return { ...result, value: num || 1, units: "round" };
   if (lower.includes("минут")) return { ...result, value: num || 1, units: "minute" };
   if (lower.includes("час")) return { ...result, value: num || 1, units: "hour" };
   if (lower.includes("недел")) return { ...result, value: num || 1, units: "week" };
-  if (lower.includes("дн") || lower.includes("сут")) return { ...result, value: num || 1, units: "day" };
+  if (/день|дн|сут/u.test(lower)) return { ...result, value: num || 1, units: "day" };
   if (lower.includes("год") || lower.includes("лет")) return { ...result, value: num || 1, units: "year" };
   return { ...result, units: "spec" };
 }
@@ -141,12 +143,31 @@ export function toHtmlParagraphs(value) {
     .join("");
 }
 
-export function buildDescriptionHtml(record, { baseUrl = "https://rebreya.com" } = {}) {
+function spellText(value) {
+  // The catalogue has no Foundry document references. Leave foreign UUID
+  // markup as plain text; the shared renderer expects trusted UUID tokens.
+  if (value.includes("@UUID[")) return toHtmlParagraphs(value);
+  try {
+    return renderDescriptionMarkdown(value, { preserveSingleNewlines: true });
+  } catch {
+    // A malformed old record must not interrupt the rest of the pack.
+    return toHtmlParagraphs(value);
+  }
+}
+
+export function buildDescriptionHtml(record, { baseUrl = "https://rebreya.com", legacy = false } = {}) {
   const parts = [];
   const body = clean(record.details) || clean(record.description);
-  if (body) parts.push(toHtmlParagraphs(body));
+  if (body) parts.push(legacy ? toHtmlParagraphs(body) : spellText(body));
   const higher = clean(record.higherLevel);
-  if (higher) parts.push(`<p><strong>На высоких уровнях.</strong> ${escapeHtml(higher)}</p>`);
+  if (higher) {
+    // Keep the edited text under the site's heading, including lists and
+    // tables. The standalone API field can carry older wording.
+    const section = /^#{1,6}[ \t]+На (?:больших|(?:более )?высоких) уровнях[.:]?[ \t]*\r?$/imu.exec(body);
+    if (legacy) parts.push("<p><strong>На высоких уровнях.</strong> " + escapeHtml(higher) + "</p>");
+    else if (!section) parts.push(spellText("**На высоких уровнях.** " + higher));
+    else if (!body.slice(section.index + section[0].length).trim()) parts.push(spellText(higher));
+  }
   const classes = (Array.isArray(record.classList) ? record.classList : [])
     .map((c) => CLASS_NAMES_RU[clean(c).toLowerCase()] ?? clean(c))
     .filter(Boolean);
@@ -212,6 +233,7 @@ export function buildSpellItemData(record, { moduleId = "rebreya-main", baseUrl 
         site: {
           baseUrl,
           entity: "spells",
+          spellTemplate: 2,
           id: record.id,
           slug: clean(record.slug),
           updatedAt: clean(record.updated_at),

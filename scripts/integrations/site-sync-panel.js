@@ -10,6 +10,7 @@
  * siteSpellsCompendium); this file is pure glue + UI.
  */
 import { MODULE_ID } from "../constants.js";
+import { CONDITION_LABELS } from "../data/site-state-mapping.js";
 
 const escapeHtml = (value) =>
   String(value ?? "")
@@ -27,75 +28,122 @@ async function notify(kind, message) {
   ui.notifications?.[kind]?.(message);
 }
 
-/** Yes/no dialog. Returns true on «Да». Defaults to true if DialogV2 is absent. */
+/** A replacement always requires the player's explicit confirmation. */
 async function confirmDialog(title, message) {
   const DV2 = dialogV2();
-  if (!DV2) return true;
+  if (!DV2) return false;
   const res = await DV2.wait({
     window: { title },
     content: `<p>${escapeHtml(message)}</p>`,
     buttons: [
-      { action: "yes", label: "Да", default: true },
-      { action: "no", label: "Нет" },
+      { action: "yes", label: "Да" },
+      { action: "no", label: "Нет", default: true },
     ].map((b) => ({ ...b, callback: () => b.action })),
     rejectClose: false,
   });
   return res === "yes";
 }
 
-/** One-line RU summary of a site state object for the conflict dialog. */
-function describeState(state) {
-  if (!state) return "";
-  const bits = [];
-  if (state.currentHp != null || state.maxHp != null) bits.push(`хиты ${state.currentHp ?? "?"}/${state.maxHp ?? "?"}`);
-  if (state.exhaustion) bits.push(`истощение ${state.exhaustion}`);
-  if (state.inspiration) bits.push("вдохновение");
-  const ds = state.deathSaves;
-  if (ds && (ds.success || ds.failure)) bits.push(`спасброски со смертью ${ds.success ?? 0}/${ds.failure ?? 0}`);
-  return escapeHtml(bits.join(", "));
+const coinLabels = { gp: "ЗМ", sp: "СМ", cp: "ММ", pp: "ПМ", ep: "ЭМ" };
+const conflictLabels = {
+  currentHp: "Текущие хиты", maxHp: "Максимум хитов", hpPair: "Хиты / максимум", tempHp: "Временные хиты",
+  exhaustion: "Истощение", inspiration: "Вдохновение", usedHitDice: "Потрачено костей хитов",
+  "deathSaves.successes": "Успехи спасбросков от смерти", "deathSaves.failures": "Провалы спасбросков от смерти",
+};
+
+/** Render only the fields that actually need a decision, in game terminology. */
+function conflictTable(conflicts) {
+  const label = path => {
+    const [group, key] = path.split(".");
+    if (group === "currency") return "Монеты: " + (coinLabels[key] ?? key);
+    if (group === "usedSlots") return key === "pact" ? "Потрачено ячеек договора" : `Потрачено ячеек ${key}-го уровня`;
+    if (group === "usedHitDice" && key) return "Потрачено костей " + key.replace(/^d/u, "к");
+    return conflictLabels[path] ?? "Значение листа";
+  };
+  const value = (path, v) => {
+    if (path === "hpPair") return `${v?.currentHp ?? "—"}/${v?.maxHp ?? "—"}`;
+    if (typeof v === "boolean") return v ? "да" : "нет";
+    if (path === "usedHitDice" && v && typeof v === "object") {
+      return Object.entries(v).map(([die, count]) => `${die.replace(/^d/u, "к")}: ${count}`).join(", ") || "0";
+    }
+    return v ?? "—";
+  };
+  const rows = conflicts.map(({ path, local, remote }) =>
+    `<tr><th scope="row">${escapeHtml(label(path))}</th><td>${escapeHtml(value(path, local))}</td><td>${escapeHtml(value(path, remote))}</td></tr>`);
+  return `<table aria-label="Спорные значения"><thead><tr><th scope="col">Показатель</th><th scope="col">Foundry</th>` +
+    `<th scope="col">На сайте</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
 
-/**
- * State-push conflict resolution dialog (integration ТЗ §9.3). MVP actions:
- * «Оставить Foundry» (force-push), «Принять сайт» (pull), «Отменить».
- */
+/** Only game values, never request metadata, go into the conflict dialog. */
+function describeState(state) {
+  const bits = [];
+  if (state.currentHp != null || state.maxHp != null) bits.push(`хиты ${state.currentHp ?? "?"}/${state.maxHp ?? "?"}`);
+  if (state.tempHp != null) bits.push(`временные хиты ${state.tempHp}`);
+  if (state.exhaustion != null) bits.push(`истощение ${state.exhaustion}`);
+  if (state.inspiration != null) bits.push(`вдохновение: ${state.inspiration ? "да" : "нет"}`);
+  const ds = state.deathSaves;
+  if (ds) bits.push(`спасброски от смерти ${ds.successes ?? ds.success ?? 0}/${ds.failures ?? ds.failure ?? 0}`);
+  const pairs = (map, labels) => Object.entries(map).map(([k, v]) =>
+    `${labels[k] ?? k.replace(/^d(?=\d+$)/u, "к").replace(/^spell(?=\d+$)/u, "")}: ${v}`).join(", ");
+  if (state.currency) bits.push(pairs(state.currency, coinLabels));
+  if (state.usedSlots) bits.push(`потрачено ячеек (${pairs(state.usedSlots, { pact: "договор" }) || "нет"})`);
+  if (state.usedHitDice != null) bits.push(`потрачено костей хитов: ${typeof state.usedHitDice === "object" ? pairs(state.usedHitDice, {}) : state.usedHitDice}`);
+  if (Array.isArray(state.conditions)) bits.push(`состояния: ${state.conditions.map(id => CONDITION_LABELS[id] ?? id).join(", ") || "нет"}`);
+  return escapeHtml(bits.filter(Boolean).join("; ") || "нет данных");
+}
+
+/** Resolve only the revision displayed. A later change requires a new decision. */
 export async function resolveStateConflict(actor, moduleApi, conflict) {
   const DV2 = dialogV2();
   const characterSync = moduleApi?.characterSync;
   if (!DV2) { await notify("error", "DialogV2 недоступен в этой версии Foundry."); return; }
-  const remote = conflict?.remote ?? null;
-  const summary = describeState(remote);
-  const decision = await DV2.wait({
-    window: { title: "Rebreya — конфликт состояния" },
-    content: `
-      <div class="rebreya-site-conflict">
-        <p>Состояние персонажа на <strong>rebreya.com изменилось</strong> после последней синхронизации.</p>
-        <ul>
-          <li><strong>Оставить Foundry</strong> — перезаписать сайт данными из Foundry.</li>
-          <li><strong>Принять сайт</strong> — загрузить состояние с сайта в Foundry.</li>
-        </ul>
-        ${summary ? `<p class="notes">Сейчас на сайте: ${summary}.</p>` : ""}
-      </div>`,
-    buttons: [
-      { action: "keep", label: "Оставить Foundry", default: true },
-      { action: "accept", label: "Принять сайт" },
-      { action: "cancel", label: "Отменить" },
-    ].map((b) => ({ ...b, callback: () => b.action })),
-    rejectClose: false,
-  });
-  if (!decision || decision === "cancel") return;
-  try {
-    if (decision === "keep") {
-      await characterSync.pushState(actor, { force: true });
-      await notify("info", "Состояние Foundry отправлено на сайт (перезапись).");
-    } else if (decision === "accept") {
-      const res = await characterSync.applySiteState(actor, remote);
-      await notify("info", "Состояние сайта загружено в Foundry.");
-      for (const w of res?.warnings ?? []) await notify("warn", w);
+  let current = conflict;
+  while (current?.remote?.stateHash) {
+    const remote = current.remote;
+    const local = characterSync.localStatePatch(actor);
+    const signature = characterSync.localSignature?.(actor);
+    const preview = characterSync.previewConflicts?.(actor, remote);
+    const fields = preview ?? current.conflicts ?? [];
+    const summary = `<p><strong>В Foundry:</strong> ${describeState(local)}.</p>
+      <p><strong>На сайте:</strong> ${describeState(remote)}.</p>`;
+    const compatible = Array.isArray(preview) && fields.length === 0;
+    const decision = await DV2.wait({
+      window: { title: "Rebreya — конфликт состояния" },
+      content: `
+        <div class="rebreya-site-conflict">
+          <p>${compatible ? "Лист изменился. Спорных значений больше нет. Объединить изменения?"
+            : "Лист изменился в двух местах. Какие значения оставить?"}</p>
+          ${fields.length ? conflictTable(fields) + `<details><summary>Все показатели</summary>${summary}</details>` : summary}
+          ${compatible ? "" : `<p class="notes">${fields.length
+            ? "Выбор затронет только показатели в таблице. Остальные изменения объединятся."
+            : "Нет общей версии для сравнения. Проверьте весь лист перед заменой."}</p>`}
+        </div>`,
+      buttons: [
+        ...(compatible ? [{ action: "merge", label: "Объединить изменения" }] : [
+          { action: "keep", label: "Оставить Foundry" },
+          { action: "accept", label: "Принять сайт" },
+        ]),
+        { action: "cancel", label: "Отменить", default: true },
+      ].map((b) => ({ ...b, callback: () => b.action })),
+      rejectClose: false,
+    });
+    if (!["keep", "accept", "merge"].includes(decision)) return;
+    if (signature !== characterSync.localSignature?.(actor)) continue;
+    try {
+      const result = await characterSync.pushState(actor, {
+        remote, force: decision === "keep", acceptSite: decision === "accept", selectedSignature: signature,
+      });
+      if (result?.conflict) { current = result; continue; }
+      if (!result?.ok) throw new Error("Сохранение не подтверждено.");
+      await notify("info", "Состояние персонажа синхронизировано.");
+      for (const w of result.warnings ?? []) await notify("warn", w);
+      return;
+    } catch (error) {
+      await notify("error", `Не удалось разрешить конфликт: ${error.message}`);
+      return;
     }
-  } catch (error) {
-    await notify("error", `Не удалось разрешить конфликт: ${error.message}`);
   }
+  await notify("warn", "Не удалось получить свежую версию листа. Повторите синхронизацию.");
 }
 
 /** Ask for site credentials and log in. Returns true on success. */
@@ -136,12 +184,22 @@ async function promptLogin(site) {
   }
 }
 
-/** Let the user pick one of their site characters. Returns the record or null. */
+function accountCharacterLabel(character) {
+  const extra = character.data?.multiclass;
+  const classes = [character, ...(Array.isArray(extra) ? extra : [])]
+    .filter(row => (row === character || row?.gameClass) && Number.isInteger(Number(row.level)) && Number(row.level) > 0);
+  const total = classes.reduce((n, row) => n + Number(row.level), 0) || 1;
+  if (classes.length < 2) return [character.name, character.gameClass, `${total} ур.`].filter(Boolean).join(" · ");
+  const line = classes.map(row => `${row.gameClass} ${row.level}`).join(" / ");
+  return [character.name, line, `${total} ур.`].filter(Boolean).join(" · ");
+}
+
+/** Return only a preview. Import reads the full sheet after selection. */
 async function pickCharacter(characterSync) {
   const DV2 = dialogV2();
   let characters = [];
   try {
-    characters = await characterSync.listCharacters();
+    characters = await characterSync.listCharacters({ summary: true });
   } catch (error) {
     await notify("error", error.message);
     return null;
@@ -151,14 +209,15 @@ async function pickCharacter(characterSync) {
     return null;
   }
   const options = characters
-    .map((c) => `<option value="${escapeHtml(String(c.id))}">${escapeHtml(c.name)} — ${escapeHtml(c.gameClass ?? "")} ${escapeHtml(String(c.level ?? ""))}</option>`)
+    .map((c) => `<option value="${escapeHtml(String(c.id))}">${escapeHtml(accountCharacterLabel(c))}</option>`)
     .join("");
   const result = await DV2.wait({
     window: { title: "Rebreya — выбор персонажа" },
-    content: `<div class="form-group"><label>Персонаж сайта</label><select name="cid">${options}</select></div>`,
+    content: `<p>Импорт заменит основные данные и игровое состояние этого листа.</p>
+      <div class="form-group"><label>Персонаж сайта</label><select name="cid">${options}</select></div>`,
     buttons: [
-      { action: "pick", label: "Выбрать", default: true, callback: (_e, b) => b.form.cid.value },
-      { action: "cancel", label: "Отмена" },
+      { action: "pick", label: "Импортировать", callback: (_e, b) => b.form.cid.value },
+      { action: "cancel", label: "Отмена", default: true },
     ],
     rejectClose: false,
   });
@@ -167,20 +226,25 @@ async function pickCharacter(characterSync) {
 }
 
 /** Ask for a share code made on the site. Returns the typed code or null. */
-async function promptShareCode() {
+async function promptShareCode(actor, linked) {
   const DV2 = dialogV2();
   if (!DV2) return null;
+  const action = !actor ? "Создать персонажа" : linked ? "Связать заново" : "Импортировать в этот лист";
+  const effect = !actor ? "В мире будет создан новый персонаж."
+    : linked ? "Код того же персонажа восстановит связь без замены листа. При расхождении значений понадобится ваш выбор."
+    : "Первый импорт заменит основные данные и игровое состояние этого листа данными с сайта.";
   const content = `
     <div class="rebreya-site-code">
-      <p>На <strong>rebreya.com</strong> откройте своего персонажа и нажмите <strong>«В Foundry»</strong> — сайт покажет код на 15 минут.</p>
+      <p>На <strong>rebreya.com</strong> откройте персонажа, нажмите <strong>«В Foundry»</strong>, затем <strong>«Получить код»</strong>.</p>
+      <p>${effect}</p>
       <div class="form-group"><label>Код</label><input type="text" name="code" placeholder="K7QM-2XPA" autocomplete="off" autocapitalize="characters" spellcheck="false" /></div>
-      <p class="notes">Пароль от сайта вводить не нужно. Код одноразовый.</p>
+      <p class="notes">Пароль от сайта вводить не нужно. Код действует 15 минут и только один раз.</p>
     </div>`;
   const result = await DV2.wait({
     window: { title: "Rebreya — импорт по коду" },
     content,
     buttons: [
-      { action: "ok", label: "Импортировать", default: true, callback: (_e, b) => b.form.code.value.trim() },
+      { action: "ok", label: action, default: true, callback: (_e, b) => b.form.code.value.trim() },
       { action: "cancel", label: "Отмена" },
     ],
     rejectClose: false,
@@ -202,10 +266,19 @@ function reportImport(name, res) {
 export async function runShareCodeImport(moduleApi, { actor = null } = {}) {
   const service = moduleApi?.siteShareImport;
   if (!service) { await notify("error", "Импорт по коду недоступен: модуль не инициализирован."); return null; }
-  const code = await promptShareCode();
+  const code = await promptShareCode(actor, Boolean(actor && moduleApi.characterSync?.getLink?.(actor)?.id));
   if (!code) return null;
   try {
-    const { actor: target, result, route } = await service.importByCode(code, { actor });
+    const { actor: target, result, route } = await service.importByCode(code, {
+      actor,
+      confirmReplacement: (id, character) => confirmDialog("Rebreya — заменить персонажа?",
+        `Лист связан с персонажем №${id}. Заменить его данными персонажа «${character.name}» с сайта? Несохранённые изменения могут пропасть.`),
+    });
+    if (result?.reconnected) {
+      if (result.conflict) await resolveStateConflict(target, moduleApi, result);
+      else if (result.ok) await notify("info", "Связь восстановлена. Состояние синхронизировано без замены персонажа.");
+      return target;
+    }
     reportImport(target?.name ?? "", result);
     if (route === "gm") notify("info", "Персонажа создал ГМ, он принадлежит вам.");
     if (!actor) target?.sheet?.render?.(true);
@@ -222,11 +295,12 @@ function autoSyncLabel(actor, moduleApi, link) {
   if (link.autoSync === false) return "выключена для персонажа";
   if (auto && !auto.isWorldEnabled()) return "выключена в настройках мира";
   if (auto?.isElected?.(actor)) return "включена (синхронизирует этот браузер)";
-  return "включена (синхронизирует браузер игрока, связавшего персонажа)";
+  if (!link.linkHolderUserId && link.syncMode !== "link-token") return "только вручную — для автообмена свяжите по коду";
+  return "не в этом браузере — проверьте подключение на устройстве, где вводили код";
 }
 
 /** Build the status + actions dialog for a linked/unlinked actor. */
-async function openSyncDialog(actor, moduleApi) {
+export async function openSyncDialog(actor, moduleApi) {
   const DV2 = dialogV2();
   if (!DV2) {
     await notify("error", "DialogV2 недоступен в этой версии Foundry.");
@@ -236,27 +310,34 @@ async function openSyncDialog(actor, moduleApi) {
   const characterSync = moduleApi?.characterSync;
   const link = characterSync?.getLink(actor) ?? null;
   const authed = Boolean(site?.isAuthenticated?.());
-  const hasToken = Boolean(characterSync?.getLinkToken?.(actor));
-  const canSync = hasToken || authed;
   const baseUrl = site?.api?.baseUrl ?? "https://rebreya.com";
+  const originalId = link?.id;
+  const originalSource = link?.baseUrl;
+  const differentSite = Boolean(link?.baseUrl && link.baseUrl !== baseUrl);
+  const hasToken = !differentSite && Boolean(characterSync?.getLinkToken?.(actor));
+  const canSync = !differentSite && (hasToken || authed);
 
+  const choices = Array.isArray(link?.chosenOptions) ? link.chosenOptions : [];
   const statusRows = [
     `<div><strong>Связь:</strong> ${link ? `персонаж #${escapeHtml(String(link.id))}${link.slug ? ` (${escapeHtml(link.slug)})` : ""}` : "не связан"}</div>`,
-    `<div><strong>Доступ:</strong> ${hasToken ? "по коду (в этом браузере)" : authed ? "вход по паролю" : "нет — свяжите по коду"}</div>`,
-    link?.lastSyncAt ? `<div><strong>Последняя синхронизация:</strong> ${escapeHtml(new Date(link.lastSyncAt).toLocaleString())}</div>` : "",
-    link ? `<div><strong>Автосинхронизация:</strong> ${autoSyncLabel(actor, moduleApi, link)}</div>` : "",
+    differentSite ? "<p>Этот лист связан с другим сайтом. Проверьте адрес в настройках мира или свяжите персонажа заново по коду.</p>" :
+      `<div><strong>Доступ:</strong> ${hasToken ? "по коду (в этом браузере)" : authed ? "вход по паролю" : "нет — свяжите по коду"}</div>`,
+    link?.lastStateHash && link.lastSyncAt ? `<div><strong>Последняя синхронизация:</strong> ${escapeHtml(new Date(link.lastSyncAt).toLocaleString("ru-RU"))}</div>` : "",
+    link && !differentSite ? `<div><strong>Автосинхронизация:</strong> ${autoSyncLabel(actor, moduleApi, link)}</div>` : "",
+    link && canSync ? '<p class="notes">Состояние передаётся в обе стороны. Классы, характеристики и заклинания обновляются с сайта отдельно.</p>' : "",
+    choices.length ? `<details><summary>Выбрано на сайте (${choices.length})</summary><ul>${choices.map(text => `<li>${escapeHtml(text)}</li>`).join("")}</ul><p class="notes">Список обновляется вместе с персонажем. Отметки сами по себе не дают игровых эффектов.</p></details>` : "",
   ].filter(Boolean).join("");
 
   const buttons = [];
   if (link && canSync) {
-    buttons.push({ action: "refresh", label: "Обновить билд", default: true });
-    buttons.push({ action: "push", label: "Отправить состояние" });
+    buttons.push({ action: "push", label: "Синхронизировать состояние", default: true });
+    buttons.push({ action: "refresh", label: "Обновить персонажа с сайта" });
   }
   buttons.push({ action: "code", label: link ? "Связать заново по коду" : "Связать по коду", default: !(link && canSync) });
   if (authed && !link) buttons.push({ action: "link", label: "Выбрать из аккаунта" });
-  if (!authed) buttons.push({ action: "login", label: "Войти паролем" });
+  if (!authed && !differentSite) buttons.push({ action: "login", label: "Войти паролем" });
   if (link && hasToken) buttons.push({ action: "autosync", label: link.autoSync === false ? "Включить автосинхронизацию" : "Выключить автосинхронизацию" });
-  if (link) buttons.push({ action: "open", label: "Открыть на сайте" });
+  if (link && !differentSite) buttons.push({ action: "open", label: "Открыть на сайте" });
   buttons.push({ action: "close", label: "Закрыть" });
 
   const action = await DV2.wait({
@@ -268,13 +349,26 @@ async function openSyncDialog(actor, moduleApi) {
 
   if (!action || action === "close") return;
 
+  const current = characterSync?.getLink(actor);
+  if (current?.id !== originalId || current?.baseUrl !== originalSource ||
+      (site?.api?.baseUrl ?? "https://rebreya.com") !== baseUrl) {
+    await notify("warn", "Связь персонажа изменилась. Откройте панель заново.");
+    return;
+  }
+
   if (action === "code") {
     await runShareCodeImport(moduleApi, { actor });
     return;
   }
   if (action === "autosync") {
     const on = link.autoSync === false;
-    await actor.update({ [`flags.${MODULE_ID}.siteCharacter.autoSync`]: on }, { rebreyaSiteSync: true });
+    try {
+      await actor.update({ [`flags.${MODULE_ID}.siteCharacter.autoSync`]: on }, { rebreyaSiteSync: true });
+      if (characterSync.getLink(actor)?.autoSync !== on) throw new Error("Лист не сохранил настройку.");
+    } catch (error) {
+      await notify("error", `Не удалось изменить автосинхронизацию: ${error.message}`);
+      return;
+    }
     await notify("info", on ? "Автосинхронизация включена." : "Автосинхронизация выключена для этого персонажа.");
     if (on) moduleApi?.siteAutoSync?.pullActor?.(actor);
     return;
@@ -294,11 +388,13 @@ async function openSyncDialog(actor, moduleApi) {
       if (res?.conflict) {
         await resolveStateConflict(actor, moduleApi, res);
       } else {
-        await notify("info", "Состояние отправлено на сайт rebreya.com.");
+        if (!res?.ok) throw new Error("Сохранение не подтверждено.");
+        await notify("info", "Состояние персонажа синхронизировано.");
+        for (const warning of res?.warnings ?? []) await notify("warn", warning);
       }
       return;
     } catch (error) {
-      await notify("error", `Не удалось отправить состояние: ${error.message}`);
+      await notify("error", `Не удалось синхронизировать состояние: ${error.message}`);
       return;
     }
   }
@@ -312,29 +408,23 @@ async function openSyncDialog(actor, moduleApi) {
     return;
   }
   if (action === "link") {
+    const opening = characterSync.localSignature(actor);
     const character = await pickCharacter(characterSync);
     if (!character) return;
-    // Link conflicts (ТЗ §9.3): this Actor is already linked elsewhere, or the
-    // chosen site character is already linked to another Actor.
-    const existing = characterSync.getLink(actor);
-    if (existing?.id != null && Number(existing.id) !== Number(character.id)) {
-      const ok = await confirmDialog(
-        "Rebreya — перепривязка",
-        `Этот Actor уже связан с персонажем сайта #${existing.id}. Перепривязать к «${character.name}»?`,
-      );
-      if (!ok) return;
-    }
     const other = characterSync.findActorLinkedTo(character.id, actor.id);
     if (other) {
       const ok = await confirmDialog(
         "Rebreya — персонаж уже связан",
-        `Персонаж «${character.name}» уже связан с актёром «${other.name}». Всё равно связать текущий Actor?`,
+        `Персонаж «${character.name}» уже связан с листом «${other.name}». Всё равно связать текущий лист?`,
       );
       if (!ok) return;
     }
     try {
-      const res = await characterSync.importBuild(actor, character, { overrideAc: false });
-      reportImport(character.name, res);
+      if ((site?.api?.baseUrl ?? "https://rebreya.com") !== baseUrl) {
+        throw new Error("Адрес сайта изменился. Откройте панель заново.");
+      }
+      const res = await characterSync.importFromAccount(actor, character.id, { opening });
+      reportImport(res.character.name, res);
     } catch (error) {
       await notify("error", `Импорт не удался: ${error.message}`);
     }

@@ -14414,6 +14414,11 @@ summary:focus-visible {
 }
 .rebreya-site-sync-button:hover { background: rgba(201, 162, 75, 0.25); }
 .rebreya-site-sync-status > div { margin-bottom: 4px; }
+.rebreya-site-conflict table { table-layout: fixed; width: 100%; margin: 0.5rem 0; }
+.rebreya-site-conflict :is(th, td) { padding: 0.4rem; overflow-wrap: anywhere; text-align: center; }
+.rebreya-site-conflict th:first-child { width: 48%; text-align: left; }
+.rebreya-site-conflict summary { cursor: pointer; }
+.rebreya-site-conflict details { overflow-wrap: anywhere; }
 
 /* Rebreya catalogue-sync app (settings menu) */
 .rebreya-site-catalog-sync { padding: 8px; }

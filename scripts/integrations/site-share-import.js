@@ -18,7 +18,6 @@
  * are delivered to every connected client. Only the character payload (which
  * ends up on the Actor anyway) is relayed to the GM.
  */
-import { MODULE_ID } from "../constants.js";
 import { keyedMutationScheduling } from "../application/socket-command-scheduling.js?v=1.5.3";
 
 export const SHARE_IMPORT_COMMAND = "site.share-import.create-actor";
@@ -127,9 +126,10 @@ export class SiteShareImport {
    * @param {string} code as typed by the player
    * @param {object} [opts]
    * @param {object|null} [opts.actor] link this existing Actor instead of creating one
+   * @param {Function} [opts.confirmReplacement] confirm switching a linked Actor to another character
    * @returns {Promise<{actor:object, result:object, route:"existing"|"local"|"gm"}>}
    */
-  async importByCode(code, { actor = null } = {}) {
+  async importByCode(code, { actor = null, confirmReplacement = null } = {}) {
     const site = this.site;
     if (!site?.api) throw new Error("Интеграция с сайтом недоступна.");
     if (site.isEnabled && !site.isEnabled()) throw new Error("Интеграция с rebreya.com выключена в настройках мира.");
@@ -148,11 +148,35 @@ export class SiteShareImport {
       throw new Error("Создать персонажа может только ГМ, а ГМа сейчас нет в игре. Попросите ГМа зайти и повторите — код пока не использован.");
     }
 
+    const currentLink = () => actor ? this.characterSync.getLink?.(actor) : null;
+    const original = currentLink();
+    const previousId = original?.id;
+    const previousUrl = original?.baseUrl;
+    const opening = actor && this.characterSync.localSignature?.(actor);
     const { linkToken, character } = await site.api.claimShareCode(code, this.worldLabel());
 
     let target = actor;
     let result;
     if (route === "existing") {
+      const checkSheet = () => {
+        const now = currentLink();
+        if (actor.isOwner === false || now?.id !== previousId || now?.baseUrl !== previousUrl ||
+            opening !== this.characterSync.localSignature?.(actor)) {
+          throw new Error("Лист изменился во время привязки. Данные не заменены. Получите новый код на сайте.");
+        }
+      };
+      checkSheet();
+      if (previousId != null) {
+        if (String(previousId) === String(character.id) && (!previousUrl || previousUrl === site.api.baseUrl)) {
+          // Renew the connection; refreshing the build is a separate, explicit action.
+          result = await this.characterSync.reconnect(actor, character.id, linkToken, user.id);
+          return { actor, route, result: { ...result, reconnected: true } };
+        }
+        if (!await confirmReplacement?.(previousId, character)) {
+          throw new Error("Код выдан для другого персонажа. Лист не изменён. Отзовите неиспользованное подключение на сайте.");
+        }
+        checkSheet();
+      }
       result = await this.characterSync.importBuild(actor, character, { syncMode: "link-token" });
     } else if (route === "local") {
       target = await this.#createActor(character, user.id);
@@ -164,19 +188,8 @@ export class SiteShareImport {
       if (!target) throw new Error("ГМ создал персонажа, но он не появился у вас — обновите страницу.");
     }
 
-    await site.setLinkToken(target.id, { token: linkToken, siteId: character?.id ?? null });
-    // Record whose browser holds the token: that client runs auto-sync for it.
-    if (typeof target.update === "function" && user?.id) {
-      await target.update({ [`flags.${MODULE_ID}.siteCharacter.linkHolderUserId`]: user.id }, { rebreyaSiteSync: true });
-    }
-    // Site in-play state (slots, hit dice, conditions…) + sync baseline.
-    if (typeof this.characterSync?.applySiteState === "function") {
-      try {
-        await this.characterSync.applySiteState(target);
-      } catch (error) {
-        (result.warnings ??= []).push(`Не удалось подтянуть состояние с сайта: ${error.message}`);
-      }
-    }
+    const state = await this.characterSync.finishCodeImport(target, character.id, linkToken, user.id);
+    (result.warnings ??= []).push(...state.warnings);
     return { actor: target, result, route };
   }
 

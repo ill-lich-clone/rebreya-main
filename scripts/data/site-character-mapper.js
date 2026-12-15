@@ -91,12 +91,21 @@ const readDeathSaves = (raw) => ({
  * Spent slots per level. The site keys them by bare level ("1".."9"); early
  * module pushes used "spell1".."spell9". Returns {1..9: n} for present levels.
  */
-export function readUsedSlots(raw) {
+export function readUsedSlots(raw, spells = null) {
   const out = {};
   if (!raw || typeof raw !== "object") return out;
+  const pact = toInt(raw.pact);
+  if (pact != null) out.pact = Math.max(0, pact);
   for (let level = 1; level <= 9; level += 1) {
     const v = toInt(raw[level] ?? raw[String(level)] ?? raw[`spell${level}`]);
     if (v != null) out[level] = Math.max(0, v);
+  }
+  // Early single-class warlock sheets kept pact slots under their spell
+  // level. Only infer this when both the level and the pool are unambiguous.
+  const level = Number(spells?.pact?.level);
+  if (Number(spells?.pact?.max) > 0 && out.pact == null && out[level] != null &&
+      Object.keys(out).length === 1 && !Object.entries(spells).some(([k, v]) => /^spell[1-9]$/u.test(k) && v?.max > 0)) {
+    return { pact: out[level] };
   }
   return out;
 }
@@ -110,11 +119,11 @@ export function readUsedSlots(raw) {
  * @param {Record<string, {max?:number}>} spells actor.system.spells
  * @returns {Record<string, {value:number}>}
  */
-export function buildSlotValueUpdate(spells = {}, usedRaw = {}, { fillMissing = false } = {}) {
-  const used = readUsedSlots(usedRaw);
+export function buildSlotValueUpdate(spells = {}, usedRaw = {}, { fillMissing = false, inferPact = true } = {}) {
+  const used = readUsedSlots(usedRaw, inferPact ? spells : null);
   const out = {};
-  for (let level = 1; level <= 9; level += 1) {
-    const key = `spell${level}`;
+  for (const level of [1, 2, 3, 4, 5, 6, 7, 8, 9, "pact"]) {
+    const key = level === "pact" ? level : `spell${level}`;
     const max = Number(spells?.[key]?.max) || 0;
     if (max <= 0) continue;
     if (used[level] != null) out[key] = { value: Math.max(0, max - used[level]) };
@@ -198,6 +207,7 @@ export function buildCharacterActorUpdate(character = {}, opts = {}) {
   const attributes = {
     hp: {
       ...(hpValue != null ? { value: hpValue } : {}),
+      ...(data.tempHp != null ? { temp: Math.max(0, toInt(data.tempHp, 0)) } : {}),
       ...(hpMax != null ? { max: hpMax } : {}),
     },
     movement: { ...(speed != null ? { walk: speed } : {}), units: "ft" },
@@ -234,6 +244,29 @@ export function buildCharacterActorUpdate(character = {}, opts = {}) {
   return { name: String(character.name ?? "").trim() || "Персонаж Ребреи", system };
 }
 
+// Choices describe a build. They are not effects and don't belong in the
+// in-play hash: a player spending a slot must not change this list.
+function chosenOptions(character) {
+  const { chosenOptions: choices, multiclass } = character.data ?? {};
+  const classes = new Map([character, ...(Array.isArray(multiclass) ? multiclass : [])]
+    .filter(cls => cls?.classSlug && cls.gameClass)
+    .map(cls => [cls.classSlug, cls]));
+  const selected = new Set();
+  for (const choice of Array.isArray(choices) ? choices : []) {
+    if (typeof choice !== "string") continue;
+    const [slug, ...parts] = choice.split("::");
+    const cls = classes.get(slug);
+    const title = parts.at(-1)?.trim();
+    if (!cls || !title) continue;
+    // A class change doesn't destroy old selections on the website. Only
+    // advertise a subclass-scoped grant if its parent is still on this sheet.
+    const grant = parts.length > 1 ? parts[0].split(" · ") : [];
+    if (grant.length > 1 && norm(grant[0]) !== norm(cls.subclass)) continue;
+    selected.add(`${cls.gameClass}: ${title}`);
+  }
+  return [...selected];
+}
+
 /** Identity flags stamped on the linked Actor (integration ТЗ §8.1). */
 export function buildSiteCharacterFlags(character = {}, { moduleId = "rebreya-main", baseUrl = "https://rebreya.com", syncMode = "manual-state-push", ownerUserId = "" } = {}) {
   return {
@@ -245,6 +278,7 @@ export function buildSiteCharacterFlags(character = {}, { moduleId = "rebreya-ma
         lastSyncAt: new Date().toISOString(),
         lastSiteUpdatedAt: character.updated_at ?? character.updatedAt ?? "",
         lastSyncHash: character.content_hash ?? "",
+        chosenOptions: chosenOptions(character),
         syncMode,
         ownerUserId,
       },
@@ -264,6 +298,7 @@ export function buildStatePatch(system = {}, { statuses = null, extraConditions 
 
   if (attrs.hp) {
     if (attrs.hp.value != null) patch.currentHp = toInt(attrs.hp.value, 0) ?? 0;
+    if (attrs.hp.temp != null) patch.tempHp = Math.max(0, toInt(attrs.hp.temp, 0));
     if (attrs.hp.max != null) patch.maxHp = Math.max(0, toInt(attrs.hp.max, 0) ?? 0);
   }
   if (attrs.death) {
@@ -280,8 +315,8 @@ export function buildStatePatch(system = {}, { statuses = null, extraConditions 
   // Keyed by bare level ("1".."9") — the format the site's sheet reads.
   const spells = system.spells ?? {};
   const usedSlots = {};
-  for (let level = 1; level <= 9; level += 1) {
-    const slot = spells[`spell${level}`];
+  for (const level of [1, 2, 3, 4, 5, 6, 7, 8, 9, "pact"]) {
+    const slot = spells[level === "pact" ? level : `spell${level}`];
     if (slot && Number(slot.max) > 0) {
       usedSlots[String(level)] = Math.max(0, (toInt(slot.max, 0) ?? 0) - (toInt(slot.value, 0) ?? 0));
     }
@@ -300,7 +335,9 @@ export function buildStatePatch(system = {}, { statuses = null, extraConditions 
   if (Array.isArray(statuses)) {
     patch.conditions = [...new Set([...toSiteConditions(statuses), ...(extraConditions ?? []).map(String)])].sort();
   }
-  if (usedHitDice != null) patch.usedHitDice = Math.max(0, toInt(usedHitDice, 0) ?? 0);
+  if (usedHitDice != null) patch.usedHitDice = typeof usedHitDice === "object"
+    ? Object.fromEntries(Object.entries(usedHitDice).map(([k, n]) => [k, Math.max(0, toInt(n, 0) ?? 0)]))
+    : Math.max(0, toInt(usedHitDice, 0) ?? 0);
 
   patch.clientSync = {
     source: "foundry",
@@ -335,10 +372,13 @@ export function detectStateConflict(remoteHash, lastStateHash) {
  */
 export function buildActorStateUpdate(state = {}) {
   const attributes = {};
-  if (state.currentHp != null || state.maxHp != null) {
+  if (state.currentHp != null || state.maxHp > 0 || state.tempHp != null) {
     attributes.hp = {
+      ...(state.tempHp != null ? { temp: Math.max(0, toInt(state.tempHp, 0)) } : {}),
       ...(state.currentHp != null ? { value: Math.max(0, toInt(state.currentHp, 0) ?? 0) } : {}),
-      ...(state.maxHp != null ? { max: Math.max(0, toInt(state.maxHp, 0) ?? 0) } : {}),
+      // Zero on the site means "unset"; dnd5e uses a null source value
+      // to derive its own maximum from class advancements, not zero.
+      ...(state.maxHp > 0 ? { max: toInt(state.maxHp, 0) } : {}),
     };
   }
   if (state.deathSaves) attributes.death = readDeathSaves(state.deathSaves);

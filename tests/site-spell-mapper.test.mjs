@@ -64,6 +64,7 @@ test("parseRange: feet / touch / self with template / miles / special", () => {
   assert.equal(self.units, "self");
   assert.match(self.special, /5-футовый радиус/);
   assert.deepEqual(parseRange("500 миль"), { value: 500, units: "mi", special: "" });
+  assert.deepEqual(parseRange("Без ограничений"), { value: null, units: "any", special: "" });
   const spec = parseRange("В пределах видимости");
   assert.equal(spec.units, "spec");
   assert.equal(spec.special, "В пределах видимости");
@@ -79,6 +80,10 @@ test("parseDuration: instant / concentration / rounds / dispel variants", () => 
   assert.equal(parseDuration("8 часов").value, 8);
   assert.equal(parseDuration("До рассеивания").units, "disp");
   assert.equal(parseDuration("До рассеивания или срабатывания").units, "dstr");
+  assert.equal(parseDuration("Пока не рассеяно или не сработает").units, "dstr");
+  assert.equal(parseDuration("Пока не рассеяно").units, "disp");
+  assert.deepEqual(parseDuration("1 день"), { value: 1, units: "day", concentration: false });
+  assert.equal(parseDuration("Особая").units, "spec");
   // «или»-alternatives take the first
   assert.equal(parseDuration("Мгновенная или 1 час").units, "inst");
 });
@@ -110,6 +115,25 @@ test("buildDescriptionHtml includes body, higher-level, RU classes, source link"
   assert.match(html, /Волшебник, Изобретатель, Чародей/);
   assert.match(html, /rebreya\.com\/dnd-5e\/spells\/13-acid-splash/);
   assert.match(html, /PH14, PH24/);
+});
+
+test("spell text renders tables and lists, keeping the edited higher-level section exactly once", () => {
+  const html = buildDescriptionHtml({
+    ...ACID_SPLASH,
+    details: "Выберите **вариант**:\n\n- Туман\n- Свет\n\n| Уровень | Цели |\n| --- | --- |\n| 2 | 3 |\n\n### На больших уровнях\n\nЕщё одна цель.",
+    higherLevel: "Добавьте одну цель.",
+  });
+  assert.match(html, /<strong>вариант<\/strong>/u);
+  assert.match(html, /<ul><li>Туман<\/li><li>Свет<\/li><\/ul>/u);
+  assert.match(html, /<table><thead>.*<td>2<\/td><td>3<\/td>/u);
+  assert.match(html, /<h3>На больших уровнях<\/h3><p>Ещё одна цель\.<\/p>/u);
+  assert.doesNotMatch(html, /Добавьте одну цель|На высоких уровнях|###|\*\*|\| ---/u);
+});
+
+test("old spell payloads keep separate scaling, line breaks and literal text", () => {
+  const html = buildDescriptionHtml({ details: "Строка\nЗнак <x>", higherLevel: "Бонус: **два**." });
+  assert.match(html, /Строка<br>Знак &lt;x&gt;/u);
+  assert.match(html, /На высоких уровнях[^]*Бонус: <strong>два<\/strong>/u);
 });
 
 test("buildSpellItemData produces a coherent dnd5e spell item", () => {

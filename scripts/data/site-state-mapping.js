@@ -5,11 +5,18 @@
  *   dnd5e uses status ids (DND5E.conditionTypes keys). Unknown values pass
  *   through untouched in both directions. Exhaustion travels as the numeric
  *   `exhaustion` level, never inside `conditions`.
- * - Hit dice: the site keeps one number (total spent); dnd5e keeps `hd.spent`
- *   per class Item.
+ * - Hit dice: legacy totals or counts by die size; dnd5e tracks spent dice per class.
  * - stateSignature: a stable fingerprint of the synced state, used to tell
  *   "changed locally since the last sync" and to suppress echo pushes.
  */
+
+export const CONDITION_LABELS = {
+  shvachennyy: "схваченный", "sbityy-s-nog": "сбитый с ног", paralizovannyy: "парализованный",
+  oshelomlennyy: "ошеломлённый", ocharovannyy: "очарованный", otravlennyy: "отравленный",
+  osleplennyy: "ослеплённый", oputannyy: "опутанный", okamenevshiy: "окаменевший",
+  oglohshiy: "оглохший", nedeesposobnyy: "недееспособный", nevidimyy: "невидимый",
+  ispugannyy: "испуганный", bessoznatelnyy: "бессознательный", istoschenie: "истощение",
+};
 
 /** Site condition slug → dnd5e status id. */
 export const SITE_CONDITION_TO_STATUS = Object.freeze({
@@ -91,23 +98,45 @@ export function sumSpentHitDice(classes = []) {
   return (classes ?? []).reduce((total, cls) => total + Math.max(0, Math.trunc(Number(cls?.system?.hd?.spent) || 0)), 0);
 }
 
+/** A single pool still uses the original numeric wire format. */
+export function spentHitDice(classes = []) {
+  const pools = {};
+  for (const cls of classes) {
+    const key = cls.system?.hd?.denomination;
+    if (!/^d\d+$/u.test(key)) return sumSpentHitDice(classes);
+    pools[key] = (pools[key] ?? 0) + sumSpentHitDice([cls]);
+  }
+  return Object.keys(pools).length > 1 ? pools : sumSpentHitDice(classes);
+}
+
 /**
- * Spread the site's single spent count over class Items, spending the largest
- * die first (and never more than a class's levels).
- * @returns {{_id:string, "system.hd.spent":number}[]} updates for changed classes only
+ * Preserve the spent dice already assigned to classes. Allocate only the
+ * difference (largest die first). A legacy map like {d6: 2, d10: 1} has
+ * stronger information than a total and is distributed per denomination.
  */
 export function distributeSpentHitDice(classes = [], totalSpent = 0) {
-  let remaining = Math.max(0, Math.trunc(Number(totalSpent) || 0));
+  const count = n => Math.max(0, Math.trunc(Number(n) || 0));
   const ordered = [...(classes ?? [])].sort((a, b) =>
     dieSize(b?.system?.hd?.denomination) - dieSize(a?.system?.hd?.denomination)
     || String(a?._id ?? a?.id ?? "").localeCompare(String(b?._id ?? b?.id ?? "")));
+  const byDie = totalSpent && typeof totalSpent === "object" && Object.keys(totalSpent).every(k => /^d\d+$/u.test(k));
+  const group = cls => byDie ? cls.system?.hd?.denomination : "all";
+  const remaining = new Map(byDie
+    ? Object.entries(totalSpent).map(([key, n]) => [key, count(n)])
+    : [["all", typeof totalSpent === "object" ? Object.values(totalSpent ?? {}).reduce((s, n) => s + count(n), 0) : count(totalSpent)]]);
+  const allocated = ordered.map(cls => {
+    const key = group(cls);
+    const keep = Math.min(count(cls.system?.hd?.spent), count(cls.system?.levels), remaining.get(key) ?? 0);
+    remaining.set(key, (remaining.get(key) ?? 0) - keep);
+    return keep;
+  });
   const updates = [];
-  for (const cls of ordered) {
-    const levels = Math.max(0, Math.trunc(Number(cls?.system?.levels) || 0));
-    const spent = Math.min(levels, remaining);
-    remaining -= spent;
-    const current = Math.max(0, Math.trunc(Number(cls?.system?.hd?.spent) || 0));
-    if (spent !== current) updates.push({ _id: cls._id ?? cls.id, "system.hd.spent": spent });
+  for (const [i, cls] of ordered.entries()) {
+    const key = group(cls);
+    const spend = Math.min(count(cls.system?.levels) - allocated[i], remaining.get(key));
+    const total = allocated[i] + spend;
+    remaining.set(key, remaining.get(key) - spend);
+    if (total !== count(cls.system?.hd?.spent)) updates.push({ _id: cls._id ?? cls.id, "system.hd.spent": total });
   }
   return updates;
 }
@@ -126,7 +155,7 @@ function stableStringify(value) {
  * Equal for equal synced state, whatever the key order.
  */
 export function stateSignature(patch = {}) {
-  const { clientSync: _ignored, ...state } = patch ?? {};
+  const { clientSync: _ignored, expectedStateHash: _revision, ...state } = patch ?? {};
   const text = stableStringify(state);
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i += 1) {

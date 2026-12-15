@@ -36,6 +36,7 @@ function makeItem(data) {
   const item = {
     ...clone(data),
     get id() { return this._id; },
+    toObject() { return clone(this); },
     getFlag(scope, key) { return getProperty(this.flags ?? {}, `${scope}.${key}`); },
     async updateAdvancement(advId, updates) {
       const adv = this.system.advancement.find((a) => a._id === advId);
@@ -137,6 +138,91 @@ test("import creates class, subclass, race, background and granted features with
   assert.equal(actor.updates.some((u) => "system.spells.spell1.override" in u), false);
 });
 
+test("a homebrew subclass with an SRD namesake never receives the wrong advancement", async () => {
+  installGlobals();
+  const actor = makeActor();
+  const res = await new SiteBuildImporter().import(actor, {
+    ...WIZARD, data: { ...WIZARD.data, subclassSource: "homebrew" },
+  });
+  const sub = actor.items.find(item => item.type === "subclass");
+  assert.equal(sub.getFlag("rebreya-main", "siteBuild").source, "homebrew");
+  assert.match(sub.system.description.value, /Авторский/u);
+  assert.equal(actor.items.filter(item => item.type === "feat").length, 7);
+  assert.ok(res.warnings.some(w => /авторский/iu.test(w)));
+});
+
+test("re-import preserves the latest spent dice for each matching class", async () => {
+  installGlobals();
+  const actor = makeActor();
+  await new SiteBuildImporter().import(actor, WIZARD);
+  const wizard = () => actor.items.find(i => i.type === "class");
+  wizard().system.hd = { denomination: "d6", spent: 2 };
+  await new SiteBuildImporter().import(actor, WIZARD);
+  assert.equal(wizard().system.hd?.spent, 2);
+});
+
+for (const failure of ["throw", "partial"]) {
+  test(`re-import restores the old build after a ${failure} create and never removes a manual item`, async () => {
+    installGlobals();
+    const actor = makeActor([{ _id: "journal", type: "equipment", name: "Дневник", flags: {} }]);
+    await new SiteBuildImporter().import(actor, WIZARD);
+    const before = siteBuildItems(actor).map(item => item.id);
+    const create = actor.createEmbeddedDocuments;
+    let refused = false;
+    actor.createEmbeddedDocuments = async (type, items, options) => {
+      if (refused) return create(type, items, options);
+      refused = true;
+      const inserted = await create(type, items.slice(0, 1), options);
+      if (failure === "throw") throw new Error("interrupted");
+      return inserted;
+    };
+    await assert.rejects(new SiteBuildImporter().import(actor, { ...WIZARD, level: 6 }), /восстановлен/iu);
+    assert.deepEqual(siteBuildItems(actor).map(i => i.id), before);
+    assert.equal(actor.items.get("journal").name, "Дневник");
+  });
+}
+
+test("a class added by hand mid-lookup does not get a duplicate or lose its levels", async () => {
+  installGlobals();
+  const actor = makeActor();
+  globalThis.fromUuid = async (uuid) => {
+    if (!actor.items.length) actor.items.push(makeItem({
+      _id: "manual", type: "class", system: { identifier: "wizard", levels: 4 }, flags: {},
+    }));
+    return FEATURE(uuid);
+  };
+  await assert.rejects(new SiteBuildImporter().import(actor, WIZARD), /состав листа изменился/iu);
+  assert.equal(actor.items.length, 1);
+  assert.equal(actor.items.get("manual").system.levels, 4);
+});
+
+test("relinking during a compendium lookup cancels the swap before the first write", async () => {
+  installGlobals();
+  const actor = makeActor();
+  await new SiteBuildImporter().import(actor, WIZARD);
+  const before = siteBuildItems(actor).map(item => item.id);
+  let active = true;
+  globalThis.fromUuid = async (uuid) => { active = false; return FEATURE(uuid); };
+  await assert.rejects(new SiteBuildImporter().import(actor, WIZARD, {
+    ensureCurrent: () => { if (!active) throw new Error("relinked"); },
+  }), /relinked/);
+  assert.deepEqual(siteBuildItems(actor).map(item => item.id), before);
+});
+
+for (const partial of [false, true]) {
+  test(`a ${partial ? "partial" : "vetoed"} removal never stacks a second build on the old one`, async () => {
+    installGlobals();
+    const actor = makeActor();
+    await new SiteBuildImporter().import(actor, WIZARD);
+    const before = siteBuildItems(actor).map(item => item.id).sort();
+    const remove = actor.deleteEmbeddedDocuments;
+    actor.deleteEmbeddedDocuments = (type, ids) => partial ? remove(type, ids.slice(0, 1)) : [];
+    await assert.rejects(new SiteBuildImporter().import(actor, { ...WIZARD, level: 6 }), /не удалось удалить/iu);
+    assert.deepEqual(siteBuildItems(actor).map(item => item.id).sort(), before);
+    assert.equal(actor.items.find(item => item.type === "class").system.levels, WIZARD.level);
+  });
+}
+
 test("re-import is idempotent and never touches hand-added items", async () => {
   installGlobals();
   const handAdded = { _id: "handmade0000001", name: "Меч игрока", type: "weapon", system: {}, flags: {} };
@@ -159,6 +245,21 @@ test("a hand-added class with the same identifier is kept and the site one skipp
   assert.equal(actor.items.filter((i) => i.type === "class").length, 1);
   assert.equal(actor.items.get("manualclass0001").system.levels, 3);
   assert.ok(res.warnings.some((w) => w.includes("добавлен вручную")));
+});
+
+test("adding a second class does not promote it over an existing manual primary or change the chosen spellcasting stat", async () => {
+  installGlobals();
+  const manual = { _id: "manualclass0001", type: "class", system: { identifier: "warlock", levels: 4 }, flags: {} };
+  const actor = makeActor([manual]);
+  actor.system = { details: { originalClass: manual._id }, attributes: { spellcasting: "cha" } };
+  await new SiteBuildImporter().import(actor, {
+    name: "Два класса", gameClass: "Колдун", classSlug: "104-warlock", level: 4,
+    data: { multiclass: [{ gameClass: "Волшебник", classSlug: "105-wizard", level: 2 }] },
+  });
+  const update = Object.assign({}, ...actor.updates);
+  assert.equal(update["system.details.originalClass"] ?? manual._id, manual._id);
+  assert.equal(update["system.attributes.spellcasting"] ?? "cha", "cha");
+  assert.equal(actor.items.filter(i => i.type === "class").length, 2);
 });
 
 test("unresolved class → placeholder + spellSlots override; resolving later clears it", async () => {

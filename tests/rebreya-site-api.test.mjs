@@ -97,6 +97,15 @@ test("buildApiUrl reduces a leaked absolute link to path+query on the trusted ba
 
 // --- auth header --------------------------------------------------------------
 
+test("character picker requests only summaries without changing the full-list API", async () => {
+  const fetchImpl = mockFetch([jsonResponse([]), jsonResponse([])]);
+  const api = new RebreyaSiteApi({ fetchImpl, getTokens: tokenStore({ access: "local" }).getTokens });
+  await api.listCharacters({ summary: true });
+  await api.listCharacters();
+  assert.equal(new URL(fetchImpl.calls[0].url).searchParams.get("include"), "summary");
+  assert.equal(new URL(fetchImpl.calls[1].url).search, "");
+});
+
 test("request attaches a bearer token when present", async () => {
   const store = tokenStore({ access: "AAA" });
   const fetchImpl = mockFetch([jsonResponse({ ok: 1 })]);
@@ -145,6 +154,16 @@ test("429 throws RateLimited with Retry-After", async () => {
     () => api.request("/spells/"),
     (err) => err instanceof RateLimited && err.retryAfterSeconds === 42,
   );
+});
+
+test("a lost state response is not replayed as a second blind PATCH", async () => {
+  for (const linked of [true, false]) {
+    const fetchImpl = mockFetch([new Error("reply lost"), jsonResponse({ stateHash: "unwanted" })]);
+    const api = new RebreyaSiteApi({ fetchImpl, getTokens: () => ({ access: "fixture" }) });
+    const patch = { currentHp: 12, expectedStateHash: "v1" };
+    await assert.rejects(linked ? api.patchLinkedState("fixture", patch) : api.patchCharacterState(7, patch), ApiUnavailable);
+    assert.equal(fetchImpl.calls.length, 1);
+  }
 });
 
 test("network error retries then surfaces ApiUnavailable", async () => {
@@ -231,6 +250,19 @@ test("refresh keeps the rotated refresh token (site blacklists the old one)", as
 // --- Share code + link token (no password in Foundry) ------------------------
 
 import { LinkRevoked, ShareCodeInvalid, normalizeShareCode } from "../scripts/integrations/rebreya-site-api.js";
+
+test("a conditional write conflict exposes the current state without dumping the sheet in errors", async () => {
+  const state = { currentHp: 7, stateHash: "v3" };
+  const fetchImpl = mockFetch([jsonResponse({ detail: "Лист изменился", state }, { status: 409 })]);
+  const api = new RebreyaSiteApi({ fetchImpl });
+  await assert.rejects(() => api.patchLinkedState("test", { currentHp: 4 }), e => {
+    assert.equal(e.status, 409);
+    assert.deepEqual(e.state, state);
+    assert.doesNotMatch(e.message, /currentHp/);
+    return true;
+  });
+  assert.equal(fetchImpl.calls.length, 1);
+});
 
 test("normalizeShareCode: case-insensitive, dashes/spaces ignored, junk rejected", () => {
   assert.equal(normalizeShareCode(" k7qm-2xpa "), "K7QM2XPA");

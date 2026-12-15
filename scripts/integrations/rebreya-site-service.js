@@ -58,6 +58,8 @@ export function createFoundrySettingsAdapter(game) {
 }
 
 export class RebreyaSiteService {
+  #linkChanges = Promise.resolve();
+
   /**
    * @param {object} opts
    * @param {ReturnType<typeof createFoundrySettingsAdapter>} opts.adapter
@@ -111,18 +113,35 @@ export class RebreyaSiteService {
     return Boolean(this.getLinkToken(actorId));
   }
 
-  async setLinkToken(actorId, { token, siteId = null } = {}) {
-    if (!actorId || !token || !this.adapter.setLinkTokens) return;
-    const all = { ...this.adapter.getLinkTokens() };
-    all[this.#linkKey(actorId)] = { token: String(token), siteId, baseUrl: this.api.baseUrl, savedAt: new Date().toISOString() };
-    await this.adapter.setLinkTokens(all);
+  // Foundry persists all sheets in one client setting. Read it inside the
+  // queue, after the previous write has reached the settings adapter.
+  #changeLink(key, entry, expectedToken) {
+    const change = this.#linkChanges.then(async () => {
+      const all = { ...this.adapter.getLinkTokens() };
+      if (expectedToken !== undefined && all[key]?.token !== expectedToken) return;
+      if (entry) all[key] = entry;
+      else if (all[key]) delete all[key];
+      else return;
+      await this.adapter.setLinkTokens(all);
+      const stored = this.adapter.getLinkTokens()[key];
+      if (entry ? stored?.token !== entry.token || stored.siteId !== entry.siteId || stored.baseUrl !== entry.baseUrl : stored) {
+        throw new Error(entry ? "Не удалось сохранить подключение в этом браузере." : "Не удалось удалить подключение в этом браузере.");
+      }
+    });
+    this.#linkChanges = change.catch(() => {});
+    return change;
   }
 
-  async clearLinkToken(actorId) {
+  async setLinkToken(actorId, { token, siteId = null } = {}, expectedToken) {
+    if (!actorId || !token || !this.adapter.setLinkTokens) throw new Error("Не удалось сохранить подключение в этом браузере.");
+    return this.#changeLink(this.#linkKey(actorId), {
+      token: String(token), siteId, baseUrl: this.api.baseUrl, savedAt: new Date().toISOString(),
+    }, expectedToken);
+  }
+
+  async clearLinkToken(actorId, expectedToken) {
     if (!actorId || !this.adapter.setLinkTokens) return;
-    const all = { ...this.adapter.getLinkTokens() };
-    delete all[this.#linkKey(actorId)];
-    await this.adapter.setLinkTokens(all);
+    return this.#changeLink(this.#linkKey(actorId), null, expectedToken);
   }
 
   isEnabled() {

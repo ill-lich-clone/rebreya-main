@@ -226,22 +226,26 @@ const clampLevel = (value) => Math.max(1, Math.min(20, Math.trunc(Number(value))
 export function resolveBuildPlan(character = {}) {
   const data = character.data ?? {};
   const classes = [];
-  const pushClass = (slug, name, level, subclass, primary) => {
+  const pushClass = (slug, name, level, subclass, primary, subclassSource) => {
     if (!String(slug ?? "").trim() && !String(name ?? "").trim()) return;
     const resolved = resolveClass(slug, name);
     const subName = String(subclass ?? "").trim();
+    const source = typeof subclassSource === "string" ? subclassSource.trim() : "";
     classes.push({
       slug: String(slug ?? ""),
       name: String(name ?? "").trim(),
       level: clampLevel(level),
       primary,
       ...resolved,
-      subclass: subName ? { name: subName, identifier: resolved.srd ? resolveSubclass(subName) : null } : null,
+      subclass: subName ? {
+        name: subName, source,
+        identifier: resolved.srd && !["homebrew", "ua"].includes(source) ? resolveSubclass(subName) : null,
+      } : null,
     });
   };
-  pushClass(character.classSlug, character.gameClass, character.level, character.subclass, true);
+  pushClass(character.classSlug, character.gameClass, character.level, character.subclass, true, data.subclassSource);
   for (const extra of Array.isArray(data.multiclass) ? data.multiclass : []) {
-    pushClass(extra?.classSlug, extra?.gameClass, extra?.level, extra?.subclass, false);
+    pushClass(extra?.classSlug, extra?.gameClass, extra?.level, extra?.subclass, false, extra?.subclassSource);
   }
 
   // dnd5e caps total level at 20; trim the last classes if the site exceeds it.

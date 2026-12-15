@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 
+// Git for Windows can check out text forwarders with CRLF. Compare their
+// entire source, including the final newline, independently of checkout EOL.
+const readForwarder = async url => (await readFile(url, "utf8")).replace(/\r\n/gu, "\n");
+
 const RELEASED_CACHE_VERSION = "1\\.4\\.96";
 
 test("player sync owners share the released cache key at every runtime import", async () => {
@@ -21,7 +25,7 @@ test("current release advances the module cache version", async () => {
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   assert.ok(readme.includes(`- Версия: \`${manifest.version}\`.`), "README release must match module.json");
   assert.ok(readme.includes(`\`${manifest.esmodules[0]}\``), "README entrypoint must match module.json");
-  assert.equal(manifest.version, "1.6.6");
+  assert.equal(manifest.version, "1.6.7-sync.2");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   for (const entry of [manifest.esmodules[0], "scripts/main-1.6.3.js", "scripts/main-1.6.2.js", "scripts/main-1.5.107.js", "scripts/main-1.5.99.js", "scripts/main-1.5.86.js", "scripts/main-1.5.85.js", "scripts/main-1.5.84.js"]) {
     assert.equal((await readFile(new URL(`../${entry}`, import.meta.url), "utf8")).trim(), 'import "./main.js";');
@@ -146,11 +150,11 @@ test("module manifest loads an unpinned canonical entrypoint for page-refresh up
   const manifest = JSON.parse(await readFile(manifestUrl, "utf8"));
   const [entrypoint] = manifest.esmodules;
 
-  assert.equal(manifest.version, "1.6.6");
+  assert.equal(manifest.version, "1.6.7-sync.2");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.doesNotMatch(entrypoint, /[?#]/u);
 
-  const entrypointSource = await readFile(new URL(entrypoint, manifestUrl), "utf8");
+  const entrypointSource = await readForwarder(new URL(entrypoint, manifestUrl));
   assert.equal(entrypointSource, 'import "./main.js";\n');
 });
 
@@ -457,7 +461,7 @@ test("module keeps recent published entrypoint URLs as canonical compatibility f
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
 
   for (const fileName of ["main-1.4.98.js", "main-1.4.99.js", "main-1.4.100.js"]) {
-    const forwarderSource = await readFile(new URL(`../scripts/${fileName}`, import.meta.url), "utf8");
+    const forwarderSource = await readForwarder(new URL(`../scripts/${fileName}`, import.meta.url));
 
     assert.equal(
       forwarderSource,
@@ -474,14 +478,14 @@ test("module keeps recent published entrypoint URLs as canonical compatibility f
 
 test("module keeps immediately previous entrypoints unpinned for page-refresh updates", async () => {
   for (const fileName of ["main-1.4.194.js", "main-1.4.195.js"]) {
-    const forwarderSource = await readFile(new URL(`../scripts/${fileName}`, import.meta.url), "utf8");
+    const forwarderSource = await readForwarder(new URL(`../scripts/${fileName}`, import.meta.url));
 
     assert.equal(forwarderSource, 'import "./main.js";\n', fileName);
   }
 });
 
 test("the currently running 1.4.122 entrypoint forwards to the fixed storage graph", async () => {
-  const source = await readFile(new URL("../scripts/main-1.4.122.js", import.meta.url), "utf8");
+  const source = await readForwarder(new URL("../scripts/main-1.4.122.js", import.meta.url));
 
   assert.equal(
     source,
@@ -494,7 +498,7 @@ test("the currently running 1.4.122 entrypoint forwards to the fixed storage gra
 });
 
 test("the 1.4.123 entrypoint forwards to the immediate storage-token drop graph", async () => {
-  const source = await readFile(new URL("../scripts/main-1.4.123.js", import.meta.url), "utf8");
+  const source = await readForwarder(new URL("../scripts/main-1.4.123.js", import.meta.url));
 
   assert.equal(
     source,
@@ -507,7 +511,7 @@ test("the 1.4.123 entrypoint forwards to the immediate storage-token drop graph"
 });
 
 test("the currently running 1.4.124 entrypoint forwards to the immediate storage-token drop graph", async () => {
-  const source = await readFile(new URL("../scripts/main-1.4.124.js", import.meta.url), "utf8");
+  const source = await readForwarder(new URL("../scripts/main-1.4.124.js", import.meta.url));
 
   assert.equal(
     source,
@@ -520,7 +524,7 @@ test("the currently running 1.4.124 entrypoint forwards to the immediate storage
 });
 
 test("the 1.4.125 entrypoint forwards to the native-container copy graph", async () => {
-  const source = await readFile(new URL("../scripts/main-1.4.125.js", import.meta.url), "utf8");
+  const source = await readForwarder(new URL("../scripts/main-1.4.125.js", import.meta.url));
 
   assert.equal(
     source,

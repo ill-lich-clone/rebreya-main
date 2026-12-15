@@ -183,6 +183,11 @@ export class RebreyaSiteApi {
       if (retries > 0) return this.request(path, { method, body, auth, linkToken, retries: retries - 1, _didRefresh });
       throw new ApiUnavailable(`Сайт вернул ошибку ${response.status}.`, { status: response.status });
     }
+    if (response.status === 409) {
+      const error = new RebreyaApiError("Состояние персонажа изменилось на сайте.", { status: 409 });
+      try { error.state = (await response.json())?.state; } catch (_e) { /* re-read on conflict */ }
+      throw error;
+    }
     if (response.status >= 400) {
       let detail = "";
       try { detail = JSON.stringify(await response.json()); } catch (_e) { /* ignore */ }
@@ -281,8 +286,8 @@ export class RebreyaSiteApi {
 
   // --- Characters (authenticated) --------------------------------------------
 
-  async listCharacters() {
-    return this.request("/characters/", { auth: true });
+  async listCharacters({ summary = false } = {}) {
+    return this.request(summary ? "/characters/?include=summary" : "/characters/", { auth: true });
   }
 
   async getCharacter(id) {
@@ -300,6 +305,7 @@ export class RebreyaSiteApi {
       method: "PATCH",
       body: statePatch,
       auth: true,
+      retries: 0, // re-read and reconcile before sending a write again
     });
   }
 
@@ -345,6 +351,7 @@ export class RebreyaSiteApi {
     return this.request("/characters/linked/state/", {
       method: "PATCH",
       body: statePatch,
+      retries: 0,
       linkToken: requireLinkToken(linkToken),
     });
   }
