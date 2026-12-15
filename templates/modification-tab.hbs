@@ -3,28 +3,29 @@
   <header class="rm-modification-tab__header card">
     <div class="rm-modification-tab__copy">
       <h2>Модифицирование</h2>
-      <p>
-        Здесь показаны настоящие предметы Foundry из инвентаря персонажа.
-        Откройте строку, чтобы прочитать описание, посмотреть эффекты или скопировать ссылку.
-        Установленный набор меняется во время продолжительного отдыха.
-      </p>
+      <p>Чтобы сменить набор, отметьте «Изменить набор имплантов» в окне долгого отдыха.</p>
     </div>
     <div class="rm-modification-tab__points" aria-label="Очки модификации">
       <span>Очки модификации</span>
       <strong>{{ modification.used }} / {{ modification.capacity }}</strong>
+      {{#if modification.capacity}}<progress value="{{modification.used}}" max="{{modification.capacity}}" aria-label="Занято очков"></progress>{{/if}}
       <small>Свободно: {{ modification.remaining }}</small>
     </div>
   </header>
 
-  {{#if modification.hasImplants}}
-    {{> "systems/dnd5e/templates/inventory/inventory.hbs" }}
-  {{else}}
-    <section class="rm-modification-tab__empty card">
-      <i class="fa-solid fa-microchip"></i>
-      <div>
-        <strong>В инвентаре нет имплантов</strong>
-        <p>Перетащите Foundry Item импланта в инвентарь персонажа — он появится здесь без копирования данных.</p>
-      </div>
-    </section>
-  {{/if}}
+  <details class="rm-modification-overview">
+    <summary>Действующие импланты · {{modification.effectiveCount}}</summary>
+    {{#each modification.installedEntries}}
+      <p><strong>{{displayName}} × {{installedCount}}</strong> · {{spentPoints}} оч. за шт.</p>
+      {{#if effective}}
+        {{#if effect}}<p>{{effect}}</p>{{/if}}
+      {{else}}
+        <p>Не действует · {{#if unavailableReason}}{{unavailableReason}}{{else}}{{compatibility.label}}{{/if}}</p>
+      {{/if}}
+    {{else}}
+      <p>Нет установленных имплантов</p>
+    {{/each}}
+  </details>
+
+  {{> "systems/dnd5e/templates/inventory/inventory.hbs" }}
 </section>

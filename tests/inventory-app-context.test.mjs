@@ -8437,3 +8437,23 @@ test("partial transfer dialog cancels without intent and validates fractional ma
     await assert.rejects(promptInventoryPartialTransfer({quantity:10,folders:[{id:"bag",name:"Bag"}],chooseFolder:true}));
   } finally {restore();}
 });
+
+test("compact header preference stays on list tabs and never applies to downtime, panoramas or folders", async () => {
+  const restore = installFoundryApplicationStub();
+  try {
+    const { InventoryApp } = await import("../scripts/ui/inventory-app.js");
+    const app = new InventoryApp(createModuleApi({}));
+    for (const tab of ["inventory","downtime","travel","transport","party","craft","calendar"]) {
+      app.setActiveTab(tab, {render:false});
+      const allowed = ["inventory","party","craft","calendar"].includes(tab);
+      assert.equal(app.headerView.canResizeHeader, allowed, tab);
+      assert.equal(app.headerView.compactHeader, allowed, tab);
+    }
+    app.compactHeader = false;
+    app.setActiveTab("downtime", {render:false});
+    app.setActiveTab("inventory", {render:false});
+    assert.equal(app.headerView.compactHeader, false);
+    const folder = new InventoryApp(createModuleApi({}), {rootFolderId:"f"});
+    assert.equal(folder.headerView.canResizeHeader, false);
+  } finally { restore(); }
+});

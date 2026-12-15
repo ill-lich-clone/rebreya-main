@@ -7,6 +7,46 @@ import { registerCombatHooks } from "../scripts/combat/hooks.js";
 import { isCombatActorActive } from "../scripts/combat/turn-group-rules.js";
 import { createStableGearDocumentId } from "../scripts/data/gear-document-ids.js";
 
+test("HP and unrelated effect changes skip full copies of 98 ordinary items", async t => {
+  let clones = 0;
+  const previous = { game: globalThis.game, Hooks: globalThis.Hooks };
+  t.after(() => Object.assign(globalThis, previous));
+  const hooks = new Map();
+  globalThis.game = { scenes: [] };
+  globalThis.Hooks = { on(name, fn) { (hooks.get(name) ?? hooks.set(name, []).get(name)).push(fn); } };
+  const items = Array.from({length:98}, (_, i) => ({
+    id: String(i), _source: {system:{activities: i % 2 ? {} : { manual: { type: "utility" } }}},
+    toObject() { clones++; return structuredClone(this._source); }
+  }));
+  const actor = { uuid:"Actor.hero", documentName:"Actor", items, effects:[], createEmbeddedDocuments:assert.fail };
+  const service = new ItemUpgradeAutomationService({worldMutationCoordinator:new WorldMutationCoordinator()},
+    {isAuthority:()=>true, readActor:()=>actor});
+  service.manifest = [];
+  registerCombatHooks({itemUpgradeAutomationService:service});
+  for (const [event, doc, patch] of [
+    ["updateActor", actor, {system:{attributes:{hp:{value:12}}}}],
+    ["updateActiveEffect", {parent:actor}, {duration:{rounds:2}}]
+  ]) {
+    for (const fn of hooks.get(event)) await fn(doc, patch, {});
+    assert.equal(clones, 0);
+  }
+});
+
+test("orphaned managed activities are removed without touching authored activities", async () => {
+  const manual = { _id:"manual", type:"utility", name:"Особое действие" };
+  const marker = { hostItemId:"host", childItemId:"child", effectKey:"legacy", action:"old" };
+  const orphan = { _id:createStableGearDocumentId("weapon-mod:host:child:legacy:old"),
+    flags:{"rebreya-main":{weaponModActivity:marker}} };
+  const source = {system:{activities:{manual,[orphan._id]:orphan}}};
+  const service = new ItemUpgradeAutomationService({}, {isAuthority:()=>true});
+  for (const item of [{_source:source}, {system:{activities:new Map(Object.entries(source.system.activities))}}]) {
+    const writes = [];
+    await service.syncWeaponModActivities({items:[{...item, id:"host", toObject:()=>structuredClone(source),
+      update:async patch=>writes.push(patch)}]});
+    assert.deepEqual(writes, [{"system.==activities":{manual}}]);
+  }
+});
+
 test("one ordinary turn with five participants leaves equipment and world lighting alone", async (t) => {
   const previous = { game: globalThis.game, Hooks: globalThis.Hooks, Actor: globalThis.Actor, Combat: globalThis.Combat, foundry: globalThis.foundry };
   t.after(() => Object.assign(globalThis, previous));
@@ -88,7 +128,7 @@ test("one ordinary turn with five participants leaves equipment and world lighti
   game.rebreyaMain = api;
   api.groupedCombatService = { groupedEnabled: false };
   for (const actor of actors) {
-    Object.defineProperty(actor.items, "contents", { get() { assert.fail("diagnostic scanned an inventory on NEXT"); } });
+    Object.defineProperty(actor.items, "contents", { configurable:true, get() { assert.fail("diagnostic scanned an inventory on NEXT"); } });
   }
   assert.equal(isCombatActorActive(combat, actors[2]), true);
   assert.equal(isCombatActorActive(combat, actors[3]), false, "stored group does not grant another actor an active turn");
@@ -98,6 +138,7 @@ test("one ordinary turn with five participants leaves equipment and world lighti
   assert.deepEqual(actorWrites, [], "ordinary NEXT skips the already-full counter even when a legacy group exists");
   await fire("updateActor", actors[1], { flags: { [ns]: { "==weaponModMovement": { feet: 0 } } } }, {});
   assert.equal(counts.syncs, 0, "legacy replacement syntax is also a turn-only update");
+  for (const actor of actors) Object.defineProperty(actor.items, "contents", {value:[...actor.items]});
   await fire("updateActor", actors[1], { flags: { [ns]: { reactionState: {} } }, system: { attributes: { hp: { max: 7 } } } }, {});
   assert.equal(counts.syncs, 1, "a mixed Actor update still refreshes equipment");
 });
@@ -239,9 +280,52 @@ test("turn end and token movement clear only expired aim effects without a full 
 
   host.aim = { combatId: "fight", round: 1, turn: 1 };
   f.effects.set("aim", managed("aim", "weapon:aim-movement:walk", host.id));
+  f.actor.itemTypes = { weapon: [host] };
+  Object.defineProperty(f.actor.items, "contents", { get() { throw new Error("full inventory traversal"); } });
   await attack.handleWeaponModTokenMove({ actor: f.actor }, { x: 100 });
   assert.equal(host.aim, undefined);
   assert.deepEqual([...f.effects.keys()], ["armor", "other"]);
+});
+
+test("token movement updates only its indexed flashlight and skips equipment reconciliation", async (t) => {
+  const previous = { game: globalThis.game, Hooks: globalThis.Hooks };
+  t.after(() => Object.assign(globalThis, previous));
+  const callbacks = new Map(), updates = [];
+  globalThis.Hooks = { on(name, callback) {
+    if (name === "updateToken") (callbacks.get(name) ?? callbacks.set(name, []).get(name)).push(callback);
+  } };
+  const scene = { grid: { size: 100 }, lights: new Map(), tokens: new Map() };
+  const actor = { uuid: "Actor.bearer" };
+  const token = { id: "main", uuid: "Scene.s.Token.main", actor, parent: scene, x: 400, y: 200, rotation: 90, elevation: 10 };
+  const twin = { ...token, id: "twin", uuid: "Scene.s.Token.twin", x: 800 };
+  scene.tokens.set(token.id, token).set(twin.id, twin);
+  const makeLight = source => {
+    const marker = { actorUuid: actor.uuid, hostItemId: "gun", childItemId: "light", tokenUuid: source.uuid };
+    const id = createStableGearDocumentId(`weapon-mod-light:${marker.actorUuid}:gun:light:${source.uuid}`);
+    const light = { id, parent: scene, x: 0, y: 0, rotation: 0, elevation: 0,
+      getFlag() { return marker; },
+      async update(patch) { updates.push([id, patch]); Object.assign(this, patch); }
+    };
+    scene.lights.set(id, light);
+    return light;
+  };
+  const light = makeLight(token);
+  makeLight(twin);
+  globalThis.game = { scenes: [scene] };
+  const service = new ItemUpgradeAutomationService({ worldMutationCoordinator: new WorldMutationCoordinator() }, { isAuthority: () => true });
+  service.manifest = [];
+  let scans = 0, refreshes = 0;
+  service.syncActor = async () => { scans++; };
+  registerCombatHooks({ itemUpgradeAutomationService: service, reactionCapabilityIndex: { refreshToken() { refreshes++; } } });
+  const update = (document, changed) => Promise.all(callbacks.get("updateToken").map(fn => fn(document, changed, {})));
+  await update({ ...token, actor: { uuid: "Actor.no-light" } }, { x: 1 });
+  await update(token, { x: 400, _movementHistory: [], _stats: { modifiedTime: 1 } });
+  await update(token, { rotation: 90 });
+  assert.deepEqual(updates, [[light.id, { x: 450, y: 250, rotation: 90, elevation: 10 }]]);
+  assert.equal(scans, 0);
+  assert.equal(refreshes, 0);
+  await update(token, { x: 400, delta: { items: [] } });
+  assert.equal(refreshes, 1);
 });
 test("identical item contributions remain separate and loss of authority prevents writes", async () => {
   const f = fixture();
@@ -297,17 +381,25 @@ test("native preparation repeats without accumulating weight and honors a source
   } finally { globalThis.CONFIG = previous; }
 });
 
-test("initialize resets native actor models before preparing existing activities", async () => {
+test("initialize repairs legacy trim before resetting and synchronizing the actor", async () => {
   const previous = globalThis.game;
-  let resets = 0;
+  const events = [];
   const actor = { uuid: "Actor.ready", items: [{ flags: { "rebreya-main": { itemUpgrades: { installed: [{}] } } } }],
-    reset() { resets++; }, prepareData() { assert.fail("Direct prepareData duplicates native base damage parts"); } };
-  const service = new ItemUpgradeAutomationService({}, { getManifest: async () => [], getWeaponModCatalog:async()=>({rows:[],hosts:[]}), isAuthority: () => false });
+    reset() { events.push("reset"); }, prepareData() { assert.fail("Direct prepareData duplicates native base damage parts"); } };
+  const manifest = [];
+  const service = new ItemUpgradeAutomationService({
+    spikedTrimService: { async repairLegacyInstalledTrim(target, catalog) {
+      assert.equal(target, actor);
+      assert.equal(catalog, manifest);
+      events.push("repair");
+    } }
+  }, { getManifest: async () => manifest, getWeaponModCatalog: async () => ({rows:[],hosts:[]}), isAuthority: () => true });
   service.registerItemDataPatch = () => false;
+  service.requestSync = async () => { events.push("sync"); };
   try {
     globalThis.game = { system: { id: "dnd5e" }, actors: { contents: [actor] } };
     await service.initialize();
-    assert.equal(resets, 1);
+    assert.deepEqual(events, ["repair", "reset", "sync"]);
   } finally { globalThis.game = previous; }
 });
 
@@ -333,13 +425,36 @@ test("upgrade startup visits world lights once and resets only affected actors",
   } });
   globalThis.game = { system: { id: "dnd5e" }, actors, scenes };
   globalThis.fromUuid = async () => null;
+  let authority = true;
   const service = new ItemUpgradeAutomationService({ worldMutationCoordinator: new WorldMutationCoordinator() }, {
-    isAuthority: () => true, getManifest: async () => [], getWeaponModCatalog: async () => ({ rows: [], hosts: [] }),
+    isAuthority: () => authority, getManifest: async () => [], getWeaponModCatalog: async () => ({ rows: [], hosts: [] }),
     readActor(uuid) { counts.actorReads++; return actors.find(actor => actor.uuid === uuid); }, project: () => ({ contributions: [] })
   });
   await service.initialize();
   assert.deepEqual(counts, { resets: 2, actorReads: 2, lightReads: 241 });
   assert.deepEqual(removed, [["AmbientLight", id], ["ActiveEffect", "orphan-effect"]]);
+
+  const hooks = new Map();
+  const previousHooks = globalThis.Hooks;
+  t.after(() => { globalThis.Hooks = previousHooks; });
+  globalThis.Hooks = { on: (event, handler) => hooks.set(event, handler) };
+  registerCombatHooks({ itemUpgradeAutomationService: service });
+  await hooks.get("updateItem")({ actor: actors[0] }, { "flags.rebreya-main.itemUpgrades": {} }, {});
+  await hooks.get("updateItem")({ actor: actors[0] }, { "system.quantity": 2 }, {});
+  assert.deepEqual(counts, { resets: 2, actorReads: 4, lightReads: 241 });
+
+  authority = false;
+  hooks.get("userConnected")();
+  const takeoverMarker = { ...marker, actorUuid: actors[2].uuid };
+  const takeoverId = createStableGearDocumentId(`weapon-mod-light:${takeoverMarker.actorUuid}:${takeoverMarker.hostItemId}:${takeoverMarker.childItemId}:${takeoverMarker.tokenUuid}`);
+  scenes[0].lights.push({ id: takeoverId, getFlag() { counts.lightReads++; return takeoverMarker; }, async delete() {
+    removed.push(["AmbientLight", takeoverId]); scenes[0].lights.pop();
+  } });
+  authority = true;
+  await service.requestSync(actors[2]);
+  await service.requestSync(actors[2]);
+  assert.deepEqual(counts, { resets: 2, actorReads: 6, lightReads: 483 });
+  assert.deepEqual(removed.at(-1), ["AmbientLight", takeoverId]);
 });
 
 test("holy steel restores only its own base dice and respects source edits and removal", () => {

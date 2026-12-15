@@ -1,4 +1,70 @@
 @import url("./combat-turn-title.css?v=1.5.83");
+@import url("./spell-storing-ring.css?v=1.6.53");
+@import url("./curse-eater.css?v=1.6.53");
+@import url("./alchemy-crafting.css?v=1.6.54");
+@import url("./inventory-workspace.css?v=1.6.54");
+@import url("./gm-workspace.css?v=1.6.54");
+@import url("./personal-actions.css?v=1.6.54");
+
+.rm-sand-placement {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  pointer-events: none;
+}
+
+.rm-sand-placement-bar {
+  position: absolute;
+  top: 3rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.25rem 0.4rem 0.25rem 0.8rem;
+  border: 1px solid #a98b52;
+  border-radius: 6px;
+  background: #292116;
+  color: #fff1cf;
+  box-shadow: 0 2px 12px #000a;
+  pointer-events: auto;
+}
+
+.rm-sand-placement-bar > button {
+  min-width: 1.65rem;
+  height: 1.65rem;
+  color: inherit;
+}
+
+.rm-sand-placement > .rm-sand-cell {
+  position: absolute;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  pointer-events: auto;
+  background: transparent;
+}
+
+.rm-sand-cell::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 2px solid #ffd580;
+  border-radius: 5px;
+  background: #de9b2c28;
+  box-shadow: 0 0 0 1px #362509bb;
+}
+
+.rm-sand-cell.rm-sand-under-token::after {
+  border-style: dashed;
+}
+
+.rm-sand-cell:is(:hover, :focus-visible)::after {
+  background: #efb44558;
+  border-color: #fff1bc;
+}
 
 :root {
   --rm-color-ink: #0f1116;
@@ -10074,13 +10140,11 @@ summary:focus-visible {
 }
 
 .rm-modification-tab__copy h2,
-.rm-modification-tab__copy p,
-.rm-modification-tab__empty p {
+.rm-modification-tab__copy p {
   margin: 0;
 }
 
-.rm-modification-tab__copy p,
-.rm-modification-tab__empty p {
+.rm-modification-tab__copy p {
   margin-top: 4px;
   color: var(--rm-muted);
   font-size: 12px;
@@ -10108,61 +10172,225 @@ summary:focus-visible {
   font-size: 20px;
 }
 
-.rm-modification-tab__empty {
+.application.rm-implant-dialog {
+  max-width: calc(100dvw - 24px);
+  max-height: calc(100dvh - 24px);
+  color: var(--rm-text);
+}
+
+.application.rm-implant-dialog::backdrop {
+  background: rgb(8 7 10 / 0.46);
+}
+
+.rm-implant-dialog .window-content {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.rm-implant-dialog .dialog-form {
   display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
   gap: 12px;
-  align-items: center;
-  padding: 18px;
 }
 
-.rm-modification-tab__empty > i {
-  color: var(--rm-accent);
-  font-size: 24px;
-}
-
-.rm-implant-dialog .rm-implant-dialog__item .item-row {
+.rm-implant-dialog .dialog-content {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 10px;
-  align-items: center;
+  grid-template-rows: auto minmax(0, 1fr);
+  flex: 1;
+  gap: 12px;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.rm-implant-dialog__install {
+.rm-implant-dialog .form-footer {
+  flex: none;
+  margin: 0;
+}
+
+.rm-implant-dialog__budget {
   display: grid;
-  grid-template-columns: auto 36px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--rm-border-default);
+  border-radius: 10px;
+  background: var(--rm-surface-subtle);
+}
+
+.rm-implant-dialog__budget-copy {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
   gap: 8px;
-  align-items: center;
-  min-width: 0;
-}
-
-.rm-implant-dialog__install .item-name {
-  display: grid;
-  min-width: 0;
-}
-
-.rm-implant-dialog__install small {
   color: var(--rm-muted);
 }
 
-.rm-implant-dialog__points,
-.rm-implant-dialog__union,
-.rm-implant-dialog__tool {
-  display: inline-flex;
-  gap: 6px;
+.rm-implant-dialog__budget strong {
+  color: var(--rm-accent-strong);
+  font-size: 1.2rem;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.rm-implant-dialog__budget progress {
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  height: 9px;
+}
+
+.rm-implant-dialog__budget progress::-webkit-progress-bar {
+  border: 1px solid var(--rm-border-default);
+  border-radius: 5px;
+  background: var(--rm-surface-subtle);
+}
+
+.rm-implant-dialog__budget progress::-webkit-progress-value {
+  border-radius: 5px;
+  background: var(--rm-accent-strong);
+}
+
+.rm-implant-dialog__budget small {
+  color: var(--rm-muted);
+}
+
+.rm-implant-dialog__budget .is-over-budget {
+  color: var(--rm-danger, #ef9a88);
+}
+
+.rm-implant-dialog__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 4px 0 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.rm-implant-dialog__item {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--rm-border-default);
+  border-radius: 8px;
+  background: var(--rm-surface-subtle);
+}
+
+.rm-implant-dialog__item:has(input[name="installed"]:checked) {
+  border-color: var(--rm-accent-strong);
+}
+
+.rm-implant-dialog__choice {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 36px minmax(0, 1fr) auto auto;
+  gap: 10px;
   align-items: center;
+  cursor: pointer;
 }
 
-.rm-implant-dialog__points input {
-  width: 54px;
+.rm-implant-dialog__choice:has(:disabled) {
+  cursor: default;
 }
 
-.rm-implant-dialog__tool {
+.rm-implant-dialog__choice img {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--rm-border-default);
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+.rm-implant-dialog__choice input[type="checkbox"] {
+  margin: 0;
+}
+
+.rm-implant-dialog__name {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rm-implant-dialog__name small,
+.rm-implant-dialog__status {
+  color: var(--rm-muted);
+}
+
+.rm-implant-dialog__price {
+  border-radius: 6px;
+  padding: 4px 6px;
+  background: var(--rm-surface-subtle);
+  color: var(--rm-accent-strong);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rm-implant-dialog__status {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.rm-implant-dialog__settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  align-items: end;
+  gap: 8px;
+}
+
+.rm-implant-dialog__settings[hidden] {
+  display: none;
+}
+
+.rm-implant-dialog__settings label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rm-implant-dialog__settings .rm-implant-dialog__union {
+  display: flex;
+  align-items: center;
+  align-self: center;
+}
+
+.rm-implant-dialog__settings .rm-implant-dialog__tool {
   grid-column: 1 / -1;
-  justify-content: flex-end;
 }
 
-.rm-implant-dialog__tool select {
-  min-width: min(260px, 100%);
+.rm-implant-dialog__details {
+  min-width: 0;
+  color: var(--rm-muted);
+  overflow-wrap: anywhere;
+}
+
+.rm-implant-dialog__details summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.rm-implant-dialog__details p {
+  margin: 6px 0 0;
+  white-space: pre-line;
+}
+
+@media (max-width: 420px) {
+  .rm-implant-dialog__choice {
+    grid-template-columns: 32px minmax(0, 1fr) auto auto;
+    gap: 6px;
+  }
+
+  .rm-implant-dialog__choice img {
+    width: 32px;
+    height: 32px;
+  }
 }
 
 @container (max-width: 700px) {
@@ -10172,17 +10400,6 @@ summary:focus-visible {
 
   .rm-modification-tab__points {
     justify-items: start;
-  }
-
-  .rm-implant-dialog .rm-implant-dialog__item .item-row {
-    grid-template-columns: 1fr;
-    align-items: start;
-  }
-
-  .rm-implant-dialog__tool {
-    justify-content: stretch;
-    align-items: stretch;
-    flex-direction: column;
   }
 }
 
@@ -14429,3 +14646,208 @@ summary:focus-visible {
 .rebreya-sync-table th { color: var(--rm-brass, #c9a24b); font-size: 11px; text-transform: uppercase; }
 .rebreya-sync-table button, .rebreya-sync-all button { cursor: pointer; }
 .rebreya-sync-all { margin-top: 10px; text-align: right; }
+
+
+.rebreya-inventory-app .rm-craft-tab-panel {
+  width: 100%;
+  max-width: 850px;
+  justify-self: start;
+  min-width: 0;
+}
+.rebreya-inventory-app .rm-crafting {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.rm-crafting__steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+.rm-crafting__step {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  padding: 11px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--rm-border-subtle);
+  border-radius: 5px;
+  background: var(--rm-surface-row);
+}
+.rm-crafting__step--done {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.rm-crafting__step--done > :is(.rm-crafting__picked, .rm-crafting__card) { flex: 1 1 120px; }
+.rm-crafting__step--current { border-color: var(--rm-border-strong); }
+.rm-crafting__step > h4 {
+  margin: 0;
+  color: var(--rm-text-secondary);
+  font: inherit;
+  font-weight: 600;
+  text-shadow: none;
+}
+.rm-crafting__step--current > h4 { color: var(--rm-text-primary); }
+.rm-crafting__step > h4:focus { outline: none; }
+.rm-crafting__step > .rm-button, .rm-crafting__work > .rm-button {
+  justify-self: start;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+.rm-crafting__picked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--rm-text-primary);
+}
+.rm-crafting__picked > i { color: var(--rm-accent); }
+.rm-crafting__method { color: var(--rm-text-primary); }
+.rm-crafting__check-step { display: block; }
+.rm-crafting__check-step[open] { border-color: var(--rm-border-strong); }
+.rm-crafting__check-step > summary { cursor: pointer; }
+.rm-crafting__check-step > summary > span { margin-inline-start: 0.5em; }
+.rm-crafting__check-body { display: grid; gap: 8px; margin-top: 8px; }
+.rm-crafting__check-body > .rm-button { justify-self: start; }
+.rm-crafting__check-body p, .rm-crafting__work p { margin: 0; }
+.rm-crafting__stock {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.rm-crafting__stock li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  padding-block: 4px;
+  border-bottom: 1px solid var(--rm-hairline);
+}
+.rm-crafting__calculation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 5px 12px;
+  margin: 0;
+}
+.rm-crafting__calculation > dd { margin: 0; color: var(--rm-text-primary); }
+.rm-crafting__head,
+.rm-crafting__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+.rm-crafting__head {
+  justify-content: space-between;
+  align-items: center;
+  min-height: 30px;
+}
+.rm-crafting__actor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 9px;
+}
+.rm-crafting__actor label {
+  display: flex;
+  align-items: center;
+}
+.rm-crafting__actor select { min-width: 110px; max-width: 235px; }
+.rm-crafting__drop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 10px 12px;
+  background: var(--rm-surface-row);
+  border: 1px dashed var(--rm-border-strong);
+  border-radius: 5px;
+}
+.rm-crafting__drop > i {
+  width: 32px;
+  text-align: center;
+  color: var(--rm-accent);
+  font-size: 17px;
+}
+.rm-crafting__picked img {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  object-fit: contain;
+}
+.rm-crafting__drop.is-dragover {
+  border-color: var(--rm-accent);
+  background: var(--rm-accent-soft);
+}
+.rm-crafting__card { display: grid; flex: 1; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.rm-crafting__card strong { color: var(--rm-text-primary); }
+.rm-crafting__work, .rm-crafting__bonuses, .rm-crafting form:not(.rm-crafting__actor) {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+.rm-crafting .rm-crafting__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%, 135px),1fr));
+  gap: 7px 10px;
+  align-items: end;
+  min-width: 0;
+}
+.rm-crafting label { display: grid; gap: 4px; min-width: 0; }
+.rm-crafting__actor label { display: flex; }
+.rm-crafting label :is(input:not([type="checkbox"]), select) {
+  min-width: 0;
+  width: 100%;
+  color: var(--rm-text-primary);
+  background-color: var(--rm-surface-input);
+  border-color: var(--rm-border-default);
+}
+.rm-crafting .rm-crafting__check { display: flex; align-items: center; }
+.rm-crafting fieldset, .rm-crafting__quote {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--rm-border-subtle);
+  background: var(--rm-surface-row);
+  border-radius: 5px;
+}
+.rm-crafting__quote { display: grid; gap: 8px; }
+.rm-crafting__issues, .rm-crafting__notice, .rm-crafting__warning { margin: 0; }
+.rm-crafting__orders { margin: 3px 0; padding: 0; list-style: none; }
+.rm-crafting__issues {
+  padding-left: 16px;
+  color: var(--rm-warning);
+}
+.rm-crafting__warning { color: var(--rm-warning); }
+.rm-crafting__notice { color: var(--rm-positive); }
+.rm-crafting__disclosure > summary {
+  width: fit-content;
+  color: var(--rm-text-secondary);
+  cursor: pointer;
+  padding: 4px 0;
+}
+.rm-crafting__disclosure[open] > summary { color: var(--rm-accent); }
+.rm-crafting__browse { margin-top: 5px; }
+.rm-crafting form.rm-crafting__browse {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  align-items: end;
+}
+.rm-crafting__browse-result { grid-column: 1 / -1; }
+.rm-craft-downtime { margin-top: 9px; }
+.rm-crafting__bonus { border-bottom: 1px solid var(--rm-hairline); padding-bottom: 7px; }
+.rm-crafting__orders { display: grid; gap: 4px; }
+.rm-crafting__orders li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 9px;
+  background: var(--rm-surface-row);
+  border: 1px solid var(--rm-border-subtle);
+  border-radius: 5px;
+}
+.rm-crafting__orders progress { width: 100%; min-width: 100px; }
+[data-craft-order-panel][aria-busy="true"] { cursor: progress; }

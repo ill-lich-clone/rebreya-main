@@ -1,6 +1,13 @@
 <section class="rm-alchemy-form">
   {{#if noActor}}
     <p>В текущей группе нет доступных персонажей.</p>
+  {{else if chooseReplacement}}
+    <label>Персонаж недоступен в текущей группе. Выберите другого персонажа.
+      <select name="actor">
+        <option value="" disabled selected>Выберите персонажа</option>
+        {{#each actors}}<option value="{{id}}">{{name}}</option>{{/each}}
+      </select>
+    </label>
   {{else}}
     <div class="rm-alchemy-toolbar">
       <label>Режим
@@ -13,11 +20,11 @@
         <select name="actor">
           {{#each actors}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}
         </select>
-      </label>{{/if}}
+      </label>{{else}}<strong>{{actors.[0].name}}</strong>{{/if}}
       <span class="rm-alchemy-meta">Инструменты · {{toolRank}} ранг{{#if laboratory}} · {{availableWeeks}} нед.{{/if}}</span>
     </div>
     <div class="rm-alchemy-aspects" aria-label="Аспекты персонажа и группы">
-      {{#each aspectStock}}<span title="{{name}}">{{code}} {{available}}</span>{{/each}}
+      {{#each aspectStock}}<span title="{{name}}">{{name}} <b>{{available}}</b></span>{{/each}}
     </div>
     {{#if error}}<p class="rm-alchemy-error" role="alert">{{error}}</p>{{/if}}
     {{#if prepared}}
@@ -30,9 +37,14 @@
       {{#if fieldResult}}
         <p>{{#if field.success}}Зелье готово.{{else}}Варка не удалась.{{/if}} Проверка {{field.total}} против Сл {{field.dc}}.</p>
       {{/if}}
+      {{#if laboratoryRequests}}<details class="rm-alchemy-requests" data-craft-expand="requests">
+        <summary>Заявки · {{laboratoryRequests.length}}</summary>
       {{#each laboratoryRequests}}
         <p class="rm-alchemy-meta">{{title}} · {{weeks}} нед. · {{statusText}}</p>
       {{/each}}
+      </details>{{/if}}
+      <div class="rm-alchemy-workspace {{#if product}}{{#if showDetail}}is-detail{{/if}}{{/if}}">
+      <section class="rm-alchemy-list">
       <input type="search" data-craft-search aria-label="Поиск зелий" placeholder="Найти зелье" value="{{search}}">
       <div class="rm-alchemy-recipes" aria-label="Рецепты">
         {{#each allRecipes}}
@@ -41,7 +53,11 @@
           </button>
         {{/each}}
       </div>
+      <p class="rm-alchemy-empty">Зелья не найдены</p>
+      </section>
+      <section class="rm-alchemy-detail">
       {{#if product}}
+        <button type="button" data-craft-back>← К рецептам</button>
         <h3>{{product.name}}</h3>
         {{#if aspectNeeds}}<div class="rm-alchemy-aspects" aria-label="Доступно и требуется">
           {{#each aspectNeeds}}<span>{{name}} {{available}}/{{required}}</span>{{/each}}
@@ -98,7 +114,11 @@
         {{#if errors}}
           <ul class="rm-alchemy-error" role="status">{{#each errors}}<li>{{message}}</li>{{/each}}</ul>
         {{/if}}
+      {{else}}
+        <p class="rm-alchemy-placeholder">Выберите зелье, чтобы увидеть рецепт и расход.</p>
       {{/if}}
+      </section>
+      </div>
     {{/if}}
   {{/if}}
 </section>

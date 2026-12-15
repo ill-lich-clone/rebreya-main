@@ -1,3 +1,4 @@
+import { buildSandChildFeatureAutomation } from "./sand-child-features.js?v=1.6.13";
 import {
   CLASS_FEATURES_COMPENDIUM_LABEL,
   CLASS_FEATURES_COMPENDIUM_NAME,
@@ -35,7 +36,7 @@ import {
   CRAFTSMAN_CONSTRUCT_FEATURE_ID,
   buildCraftsmanConstructSummonAutomation
 } from "./craftsman-construct-definitions.js";
-import { buildSlug } from "./item-classification.js?v=1.5.29";
+import { buildSlug } from "./item-classification.js?v=1.6.29";
 import { renderDescriptionMarkdown } from "./markdown-description.js";
 import { getManagedIconProjection, syncFlaggedManagedDocuments } from "./managed-compendium-sync.js?v=1.4.330";
 import {
@@ -2808,9 +2809,12 @@ function createDominanceManeuverAutomation(feature, classIdentifier) {
   const activityId = stableHashId(`${classIdentifier}:${feature.featureId}:dominance-maneuver`, "activity");
   const description = cleanString(feature.description, feature.name);
   const fighterAutomation = getFighterManeuverAutomation(feature.name, classIdentifier);
-  const targetsCreature = Boolean(fighterAutomation.extraDamage || fighterAutomation.status);
+  const swap = fighterAutomation.key === "подмена";
+  const targetsCreature = swap || Boolean(fighterAutomation.extraDamage || fighterAutomation.status);
   const explicitActivation = {
+    "подмена": "special",
     "атака с маневром": "special",
+    "провоцирующая атака": "special",
     "удар командующего": "special",
     "опрокидывающая атака": "special",
     "быстрый бросок": "bonus"
@@ -2871,8 +2875,8 @@ function createDominanceManeuverAutomation(feature, classIdentifier) {
           }
         },
         range: {
-          value: null,
-          units: targetsCreature ? "" : "self",
+          value: swap ? 5 : null,
+          units: swap ? "ft" : targetsCreature ? "" : "self",
           special: "",
           override: false
         },
@@ -2887,7 +2891,7 @@ function createDominanceManeuverAutomation(feature, classIdentifier) {
             units: ""
           },
           affects: {
-            count: "",
+            count: swap ? "1" : "",
             type: targetsCreature ? "creature" : "self",
             choice: false,
             special: ""
@@ -3496,6 +3500,8 @@ function createFighterMultiattackAutomation(feature, classIdentifier) {
 }
 
 function createFeatureAutomation(feature, classIdentifier) {
+  const sandChild = buildSandChildFeatureAutomation(feature);
+  if (sandChild) return sandChild;
   if (feature.featureId === CRAFTSMAN_CONSTRUCT_FEATURE_ID) {
     return buildCraftsmanConstructSummonAutomation(feature);
   }

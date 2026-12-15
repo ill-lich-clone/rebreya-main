@@ -28,6 +28,8 @@
 
 Data flow: source MIDI hit → ReactionFilter/snapshot → exact Token native choose → shared managed session → original native use → native effect/slots → existing ledger sync. При КД 10 только итоги 10–14 предлагают «Щит»; равенство новой КД сохраняет попадание.
 
+Локальный Midi-QOL 14.6.8+rebreya.1 в `doReactions(targetRef, triggerTokenUuid, triggeringRoll, triggerType, options?)` создаёт личное уведомление только при включённом `showReactionChatMessage` и выключенной либо отсутствующей Ребрее. Вызов `requestReactions()` и карточка очереди остаются в штатном пути. Проверка выполняет `doReactions()` из установленного bundle.
+
 Для Midi-QOL 14.6.8 отдельный [патч](../tools/local-module-patches/2026-11-15-midi-disconnect/README.md) охватывает лексические таймеры, отключение при реакциях и изолирует результат спасброска потерявшей связь цели. `MidiQOL.extendReactionTimeout(request)` продлевает ожидание при поданном выборе, а проверка уже вычисленного forced AC сохраняет нативные условия. `MidiReactionAdapter` использует обе возможности при наличии патча.
 
 Focused tests: `tests/midi-reaction-adapter.test.mjs`, `tests/shield-reaction-hooks.test.mjs`; соседние contracts — `tests/managed-reaction-session.test.mjs`, `tests/reaction-chat-lifecycle.test.mjs`.

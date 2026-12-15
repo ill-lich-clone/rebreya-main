@@ -1,0 +1,63 @@
+.rm-economy-shell .rm-panel.rm-filters-panel {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--rm-surface-panel);
+  box-shadow: 0 6px 14px rgb(0 0 0 / .3);
+}
+.rm-economy-shell .rm-economy-dashboard { grid-template-columns: minmax(0, 1fr) 284px; align-items: start; }
+.rm-economy-dashboard .rm-panel--list { min-width: 0; }
+.rm-city-table-scroll { max-height: 60vh; overflow: auto; }
+.rm-city-table thead { position: sticky; top: 0; z-index: 1; background: var(--rm-surface-2); }
+.rm-city-table th .rm-link-button { color: var(--rm-accent-strong); }
+.rm-city-layout--trade [data-trader-search] { background: var(--rm-surface-input); color: var(--rm-text-primary); }
+.rm-economy-dashboard .rm-city-table { overflow: visible; margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.rm-city-table :is(th,td) { padding: 7px 6px; text-align: right; white-space: nowrap; }
+.rm-city-table thead th { color: var(--rm-accent-strong); }
+.rm-city-table th:first-child { text-align: left; min-width: 155px; white-space: normal; }
+.rm-city-table .rm-link-button { text-align: left; padding: 0; height: auto; white-space: normal; }
+.rm-city-table small { display: block; color: var(--rm-text-secondary); font-weight: normal; }
+.rm-city-table tbody tr:hover { background: var(--rm-surface-row-hover); }
+.rm-economy-dashboard .rm-city-audit { display: block; }
+.rm-city-audit summary { color: var(--rm-accent-strong); cursor: pointer; }
+@media (max-width: 1130px) {
+  .rm-economy-shell .rm-economy-dashboard { grid-template-columns: minmax(0,1fr); }
+}
+.rm-shop-info summary { color: var(--rm-accent-strong); cursor: pointer; }
+.rm-city-layout--trade [data-trader-search] { margin-bottom: 10px; }
+.rm-city-layout--trade .rm-trader-list { gap: 5px; }
+.rm-city-layout--trade [data-trader-text] { padding: 8px 12px; gap: 12px; border-radius: 5px; }
+.rm-city-layout--trade [data-trader-text][hidden] { display: none; }
+.rm-city-layout--trade .rm-trader-card__portrait { width: 36px; height: 36px; flex-basis: 36px; }
+.rm-city-layout--trade .rm-trader-card__main p { display: inline; margin: 0; }
+.rm-city-layout--trade .rm-trader-card__main p + p::before { content: " · "; }
+.rm-city-layout--trade .rm-trader-card__main { display: block; }
+.rm-city-layout--trade .rm-trader-card__main strong { display: block; }
+@media (min-width: 1000px) {
+  .rm-city-layout--trade [data-trader-text] { grid-template-columns: minmax(0, 1.4fr) minmax(330px, 1fr); align-items: center; }
+  .rm-city-layout--trade .rm-trader-card :is(.rm-trader-card__head,.rm-trader-card__footer) { align-items: center; gap: 6px; flex-wrap: nowrap; }
+  .rm-city-layout--trade .rm-trader-card__identity { flex: 1; }
+}
+.rebreya-lootgen-app .window-content > .rm-lootgen-shell:has(.rm-lootgen-controls) {
+  height: 100%;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  align-content: stretch;
+}
+.rm-lootgen-shell .rm-lootgen-workbench:has(.rm-lootgen-controls) { min-height: 0; align-items: stretch; }
+.rm-lootgen-workbench .rm-lootgen-controls {
+  position: static;
+  min-height: 0;
+  grid-template-rows: auto minmax(0,1fr) auto;
+  gap: 10px;
+}
+.rm-lootgen-controls .rm-app-section-heading { display: flex; align-items: center; justify-content: space-between; }
+.rm-lootgen-controls .rm-app-section-heading h3 { margin: 0; font-size: 17px; }
+.rm-lootgen-controls .rm-app-section-heading button { width: auto; flex: none; white-space: nowrap; padding-inline: 8px; }
+.rm-lootgen-scroll { display: grid; gap: 14px; overflow: auto; align-content: start; padding: 2px 6px 2px 2px; }
+.rm-lootgen-templates { display: grid; align-items: center; grid-template-columns: minmax(0,1fr) auto auto; gap: 4px; }
+.rm-lootgen-templates .rm-button { padding-inline: 8px; }
+.rm-lootgen-templates select { min-width: 0; padding-inline: 6px 20px; }
+.rm-lootgen-templates [data-action="lootgen-apply-template"] i { display: none; }
+.rm-lootgen-footer { display: grid; gap: 6px; border-top: 1px solid var(--rm-border-strong); padding-top: 10px; }
+.rm-lootgen-controls + .rm-lootgen-result-panel { min-height: 0; overflow: auto; align-content: start; }

@@ -3,7 +3,7 @@ import { collectionValues, escapeFoundryHtml, finiteNumber as toNumber } from ".
 import { isAvailableD20BonusEffect } from "./d20-bonus-roll.js";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import { sha256Hex } from "../shared/sha256.js?v=1.4.268";
-import { cardDamageRolls, cardHitEvidence, flushCardDamage, usageCardData } from "../integrations/midi-usage-card.js";
+import { cardDamageRolls, cardHitEvidence, flushCardDamage, usageCardData } from "../integrations/midi-usage-card.js?v=1.5.61";
 import { BARDIC_INSPIRATION_GRANT_COMMAND, BLADE_FLOURISH_COMMAND, BLADE_FLOURISH_SPEED_COMMAND, isValidBardicInspirationGrant, isValidBladeFlourishRequest, isValidBladeFlourishSpeedRequest } from "../infrastructure/foundry/bardic-inspiration-command.js?v=1.5.56";
 
 export const LAARU_BARDIC_INSPIRATION_SOURCE_UUID = "Compendium.laaru-dnd5-hw.classfeatures.Item.hpLNiGq7y67d2EHA";

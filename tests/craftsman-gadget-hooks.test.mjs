@@ -175,10 +175,13 @@ test("live module composition root constructs and registers Craftsman gadget aut
   assert.match(source, /this\.craftsmanGadgetService = new CraftsmanGadgetService\(this,/u);
   assert.match(source, /this\.craftsmanConstructorService = new CraftsmanConstructorService\(/u);
   assert.match(source, /this\.craftsmanConstructorService = new CraftsmanConstructorService\(\{[\s\S]*?isActiveGmClient: \(\) => isActiveGmClient\(globalThis\.game\)[\s\S]*?\}\);/u);
-  const constructPackSync = source.indexOf("await this.craftsmanConstructCompendium.sync()");
-  const classPackSync = source.indexOf("await this.classesCompendium.sync()", constructPackSync);
+  const groupSource = await readFile(new URL("../scripts/data/compendium-sync-groups.js", import.meta.url), "utf8");
+  const constructPackSync = groupSource.indexOf('id: "craftsman-construct"');
+  const classPackSync = groupSource.indexOf('id: "classes"');
   assert.ok(constructPackSync >= 0);
   assert.ok(classPackSync > constructPackSync);
+  assert.match(source, /"craftsman-construct": \(\) => this\.craftsmanConstructCompendium\.sync\(\{ syncWorldActor: false \}\)/u);
+  assert.match(source, /classes: \(\) => this\.classesCompendium\.sync\(\)/u);
   assert.match(source, /registerCraftsmanGadgetHooks\(moduleApi\)/u);
 });
 

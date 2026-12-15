@@ -51,3 +51,14 @@ test("custom DC card preserves selected healing tier and remaining world-time co
   const content=buildTreatWoundsChatContent(record,{worldTime:1600});
   assert.match(content,/Ступень лечения: Сл 15/);assert.match(content,/\+10/);assert.match(content,/50 мин/);
 });
+
+test("cost, timing and target are visible before the optional settings", async () => {
+  for (const kits of [[],[{name:"Набор",sourceName:"Группа",quantity:1}]]) {
+    const config = await promptTreatWounds({sourceName:"А",targetName:"Б",kits,tiers:[],canSetDc:true},{DialogV2:{wait:x=>x}});
+    assert.equal(config.position.width,500);
+    const [summary,extra] = config.content.split("<details");
+    assert.match(summary,/Б[\s\S]*10 минут[\s\S]*1 час[\s\S]*1 комплект/);
+    assert.equal(extra.startsWith(" open"), !kits.length);
+    assert.match(extra,/ignoreMissingKit[\s\S]*customDc/);
+  }
+});

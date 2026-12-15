@@ -1,0 +1,66 @@
+<section class="sr-body">
+  <header class="sr-summary">
+    <img src="{{img}}" alt="" width="58" height="58">
+    <div class="sr-owner">
+      <strong>{{owner}}</strong>
+      <span class="{{#unless ready}}sr-warn{{/unless}}"><i class="fa-solid {{#if ready}}fa-circle-check{{else}}fa-circle-info{{/if}}"></i> {{status}}</span>
+    </div>
+    <div class="sr-capacity">
+      <div>Вместимость <b>{{used}} из 5</b></div>
+      <div class="sr-meter" aria-hidden="true">{{#each capacity}}<span class="{{#if this}}filled{{/if}}"></span>{{/each}}</div>
+    </div>
+  </header>
+
+  <h3>В кольце</h3>
+  <div class="sr-stored">
+    {{#each entries}}
+      <div class="sr-row">
+        <div class="sr-spell" tabindex="0" data-description="stored" data-entry-id="{{id}}">
+          <img src="{{img}}" alt=""><strong>{{name}}</strong>
+        </div>
+        <span class="sr-level">{{level}} ур.</span>
+        <button type="button" data-action="cast" data-entry-id="{{id}}" {{#unless usable}}disabled{{/unless}}>
+          <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> Применить
+        </button>
+      </div>
+    {{else}}
+      <p class="sr-empty">Кольцо пусто. Выберите ячейку рядом с заклинанием в списке ниже.</p>
+    {{/each}}
+  </div>
+
+  <h3>Вложить заклинание</h3>
+  <div class="sr-search">
+    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+    <input type="text" autocomplete="off" placeholder="Поиск или перетаскивание заклинания с листа" aria-label="Поиск заклинания" value="{{query}}">
+    <button type="button" data-action="clear" aria-label="Очистить поиск" hidden><i class="fa-solid fa-xmark"></i></button>
+  </div>
+  <div class="sr-labels">
+    {{#if full}}<span class="sr-warn">Кольцо заполнено</span>{{else}}<span>Заклинание</span>{{/if}}
+    <span>Уровень ячейки · остаток</span>
+  </div>
+  <div class="sr-list">
+    {{#each spells}}
+      <div class="sr-row" data-spell-row="{{id}}" data-name="{{name}}">
+        <div class="sr-spell" tabindex="0" data-description="{{id}}">
+          <img src="{{img}}" alt=""><span><strong>{{name}}</strong><small>{{level}} уровень</small></span>
+        </div>
+        <div class="sr-slots">
+          {{#if full}}<small class="sr-warn">Не хватает места</small>{{/if}}
+          {{#each slots}}
+            <button type="button" class="sr-slot {{#if pact}}sr-pact{{/if}} {{#if overflow}}sr-over{{/if}}"
+                    data-action="store" data-spell-id="{{../id}}" data-slot="{{key}}"
+                    aria-label="{{../name}}, {{#if pact}}Магия договора{{else}}ячейка{{/if}} {{level}} ур., осталось {{value}}{{#if overflow}}, не поместится{{/if}}"
+                    title="{{#if overflow}}Не поместится. Потребуется подтверждение. {{/if}}{{#if pact}}Магия договора{{else}}Ячейка{{/if}} {{level}} ур. · Осталось {{value}}">
+              {{#if pact}}<i class="fa-solid fa-moon" aria-hidden="true"></i>{{/if}}<b>{{numeral}}</b><span>{{value}}</span>
+            </button>
+          {{/each}}
+        </div>
+      </div>
+    {{/each}}
+    <p class="sr-none sr-empty" hidden>{{#if spells}}Заклинание не найдено.{{else}}Нет доступных заклинаний с подходящей ячейкой 1–5-го уровня.{{/if}}</p>
+  </div>
+  <footer><i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+    {{#if full}}Примените сохранённое заклинание, чтобы освободить место.
+    {{else}}Нажмите на ячейку, чтобы потратить её и вложить заклинание.{{/if}}
+  </footer>
+</section>

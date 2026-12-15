@@ -4,7 +4,7 @@ import {
   applyDurabilityDamage,
   markDurabilityBroken,
   markDurabilityDestroyed
-} from "./durability-rules.js";
+} from "./durability-rules.js?v=1.4.195-storage-row-broken";
 import { storageObjectKind } from "./storage-object-kind.js?v=1.5.19";
 import { readStorageState } from "./storage-service.js?v=1.5.75";
 

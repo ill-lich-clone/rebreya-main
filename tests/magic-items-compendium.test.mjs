@@ -25,6 +25,19 @@ globalThis.CONST ??= {
 
 const magicItemsCompendium = await import("../scripts/data/magic-items-compendium.js");
 
+test("spell ring grants a free loading action even before attunement", () => {
+  const [item] = magicItemsCompendium.normalizeMagicItems(MAGIC_ITEMS.filter(i => i.id === "кольцо-хранения-заклинаний"));
+  const ring = magicItemsCompendium.createMagicItemData(item, new Map());
+  assert.equal(ring.system.attunement, "required");
+  const [charge] = Object.values(ring.system.activities);
+  assert.equal(charge.name, "Вложить заклинание");
+  assert.equal(charge.type, "utility");
+  assert.equal(charge.flags["rebreya-main"].magicItemRuntime.action, "store-spell");
+  assert.deepEqual(charge.consumption.targets, []);
+  assert.equal(charge.consumption.spellSlot, false);
+});
+
+
 test("Necklace of Fireballs is wondrous equipment with expendable beads", () => {
   const original = MAGIC_ITEMS.find(item => item.id === "ожерелье-огненных-шаров");
   const [item] = magicItemsCompendium.normalizeMagicItems([original]);
@@ -192,7 +205,7 @@ test("annotated common through rare items expose only approved automation", () =
   ]) {
     const armor = create(id);
     assert.deepEqual(armor.effects[0].changes.map(({ key, value }) => [key, value]), [
-      ["system.attributes.hp.bonuses.overall", `+${hp}`]
+      ["system.attributes.hp.tempmax", `+${hp}`]
     ], id);
     assert.equal(manifest.get(id).status, "partial", id);
   }
@@ -212,6 +225,54 @@ test("annotated common through rare items expose only approved automation", () =
     assert.deepEqual(activity.uses.recovery, [], id);
     assert.equal(manifest.get(id).status, "partial", id);
   }
+});
+
+test("fortifying armor refreshes only the managed effect on existing copies", async () => {
+  const { buildMagicItemAutomationProjection, buildEmbeddedMagicItemPatch } =
+    await import("../scripts/data/magic-item-embedded-sync.js");
+  const magicItemId = "укрепляющий-доспех-10";
+  const [item] = magicItemsCompendium.normalizeMagicItems(MAGIC_ITEMS.filter(row => row.id === magicItemId));
+  const packed = magicItemsCompendium.createMagicItemData(item, new Map());
+  const [current] = packed.effects;
+  const toNative = ({ changes, ...effect }) => ({
+    ...effect,
+    system: { ...effect.system, changes: changes.map(({ key, value, priority }) => ({
+      key, type: "add", value, priority, phase: "initial"
+    })) }
+  });
+  const packEffect = toNative(current);
+  const [change] = packEffect.system.changes;
+  const legacy = structuredClone(packEffect);
+  legacy.system.changes[0].key = "system.attributes.hp.bonuses.overall";
+  const custom = {
+    _id: "custom-effect",
+    system: { changes: [{ key: "system.attributes.ac.bonus", type: "add", value: 1 }] }
+  };
+  const owned = {
+    ...packed,
+    _id: "equipped-armor",
+    name: "Укрепляющий доспех +30 (Полулаты)",
+    effects: [custom, legacy],
+    system: { ...packed.system, equipped: true },
+    flags: { ...packed.flags, "rebreya-main": { ...packed.flags["rebreya-main"], signature: "old-catalog" } }
+  };
+  const projection = buildMagicItemAutomationProjection({ ...packed, effects: [packEffect] });
+  const resolution = { status: "resolved", magicItemId };
+  const patch = buildEmbeddedMagicItemPatch(owned, projection, resolution);
+
+  assert.equal(patch.status, "updated");
+  assert.deepEqual(patch.effectIdsToDelete, []);
+  assert.deepEqual(patch.update.effects, [custom, {
+    ...packEffect,
+    system: { ...packEffect.system, changes: [{ ...change, key: "system.attributes.hp.tempmax" }] }
+  }]);
+  const refreshed = { ...owned, ...patch.update, system: { ...owned.system, ...patch.update.system } };
+  assert.deepEqual(buildEmbeddedMagicItemPatch(refreshed, projection, resolution), { status: "unchanged" });
+
+  const manuallyCorrected = { ...refreshed, effects: [custom, {
+    ...legacy, system: { changes: [{ ...change, key: "system.attributes.hp.tempmax" }] }
+  }] };
+  assert.deepEqual(buildEmbeddedMagicItemPatch(manuallyCorrected, projection, resolution), { status: "unchanged" });
 });
 
 test("remaining uncommon and rare manual candidates expose their unambiguous actions", () => {
@@ -387,7 +448,7 @@ test("catalog gap report locks current coverage totals by rarity", () => {
     [
       { rarity: "Обычный", total: 102, full: 34, partial: 16, manual: 52, candidates: 21 },
       { rarity: "Необычный", total: 170, full: 70, partial: 52, manual: 48, candidates: 33 },
-      { rarity: "Редкий", total: 192, full: 66, partial: 63, manual: 63, candidates: 51 },
+      { rarity: "Редкий", total: 192, full: 66, partial: 64, manual: 62, candidates: 50 },
       { rarity: "Очень редкий", total: 124, full: 37, partial: 43, manual: 44, candidates: 33 },
       { rarity: "Легендарный", total: 82, full: 26, partial: 28, manual: 28, candidates: 27 },
       { rarity: "Артефакт", total: 1, full: 0, partial: 0, manual: 1, candidates: 1 },

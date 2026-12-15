@@ -1,6 +1,6 @@
 import { registerExtendedDamageDice } from "./dnd5e-damage-dice.js?v=1.5.46";
 import { formatMagicAttunement } from "../shared/magic-attunement.js?v=1.5.21";
-import { registerMagicItemSpellbookHook } from "./magic-item-spellbook.js?v=1.5.47";
+import { registerMagicItemSpellbookHook } from "./magic-item-spellbook.js?v=1.6.50";
 import {
   DOWNTIME_COMPENDIUM_NAME,
   FEATS_COMPENDIUM_NAME,
@@ -22,10 +22,9 @@ import { bringAppToFront } from "../ui.js";
 import { bindAnchoredTooltips } from "../ui/anchored-overlay.js?v=1.4.392";
 import { createStableGearDocumentId } from "../data/gear-document-ids.js";
 import { bindSiteSyncPanel } from "./site-sync-panel.js";
-import { buildRebreyaArtisanToolConfig } from "../data/rebreya-tool-proficiencies.js";
+import { buildRebreyaArtisanToolConfig } from "../data/rebreya-tool-proficiencies.js?v=1.6.29";
 import { isJournalRecordItem } from "../data/journal-record-item.js?v=1.4.217-journal-record-items";
 import { REBREYA_AMMUNITION_SUBTYPES } from "../data/ammunition-types.js";
-import { openStorageJournalViewer } from "../ui/storage-journal-viewer.js?v=1.4.221-journal-readonly-dialog";
 import {
   WEAPON_PROPERTY_GLOSSARY,
   getWeaponPropertyGlossaryEntry
@@ -37,7 +36,7 @@ import {
   mapSlotGroupToHeroDollSlots,
   normalizeHeroDollSlotGroup,
   normalizeHeroDollSlots
-} from "../data/item-classification.js?v=1.5.29";
+} from "../data/item-classification.js?v=1.6.29";
 import {
   bindUniversalBeltSheet,
   registerUniversalBeltItemContextHook
@@ -49,7 +48,7 @@ import {
   hideInstalledUpgradeInventoryRows,
   isItemUpgradeHostItem,
   registerItemUpgradeFilterHook
-} from "./item-upgrade-sheet.js?v=1.5.23";
+} from "./item-upgrade-sheet.js?v=1.6.9";
 import {
   buildHeldItemEquipMenuActions,
   buildHeldItemReleaseHandUpdate,
@@ -2384,7 +2383,8 @@ function ensureHeroDollTabDefinition(CharacterActorSheet, { characterTabs = true
       template: MODIFICATION_TEMPLATE,
       templates: [
         "systems/dnd5e/templates/inventory/inventory.hbs",
-        "systems/dnd5e/templates/inventory/activity.hbs"
+        "systems/dnd5e/templates/inventory/activity.hbs",
+        "systems/dnd5e/templates/inventory/columns/controls.hbs"
       ],
       scrollable: [""]
     },
@@ -2475,8 +2475,7 @@ function patchHeroDollPartContext(CharacterActorSheet, moduleApi, { characterTab
     if (!characterTabs && partId !== HERO_DOLL_TAB_ID) {
       return originalPreparePartContext.call(this, partId, context, options);
     }
-    const preparedPartId = partId === MODIFICATION_TAB_ID ? "inventory" : partId;
-    const prepared = await originalPreparePartContext.call(this, preparedPartId, context, options);
+    const prepared = await originalPreparePartContext.call(this, partId, context, options);
     const preparedWithFeatGroups = partId === "features"
       ? await splitRebreyaFeatSectionsInContext(prepared)
       : prepared;
@@ -2491,19 +2490,42 @@ function patchHeroDollPartContext(CharacterActorSheet, moduleApi, { characterTab
     if (partId === MODIFICATION_TAB_ID) {
       const tab = buildModificationTabState(this);
       const modification = moduleApi.implantService.getActorSnapshot(this.actor);
-      const implantIds = new Set(modification.entries.map((entry) => entry.itemId));
-      const sections = (preparedWithFeatGroups.sections ?? [])
-        .map((section) => ({
-          ...section,
-          items: (section.items ?? []).filter((item) => implantIds.has(item?.id))
-        }))
-        .filter((section) => section.items.length > 0);
+      const Inventory = customElements.get(prepared.elements.inventory);
+      const columns = Inventory.mapColumns(["controls"]);
+      const entriesById = new Map(modification.entries.map((entry) => [entry.itemId, entry]));
+      const sections = [
+        ["Установленные", "Нет установленных имплантов", modification.installedEntries],
+        ["В запасе", "Нет имплантов в запасе", modification.availableEntries]
+      ].map(([label, emptyLabel, entries]) => {
+        const items = entries.map(({ itemId }) => this.actor.items.get(itemId)).filter(Boolean);
+        return { label: items.length ? label : emptyLabel, items, columns };
+      });
+      const itemContext = {};
+      for (const { items } of sections) {
+        for (const item of items) {
+          const native = prepared.itemContext?.[item.id];
+          const entry = entriesById.get(item.id);
+          const reason = entry?.unavailableReason
+            || (entry?.compatibility.requiresUnion && !entry.united ? entry.compatibility.label : "");
+          const subtitle = [entry?.copyLabel, reason].filter(Boolean).join(" · ");
+          const isExpanded = this.expandedSections?.get(`items.${item.id}`) === true;
+          itemContext[item.id] = {
+            ...native,
+            clickAction: "view",
+            columns: null,
+            subtitle: subtitle ? escapeHtml(subtitle) : null,
+            isExpanded,
+            expanded: isExpanded ? native?.expanded ?? await item.getChatData({ secrets: item.isOwner }) : undefined
+          };
+        }
+      }
       return {
         ...preparedWithFeatGroups,
         tab,
         modificationTab: tab,
         modification,
         sections,
+        itemContext,
         showCurrency: false,
         listControls: null
       };
@@ -6402,6 +6424,37 @@ export function upsertOwnedMagicAttunement(root, item) {
   section.prepend(line);
 }
 
+export function bindAlchemyCraftingAction(root, item, moduleApi) {
+  if (item?.type !== "tool" || !moduleApi?.openAlchemyCraftingApp || root.querySelector("[data-alchemy-crafting]")) return;
+  const canOpen = () => {
+    const actor = item.actor;
+    if (actor?.type !== "character" || !actor.isOwner || !actor.id || resolveAlchemyToolRank(item) == null) return false;
+    try {
+      return moduleApi.groupContextService.resolveReferenceForCurrentUser().members.some(member => member.id === actor.id);
+    } catch {
+      return false;
+    }
+  };
+  if (!canOpen()) return;
+  const button = root.ownerDocument.createElement("button");
+  button.type = "button";
+  button.dataset.alchemyCrafting = "true";
+  button.className = "rm-alchemy-extraction-action";
+  button.textContent = "Алхимия";
+  button.addEventListener("click", async () => {
+    if (button.disabled) return;
+    if (!canOpen()) {
+      globalThis.ui?.notifications?.warn?.("Проверьте инструменты и состав текущей группы.");
+      return;
+    }
+    button.disabled = true;
+    try { await moduleApi.openAlchemyCraftingApp({ actorId: item.actor.id }); }
+    catch (error) { globalThis.ui?.notifications?.warn?.(error.message); }
+    finally { button.disabled = false; }
+  });
+  (root.querySelector(".sheet-header") ?? root).prepend(button);
+}
+
 function bindItemSheetEnhancements(root, app, moduleApi = null) {
   const item = getItemFromSheetApp(app);
   if (!item) {
@@ -6420,6 +6473,7 @@ function bindItemSheetEnhancements(root, app, moduleApi = null) {
   upsertWeaponAttackTraitsField(root, app);
   bindWeaponPropertyGlossary(root);
   bindItemUpgradeSheet(root, app, moduleApi, {openContextMenu:openHeldItemContextMenu});
+  bindAlchemyCraftingAction(root, item, moduleApi);
   void bindAlchemyExtractionAction(root, item, moduleApi).catch((error) => {
     console.error(`${MODULE_ID} | Failed to bind plant extraction action.`, error);
   });
@@ -6447,7 +6501,7 @@ function resolveActorItem(actor, itemId) {
 export function bindJournalRecordInventoryLinks(root, {
   actor,
   moduleApi,
-  openViewer = openStorageJournalViewer
+  openViewer
 } = {}) {
   if (!root?.querySelectorAll || !actor || typeof moduleApi?.readJournalRecord !== "function") {
     return;
@@ -6469,7 +6523,8 @@ export function bindJournalRecordInventoryLinks(root, {
       event.stopImmediatePropagation();
       try {
         const snapshot = await moduleApi.readJournalRecord(item.uuid);
-        await openViewer(snapshot);
+        const view = openViewer ?? (await import("../ui/storage-journal-viewer.js?v=1.4.221-journal-readonly-dialog")).openStorageJournalViewer;
+        await view(snapshot);
       }
       catch (error) {
         console.error(`${MODULE_ID} | Failed to open journal record item.`, error);
@@ -7741,4 +7796,5 @@ export function registerDnd5eSheetExtensions(moduleApi) {
     }
   });
 }
+import { resolveAlchemyToolRank } from "../data/alchemy-crafting-rules.js?v=1.5.72";
 import { bindAlchemyExtractionAction } from "../ui/alchemy-extraction-dialog.js";

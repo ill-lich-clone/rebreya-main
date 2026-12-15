@@ -1,5 +1,5 @@
 import { MATERIALS_COMPENDIUM_NAME, MODULE_ID } from "../constants.js";
-import { createDnd5eItemData } from "./materials-compendium.js?v=1.5.72";
+import { createDnd5eItemData } from "./materials-compendium.js?v=1.6.22";
 import { TOP_DOWN_ITEM_TEXTURES } from "./top-down-item-texture-catalog.js?v=1.4.322";
 import { canonicalCatalogId } from "../shared/canonical-catalog-id.js";
 

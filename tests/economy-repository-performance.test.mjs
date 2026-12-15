@@ -62,10 +62,12 @@ test("concurrent cold readers share one dataset load and one model", async (t) =
   const readers = Array.from({ length: 6 }, () => repository.load());
   gate.resolve();
   const models = await Promise.all(readers);
-  assert.equal(paths.length, 9);
+  assert.equal(paths.length, 10);
+  assert.equal(new Set(paths).size, 10);
+  assert.equal(paths.filter((path) => path.endsWith("/craft-tool-ranks.json")).length, 1);
   assert.ok(models.every(model => model === repository.model));
   await repository.reload();
-  assert.equal(paths.length, 18);
+  assert.equal(paths.length, 20);
 });
 
 test("a forced reload supersedes an older load and failed loads can be retried", async (t) => {

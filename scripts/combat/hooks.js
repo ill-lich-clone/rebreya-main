@@ -1,4 +1,6 @@
 import { MODULE_ID } from "../constants.js";
+import { isSpellRing, prepareRingUse } from "../data/spell-storing-ring.js?v=1.6.50";
+import { startSteelWind } from "./renna-steel-wind.js?v=1.6.48";
 import { canUseCraftedPotion } from "../data/alchemy-crafting-rules.js?v=1.5.72";
 import { hasGroupedCombatPhases } from "../integrations/grouped-combat-effects.js?v=1.5.87";
 import { getActiveGm, isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
@@ -6,8 +8,11 @@ import { registerGrappleHooks } from "./grapple-hooks.js?v=1.5.81";
 import { expireV13ShieldAtTurnStart, normalizeAppliedShield } from "../data/shield-spell-item.js?v=1.5.102";
 import { ignoreProneFireDisadvantage } from "./prone-fire.js?v=1.5.61";
 import { canApplyFirearmTuning, allowMagicalFirearmTuning, startTuningForAreaFire } from "./firearm-tuning.js?v=1.5.61";
+import { applyHardySpiritHealing, prepareHardySpiritUse } from "./hardy-spirit.js?v=1.6.25";
+import { changesUserAccess } from "../infrastructure/foundry/user-access-change.js?v=1.6.25";
 
 const HOOKS_REGISTERED_KEY = `${MODULE_ID}.combatHooksRegistered`;
+const TOKEN_MOVEMENT_UPDATE_FIELDS = new Set(["_id", "_stats", "_movementHistory", "x", "y", "elevation", "rotation"]);
 const CHARACTER_SHEET_RENDER_HOOKS = Object.freeze([
   "renderActorSheet",
   "renderActorSheet5eCharacter2",
@@ -55,6 +60,94 @@ function combatTurnChangeDirection(previous = {}, current = {}) {
 }
 
 export function registerCombatHooks(moduleApi) {
+  Hooks.on("midi-qol.preTargetingV2", context => startSteelWind(context));
+  const sandChild = moduleApi?.sandChildService;
+  if (sandChild && globalThis.game?.system?.id === "dnd5e") {
+    const runSand = task => Promise.resolve(task).catch(error => console.error(`${MODULE_ID} | Sand Child automation failed.`, error));
+    Hooks.on("dnd5e.preUseActivity", (activity, usage, _dialog, message) => sandChild.prepareManifestation(activity, usage, message));
+    Hooks.on("dnd5e.postUseActivity", (activity, _usage, results) => { void runSand(sandChild.requestManifestation(activity, results)); });
+    Hooks.on("dnd5e.rollAttack", (rolls, { subject } = {}) => {
+      if (!rolls?.length || subject?.item?.type !== "weapon") return;
+      void runSand(sandChild.attackCompleted({ token: sandChild.tokenForActor(subject.actor), item: subject.item,
+        attackId: rolls[0], attackMode: rolls[0].options?.attackMode }));
+    });
+    Hooks.on("midi-qol.AttackRollComplete", workflow => {
+      if (!workflow?.attackRoll || workflow.item?.type !== "weapon") return;
+      void runSand(sandChild.attackCompleted({ token: workflow.token?.document ?? workflow.token ?? sandChild.tokenForActor(workflow.actor),
+        item: workflow.item, attackId: workflow.attackRoll, attackMode: workflow.attackRoll.options?.attackMode }));
+    });
+    Hooks.on("createItem", item => {
+      void runSand(sandChild.repairItem(item));
+      if (item.type === "equipment" && item.system?.equipped) void runSand(sandChild.reconcileActor(item.actor));
+    });
+    Hooks.on("updateItem", (item, changed) => {
+      if (item.type === "equipment" && (Object.hasOwn(changed.system ?? {}, "equipped") || Object.hasOwn(changed.system ?? {}, "type")
+        || Object.hasOwn(changed, "system.equipped") || Object.hasOwn(changed, "system.type.value"))) void runSand(sandChild.reconcileActor(item.actor));
+    });
+    for (const hook of ["createActiveEffect", "updateActiveEffect"]) Hooks.on(hook, (effect, changed) => {
+      if (effect.statuses?.size || changed?.statuses) void runSand(sandChild.reconcileActor(effect.actor ?? effect.parent));
+      void runSand(sandChild.observeManifestationEffect(effect));
+      if (effect.flags?.[MODULE_ID]?.sandChildManifestation) moduleApi.sandChildPlacement?.refreshTokenHud(effect.parent);
+    });
+    Hooks.on("deleteActiveEffect", effect => {
+      const state = effect.flags?.[MODULE_ID]?.sandChildManifestation;
+      if (!state) return;
+      moduleApi.sandChildPlacement?.close(state.tokenUuid);
+      moduleApi.sandChildPlacement?.refreshTokenHud(effect.parent);
+      void runSand(sandChild.observeManifestationEffect(effect));
+    });
+    const presentSandMovement = (token, user, observe) => {
+      const currentUser = globalThis.game?.user;
+      const localUser = user?.id === currentUser?.id;
+      if (!localUser && !sandChild.isActiveGM() && !token.actor?.testUserPermission?.(currentUser, "OWNER")) return;
+      const observation = observe();
+      moduleApi.sandChildPlacement?.closeStale();
+      void runSand(observation.then(opportunity => {
+        if (opportunity && localUser) return moduleApi.sandChildPlacement?.open(token, opportunity);
+      }));
+    };
+    const observeSandMovement = (token, movement, operation, user) => presentSandMovement(token, user,
+      () => sandChild.observeMovement(token, movement, user, operation));
+    Hooks.on("moveToken", observeSandMovement);
+    Hooks.on("updateToken", (token, changed, operation, userId) => {
+      if (Object.hasOwn(changed.flags?.[MODULE_ID] ?? {}, "sandChildCover")
+        || Object.hasOwn(changed, `flags.${MODULE_ID}.sandChildCover`)) moduleApi.sandChildPlacement?.refreshTokenHud(token.actor);
+      const recorded = Object.hasOwn(changed, "_movementHistory");
+      if (!recorded && !["x", "y", "width", "height", "elevation"].some(key => Object.hasOwn(changed, key))) return;
+      const native = token.movement;
+      const route = operation?._movement?.[token.id];
+      if (route && native?.id === route.id) {
+        if (native.state === "completed") observeSandMovement(token, native, operation, native.user);
+        return;
+      }
+      if (route?.pending?.waypoints?.length) return;
+      const game = globalThis.game;
+      const user = game?.users?.get?.(userId) ?? (game?.user?.id === userId ? game.user : null);
+      if (recorded && user && !operation?.isUndo && !operation?.isPaste) {
+        presentSandMovement(token, user, () => sandChild.observeRecordedMovement(token, user, operation ?? {}));
+        return;
+      }
+      void runSand(sandChild.forgetToken(token, { blockRecorded: true }));
+      moduleApi.sandChildPlacement?.closeStale();
+      void runSand(sandChild.reconcileCover(token));
+    });
+    Hooks.on("createToken", token => {
+      if (token.actorLink) void runSand(sandChild.reconcileActor(token.actor));
+    });
+    for (const event of ["createTile", "updateTile", "deleteTile"]) Hooks.on(event, tile => {
+      void runSand(sandChild.observeTile(tile, event === "deleteTile"));
+    });
+    Hooks.on("updateWorldTime", worldTime => {
+      moduleApi.sandChildPlacement?.closeStale();
+      void runSand(sandChild.expireSand(worldTime));
+    });
+    Hooks.on("combatTurnChange", () => moduleApi.sandChildPlacement?.closeStale());
+    Hooks.on("canvasReady", canvas => { void runSand(sandChild.initializeScene(canvas?.scene ?? globalThis.canvas?.scene)); });
+    Hooks.on("deleteToken", token => {
+      moduleApi.sandChildPlacement?.close(token.uuid);
+      void runSand(sandChild.forgetToken(token, { removed: true }));
+    });
+  }
   const hasStatusService = Boolean(moduleApi?.combatStatusService);
   const hasAttackService = Boolean(moduleApi?.combatAttackService);
   const hasRaceService = Boolean(moduleApi?.raceAutomationService);
@@ -87,6 +180,12 @@ export function registerCombatHooks(moduleApi) {
     return;
   }
   game[HOOKS_REGISTERED_KEY] = true;
+  if (game.system?.id === "dnd5e") {
+    Hooks.on("dnd5e.preUseActivity", prepareHardySpiritUse);
+    Hooks.on("dnd5e.postUseActivity", (activity, _usage, results) => {
+      void applyHardySpiritHealing(activity, results).catch(error => console.error(`${MODULE_ID} | Hardy Spirit healing failed.`, error));
+    });
+  }
 
   if (hasPaladinService) moduleApi.paladinAutomationService.registerMagistrateEffectIndex?.(Hooks);
 
@@ -247,6 +346,18 @@ export function registerCombatHooks(moduleApi) {
     for (const event of ["updateActor", "updateItem", "updateActiveEffect"]) {
       Hooks.on(event, (document, changed, options) => run(simpleUpgrades.handleChanged(document, options, changed)));
     }
+    Hooks.on("createToken", token => run(simpleUpgrades.handleWeaponModLightTokenChange?.(token)));
+    Hooks.on("updateToken", (token, changed = {}) => {
+      const ownerChanged = Object.hasOwn(changed, "actorId") || Object.hasOwn(changed, "actorLink");
+      if (ownerChanged) return run(simpleUpgrades.handleWeaponModLightTokenChange?.(token, { ownerChanged }));
+      if (["x", "y", "rotation", "elevation", "width", "height", "shape"].some(key => Object.hasOwn(changed, key))) {
+        return run(simpleUpgrades.moveWeaponModLights?.(token));
+      }
+    });
+    Hooks.on("deleteToken", token => run(simpleUpgrades.handleWeaponModLightTokenChange?.(token, { deleted: true })));
+    for (const event of ["userConnected", "updateUser"]) {
+      Hooks.on(event, () => simpleUpgrades.invalidateWeaponModLightsOnAuthorityLoss?.());
+    }
   }
 
   if (curseUpgrades) {
@@ -287,6 +398,14 @@ export function registerCombatHooks(moduleApi) {
   }
 
   if (hasMagicItemsCompendium) {
+    Hooks.on("dnd5e.preUseActivity", (activity, usage) => {
+      if (activity?.flags?.[MODULE_ID]?.magicItemRuntime?.action === "store-spell" && isSpellRing(activity.item)) {
+        void moduleApi.openSpellStoringRing(activity.item);
+        return false;
+      }
+      return prepareRingUse(activity, usage);
+    });
+    Hooks.on("dnd5e.preActivityConsumption", prepareRingUse);
     Hooks.on("dnd5e.preApplyDamage", (actor, amount, updates, options) => {
       return moduleApi.magicItemsCompendium.captureDnd5ePreApplyDamage?.(actor, amount, updates, options) ?? true;
     });
@@ -331,6 +450,15 @@ export function registerCombatHooks(moduleApi) {
     });
     Hooks.on("deleteItem", (item, options) => {
       service.handleItemChanged(item, options).catch(handleError);
+    });
+    Hooks.on("createActiveEffect", (effect, options) => {
+      service.handleActiveEffectChanged(effect, null, options).catch(handleError);
+    });
+    Hooks.on("updateActiveEffect", (effect, changed, options) => {
+      service.handleActiveEffectChanged(effect, changed, options).catch(handleError);
+    });
+    Hooks.on("deleteActiveEffect", (effect, options) => {
+      service.handleActiveEffectChanged(effect, null, options).catch(handleError);
     });
     Hooks.on("dnd5e.preUseActivity", (activity, usageConfig) => {
       try {
@@ -383,24 +511,27 @@ export function registerCombatHooks(moduleApi) {
     for (const hookName of ["createItem", "updateItem", "deleteItem"]) {
       Hooks.on(hookName, refreshParentActor);
     }
-    for (const hookName of ["createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
+    for (const hookName of ["createActiveEffect", "deleteActiveEffect"]) {
       Hooks.on(hookName, refreshParentActor);
     }
+    Hooks.on("updateActiveEffect", (effect, changed) => {
+      const actor = parentActor(effect);
+      if (actor) index.refreshActor(actor, { effect, changed });
+    });
     Hooks.on("createToken", (tokenDocument) => {
       index.refreshToken(tokenDocument);
-      simpleUpgrades?.requestSync?.(tokenDocument?.actor,"token-light")?.catch(error=>console.error(`${MODULE_ID} | Weapon mod light sync failed.`,error));
     });
-    Hooks.on("updateToken", (tokenDocument,changed,options) => {
-      index.refreshToken(tokenDocument);
+    Hooks.on("updateToken", (tokenDocument,changed = {},options) => {
+      if (Object.keys(changed).some(key => !TOKEN_MOVEMENT_UPDATE_FIELDS.has(key))) index.refreshToken(tokenDocument);
       moduleApi.combatAttackService?.noteChargeMovement?.(tokenDocument, changed);
       moduleApi.combatAttackService?.handleWeaponModTokenMove?.(tokenDocument,changed,options)?.catch(error=>console.error(`${MODULE_ID} | Weapon mod movement failed.`,error));
-      if(["x","y","rotation","elevation","actorId","actorLink"].some(key=>Object.hasOwn(changed??{},key)))simpleUpgrades?.requestSync?.(tokenDocument?.actor,"token-light")?.catch(error=>console.error(`${MODULE_ID} | Weapon mod light sync failed.`,error));
     });
     Hooks.on("deleteToken", (tokenDocument) => {
       index.removeToken(tokenDocument?.uuid ?? tokenDocument?.document?.uuid ?? tokenDocument?.id);
-      simpleUpgrades?.requestSync?.(tokenDocument?.actor,"token-light")?.catch(error=>console.error(`${MODULE_ID} | Weapon mod light sync failed.`,error));
     });
-    Hooks.on("updateUser", () => index.rebuildScene(globalThis.canvas?.scene));
+    Hooks.on("updateUser", (_user, changes) => {
+      if (changesUserAccess(changes)) index.rebuildScene(globalThis.canvas?.scene);
+    });
   }
 
   const clearCombatReaction = (combat, combatant) => moduleApi.combatAttackService?.handleReactionCombatEnd?.(combat, combatant);
@@ -590,12 +721,20 @@ export function registerCombatHooks(moduleApi) {
     });
 
     Hooks.on("updateActor", (actor, changed) => {
+      if (changed && Object.keys(changed).some(key =>
+        key === "ownership" || key === "==ownership" || key === "-=ownership" || key.startsWith("ownership.")
+      )) {
+        moduleApi.combatStatusService.handleActorOwnershipUpdate?.(actor).catch((error) => {
+          console.error(`${MODULE_ID} | Failed to reconcile frightened effects after ownership change.`, error);
+        });
+      }
       moduleApi.combatStatusService.handleActorHpUpdate(actor, changed).catch((error) => {
         console.error(`${MODULE_ID} | Failed to handle actor HP update for status sync.`, error);
       });
     });
 
     Hooks.on("renderTokenHUD", (app, html) => {
+      moduleApi.sandChildPlacement?.bindTokenHud(app, html);
       moduleApi.combatStatusService.bindTokenHud(app, html).catch((error) => {
         console.error(`${MODULE_ID} | Failed to bind token HUD status interactions.`, error);
       });
@@ -917,6 +1056,10 @@ export function registerCombatHooks(moduleApi) {
         console.error(`${MODULE_ID} | Failed to apply damage roll automation.`, error);
         return true;
       }
+    });
+
+    Hooks.on("dnd5e.preApplyDamage", (actor, amount, updates, options) => {
+      moduleApi.combatAttackService.captureMidiDeadlyDamage?.(actor, amount, updates, options);
     });
 
     Hooks.on("dnd5e.applyDamage", (actor, amount, options) => {

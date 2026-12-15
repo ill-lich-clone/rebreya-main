@@ -231,6 +231,7 @@ export class CalendarTransitionCoordinator {
     refreshGlobalEvents = null,
     resetTraderMonth = null,
     processDayCycles = null,
+    replayNoSupplyDayCycles = false,
     refreshApps = null,
     refreshSmallTime = null,
     activityProcessor = null,
@@ -256,6 +257,7 @@ export class CalendarTransitionCoordinator {
     this.refreshGlobalEvents = typeof refreshGlobalEvents === "function" ? refreshGlobalEvents : null;
     this.resetTraderMonth = typeof resetTraderMonth === "function" ? resetTraderMonth : null;
     this.processDayCycles = typeof processDayCycles === "function" ? processDayCycles : null;
+    this.replayNoSupplyDayCycles = replayNoSupplyDayCycles === true;
     this.refreshApps = typeof refreshApps === "function" ? refreshApps : null;
     this.refreshSmallTime = typeof refreshSmallTime === "function" ? refreshSmallTime : null;
     this.activityProcessor = typeof activityProcessor === "function" ? activityProcessor : null;
@@ -424,6 +426,7 @@ export class CalendarTransitionCoordinator {
         executionUserId,
         name: "dayCycles",
         stageRunId: externalStageRunId,
+        replaySafe: this.replayNoSupplyDayCycles && !(normalizedOptions.processSupplies && normalizedOptions.consumeSupplies),
         callback: this.processDayCycles
           ? (executionContext) => this.processDayCycles(preview.crossedDates.length, {
             ...options,
@@ -432,6 +435,11 @@ export class CalendarTransitionCoordinator {
             consumeSupplies: normalizedOptions.processSupplies && normalizedOptions.consumeSupplies,
             applyEnergy: normalizedOptions.applyEnergy,
             ...executionContext,
+            crossedDates: preview.crossedDates,
+            processedDowntime: downtime.map(({isoDate, status, result}) => ({
+              isoDate, status,
+              slots: [...(result?.processed ?? []), ...(result?.skipped ?? []).filter((slot) => slot.status === "processed")]
+            })),
             operationId: `${transitionId}:day-cycles`
           })
           : null
@@ -774,7 +782,7 @@ export class CalendarTransitionCoordinator {
     this.#assertExecutionContext(groupId, executionUserId);
   }
 
-  async #runExternalStage({ groupId, transitionId, executionUserId = "", name, stageRunId = "", callback }) {
+  async #runExternalStage({ groupId, transitionId, executionUserId = "", name, stageRunId = "", replaySafe = false, callback }) {
     this.#assertExecutionContext(groupId, executionUserId);
     if (!callback) {
       return this.#skipStage(groupId, transitionId, name, executionUserId);
@@ -782,11 +790,18 @@ export class CalendarTransitionCoordinator {
 
     const currentEntry = this.#readTransitionEntry(groupId, transitionId);
     const currentStage = asObject(currentEntry?.stages?.[name]);
-    if (["completed", "skipped", "reconciliation-required"].includes(currentStage.status)) {
+    if (["completed", "skipped"].includes(currentStage.status)
+      || (currentStage.status === "reconciliation-required" && !replaySafe)) {
       return { name, ...clone(currentStage) };
     }
     const runId = cleanText(stageRunId);
-    if (currentStage.status === "processing" && (!runId || cleanText(currentStage.runId) !== runId)) {
+    const abandoned = currentStage.status === "processing" && (!runId || cleanText(currentStage.runId) !== runId);
+    if (replaySafe && (abandoned || currentStage.status === "reconciliation-required")) {
+      await this.#mutateEntry(groupId, transitionId, (entry) => {
+        entry.stages[name] = {status:"processing",runId,startedAt:Number(currentStage.startedAt) || Date.now()};
+      }, executionUserId);
+    }
+    else if (abandoned) {
       const ambiguousStage = await this.#markExternalStageAmbiguous(
         groupId,
         transitionId,
@@ -796,7 +811,7 @@ export class CalendarTransitionCoordinator {
       );
       return { name, ...ambiguousStage };
     }
-    if (currentStage.status !== "processing") {
+    else if (currentStage.status !== "processing") {
       await this.#startExternalStages(
         groupId,
         transitionId,

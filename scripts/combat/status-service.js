@@ -1,5 +1,6 @@
-import { activeEffectChanges, comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js";
+import { activeEffectChanges, comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js?v=1.6.3";
 import { MODULE_ID } from "../constants.js";
+import { canManageActor } from "../infrastructure/foundry/actor-authority.js?v=1.6.52";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import {
   LEGACY_REBREYA_FRIGHTENED_STATUS_ID,
@@ -37,7 +38,10 @@ export function createDecayingDamageCounterClass(StatusCounter) {
     constructor(parent, data = {}) {
       super(parent, data);
       this.type = DECAYING_DAMAGE_COUNTER_TYPE;
-      this.dataSource = `flags.${MODULE_ID}.${DECAYING_DAMAGE_STACK_FLAG}`;
+      // StatusCounter 3.1 exposes an inherited getter instead of a writable field.
+      Object.defineProperty(this, "dataSource", {
+        configurable: true, value: `flags.${MODULE_ID}.${DECAYING_DAMAGE_STACK_FLAG}`
+      });
     }
 
     static get label() {
@@ -2287,7 +2291,7 @@ export class CombatStatusService {
     }
   }
 
-  async #syncFrightenedStatusEffects(actor, { sourceActor = null, excludeEffectIds = [], skipUpdateEffectIds = [] } = {}) {
+  async #syncFrightenedStatusEffects(actor, { automatic = false, sourceActor = null, excludeEffectIds = [], skipUpdateEffectIds = [] } = {}) {
     if (!(actor instanceof Actor)) {
       return false;
     }
@@ -2298,6 +2302,7 @@ export class CombatStatusService {
 
     const effects = this.#getFrightenedStatusEffects(actor);
     const sourceActorByEffectId = await this.#buildFrightenedSourceActorMap(effects);
+    if (automatic && !canManageActor(actor)) return false;
     const updates = buildFrightenedStatusSyncUpdates(effects, {
       actor,
       sourceActor,
@@ -2371,7 +2376,16 @@ export class CombatStatusService {
     });
   }
 
+  async handleActorOwnershipUpdate(actor) {
+    // An owner can lose permission while awaiting a frightened effect's origin.
+    // A GM's authority does not depend on actor ownership.
+    if (globalThis.game?.user?.isGM || !(actor instanceof Actor) || !canManageActor(actor)) return false;
+    return this.#syncFrightenedStatusEffects(actor, { automatic: true });
+  }
+
   async handleActiveEffectUpdate(effect) {
+    if (!(effect?.parent instanceof Actor) || !canManageActor(effect.parent)) return false;
+
     if (this.#isManagedEffectCanonicalizationInProgress(effect)) {
       return false;
     }
@@ -2390,7 +2404,7 @@ export class CombatStatusService {
     }
 
     if (managedStatusId === FRIGHTENED_STATUS_ID) {
-      return this.#syncFrightenedStatusEffects(effect.parent);
+      return this.#syncFrightenedStatusEffects(effect.parent, { automatic: true });
     }
 
     return this.#canonicalizeManagedStatusEffect(effect, managedStatusId);
@@ -2405,6 +2419,8 @@ export class CombatStatusService {
   }
 
   async handleActiveEffectCreated(effect) {
+    if (!(effect?.parent instanceof Actor) || !canManageActor(effect.parent)) return false;
+
     if (isDaeAutoCreatedStaticStatusEffect(effect, FRIGHTENED_STATUS_ID)) {
       return false;
     }
@@ -2421,7 +2437,9 @@ export class CombatStatusService {
     }
 
     if (managedStatusId === FRIGHTENED_STATUS_ID) {
-      return this.#syncFrightenedStatusEffects(effect.parent, shouldSkipCreatedEffect ? { skipUpdateEffectIds: [createdEffectId] } : {});
+      return this.#syncFrightenedStatusEffects(effect.parent, {
+        automatic: true, skipUpdateEffectIds: shouldSkipCreatedEffect ? [createdEffectId] : []
+      });
     }
 
     if (shouldSkipCreatedEffect) {
@@ -2432,6 +2450,8 @@ export class CombatStatusService {
   }
 
   async handleActiveEffectDeleted(effect) {
+    if (!(effect?.parent instanceof Actor) || !canManageActor(effect.parent)) return false;
+
     if (isDaeAutoCreatedStaticStatusEffect(effect, FRIGHTENED_STATUS_ID)) {
       return false;
     }
@@ -2443,7 +2463,7 @@ export class CombatStatusService {
     }
 
     if (managedStatusId === FRIGHTENED_STATUS_ID) {
-      return this.#syncFrightenedStatusEffects(effect.parent, { excludeEffectIds: [deletedEffectId] });
+      return this.#syncFrightenedStatusEffects(effect.parent, { automatic: true, excludeEffectIds: [deletedEffectId] });
     }
 
     return false;

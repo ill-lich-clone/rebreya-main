@@ -343,6 +343,10 @@ export class MaterialsCompendiumService {
         const flags = item.flags?.[MODULE_ID];
         const material = flags?.managed === true ? byId.get(flags.materialId) : null;
         if (!material || item.img !== getMaterialIcon(material)) continue;
+        if (!iconLookup) {
+          iconLookup = await buildNamedIconLookup(MATERIAL_ICON_SEARCH_PATHS);
+          if (!isActiveGmClient(game)) return updated;
+        }
         const img = resolveNamedIcon(material.name, iconLookup, "");
         if (!img || img === item.img) continue;
         await actor.updateEmbeddedDocuments("Item", [{ _id: item.id, img }]);
@@ -352,7 +356,7 @@ export class MaterialsCompendiumService {
     return updated;
   }
 
-  async sync(materials = []) {
+  async sync(materials = [], { syncPartyItems = true } = {}) {
     if (!game.user?.isGM || !isDnd5eWorld()) {
       return null;
     }
@@ -391,7 +395,7 @@ export class MaterialsCompendiumService {
         return data;
       }
     });
-    await this.syncPartyItemIcons(safeMaterials, iconLookup);
+    if (syncPartyItems) await this.syncPartyItemIcons(safeMaterials, iconLookup);
     return game.packs.get(PACK_ID) ?? pack;
   }
 

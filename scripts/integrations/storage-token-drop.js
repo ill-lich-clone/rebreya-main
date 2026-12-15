@@ -1,12 +1,12 @@
 import { MODULE_ID } from "../constants.js";
-import { preflightStorageAccess } from "../data/storage-access.js";
+import { preflightStorageAccess } from "../data/storage-access.js?v=1.4.197-door-trigger-target";
 import { parseStorageDepositDragData } from "../data/storage-deposit-source.js?v=1.5.91";
 import { isStorageActor } from "../data/storage-service.js?v=1.5.75";
-import { promptStorageTransferQuantity } from "../ui/storage-transfer-ui.js?v=1.4.377";
+import { promptStorageTransferQuantity } from "../ui/storage-transfer-ui.js?v=1.5.10";
 import {
   StorageTokenOverlayController,
   storageTokenViewportBounds
-} from "../ui/storage-token-overlay.js";
+} from "../ui/storage-token-overlay.js?v=1.4.197-door-trigger-target";
 
 const registeredHookObjects = new WeakSet();
 const patchedTokenPrototypes = new WeakSet();

@@ -6,13 +6,13 @@ import { applyFirearmTuning, startFirearmTuning, getFirearmTuningBonus } from ".
 import { isCombatActorActive, combatantsOf } from "./turn-group-rules.js?v=1.5.87";
 import { getFighterManeuverAutomation } from "../data/fighter-automation.js?v=1.5.70";
 import { getWeaponModAmmoConfiguration, readWeaponMods, weaponModProfileSignature } from "../data/weapon-mod-rules.js?v=1.5.23";
-import { resolveWeaponModActivity, getWeaponModGrenadeCandidate } from "../data/weapon-mod-activities.js?v=1.5.23";
+import { resolveWeaponModActivity, getWeaponModGrenadeCandidate } from "../data/weapon-mod-activities.js?v=1.5.95";
 import { evaluateWeaponModAttack, getWeaponModAimState, resolveWeaponModConditions, WEAPON_MOD_CONDITION_FIELDS, buildWeaponModTargetDecision, resolveWeaponModTargetConditions, WEAPON_MOD_TARGET_FIELDS, buildWeaponModScatterPlan, isValidWeaponModScatterDecision } from "../automation/weapon-mod-roll-modifiers.js?v=1.5.87";
 import { createStableGearDocumentId } from "../data/gear-document-ids.js";
 import { getActiveGm, isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import { MOUNTED_CHARGE_DAMAGE_COMMAND, isValidMountedToggle, isValidMountedChargeDamage } from "../infrastructure/foundry/mounted-charge-command.js?v=1.5.58";
 import { chargeMovement, mountedDamage } from "./mounted-charge-rules.js?v=1.5.58";
-import { measureStorageTokenDistance, storageTokenFootprintCenters, measureStorageGridDistance } from "../data/storage-access.js";
+import { measureStorageTokenDistance, storageTokenFootprintCenters, measureStorageGridDistance } from "../data/storage-access.js?v=1.4.197-door-trigger-target";
 import { inferRebreyaAmmunitionSubtype, inferRebreyaWeaponAmmunitionSubtype } from "../data/ammunition-types.js";
 import {
   hasActiveRepeatingShot,
@@ -20,7 +20,7 @@ import {
   isCompatibleAmmunition,
   resolveAmmunitionProfile
 } from "../data/ammunition-compatibility.js?v=1.5.31";
-import { getCharacterSizeRule } from "./size-automation-service.js?v=1.6.3";
+import { getCharacterSizeRule } from "./size-automation-service.js?v=1.6.52";
 import { getNaturalReachFeet } from "./natural-reach.js?v=1.5.70";
 import { calculateFlatDamageRatios } from "./curse-upgrade-damage.js?v=1.5.101";
 import { whirlwindActivityUpdates, isWhirlwindActivity, collectWhirlwindTargets, whirlwindHitTargets, whirlwindEffectTargets, markWhirlwindDamageRolls, applyWhirlwindDamage, registerWhirlwindNativeTargetOptions, routeWhirlwindConsumption } from "./whirlwind-attack.js?v=1.5.70";
@@ -930,6 +930,7 @@ export class CombatAttackService {
     this.moduleApi = moduleApi;
     this._activityAttackOutcomes = new Map();
     this._pendingDeadlyExecutions = new Map();
+    this._midiDeadlyDamage = new WeakMap();
     this._processedDeadlyWorkflowTargets = new Set();
     this._reactionTriggerSequence = 0;
     this._reactionTriggerContexts = new Map();
@@ -1072,7 +1073,8 @@ export class CombatAttackService {
     this._chargeTokenMoves.set(token.uuid, { turnKey, sequence });
     const movementId = token.movement?.id;
     if (movementId) this._chargeMovementIds.set(`${token.uuid}:${movementId}`, { turnKey, sequence });
-    const items = token.actor?.items?.contents ?? token.actor?.items ?? [];
+    const actor = token.actor;
+    const items = actor?.itemTypes ? actor.itemTypes.weapon ?? [] : actor?.items?.contents ?? actor?.items ?? [];
     if (!Array.from(items).some(item => item?.type === "weapon" && (item.system?.properties?.has?.("lchDash")
       || item.system?.properties?.includes?.("lchDash")))) return;
     if (!movementId) { this.chargeMovementRecords.delete(token.uuid); return; }
@@ -1790,13 +1792,14 @@ export class CombatAttackService {
     if (!isActiveGmClient(globalThis.game) || !["x", "y", "elevation"].some(key => Object.hasOwn(changed, key))) return;
     const actor = token?.actor;
     if (!actor?.uuid || !isCombatActorActive(globalThis.game?.combat, actor)) return;
-    await this.#clearWeaponModAim(actor, () => true);
+    await this.#clearWeaponModAim(actor, () => true, { weaponOnly: true });
   }
 
-  async #clearWeaponModAim(actor, shouldClear) {
+  async #clearWeaponModAim(actor, shouldClear, { weaponOnly = false } = {}) {
     await this.moduleApi.inventoryService?.mutationCoordinator.run(`inventory-organization:${actor.id}`, async () => {
       if (!isActiveGmClient(globalThis.game)) return;
-      for (const host of actor.items?.contents ?? []) {
+      const hosts = weaponOnly && actor.itemTypes ? actor.itemTypes.weapon ?? [] : actor.items?.contents ?? [];
+      for (const host of hosts) {
         const aim = host.getFlag?.(MODULE_ID, "weaponModAim");
         if (!aim || !shouldClear(aim)) continue;
         if (!isActiveGmClient(globalThis.game)) return;
@@ -1813,7 +1816,7 @@ export class CombatAttackService {
       index?.registerProvider?.(kind, ({ actor, token }) => {
         const item = this.#attackDefenceFeat(actor, identifier);
         return item ? [{ actorUuid: actor.uuid, tokenUuid: token.uuid, itemUuid: item.uuid }] : [];
-      });
+      }, { ignoresPassiveDuration: true });
     }
     const queue = this.moduleApi?.reactionQueueService;
     if (typeof queue?.registerType === "function") {
@@ -3846,6 +3849,11 @@ export class CombatAttackService {
     return true;
   }
 
+  #canUpdateDeadlyTarget(actor, user) {
+    const document = actor.token?.delta ?? actor;
+    return document.canUserModify?.(user, "update") ?? (user === game.user && actor.isOwner !== false);
+  }
+
   #applyDeadlyExecution(actor, deadlyValue, context = {}) {
     if (!(actor instanceof Actor)) {
       return false;
@@ -3863,6 +3871,10 @@ export class CombatAttackService {
 
     const currentHp = toNumber(foundry.utils.getProperty(actor, "system.attributes.hp.value"), NaN);
     if (!Number.isFinite(currentHp) || currentHp <= 0 || currentHp > deadly) {
+      return false;
+    }
+
+    if (!this.#canUpdateDeadlyTarget(actor, game.user)) {
       return false;
     }
 
@@ -5307,12 +5319,48 @@ export class CombatAttackService {
     return true;
   }
 
+  captureMidiDeadlyDamage(actor, amount, updates, options = {}) {
+    const midi = options?.midi;
+    if (!game.user?.isGM || midi?.applyDamage !== true || midi.isHit !== true || !midi.itemCardUuid) {
+      return;
+    }
+
+    this._midiDeadlyDamage.delete(options);
+    const hpBefore = actor?.system?.attributes?.hp?.value;
+    const hpAfter = updates?.["system.attributes.hp.value"];
+    if (amount > 0 && Number.isFinite(hpAfter) && hpAfter > 0 && hpBefore > hpAfter) {
+      this._midiDeadlyDamage.set(options, { actor, hpBefore });
+    }
+  }
+
+  #resolveMidiDeadlyItem(actor, damage, options) {
+    if (damage?.actor !== actor || actor.system?.attributes?.hp?.value >= damage.hpBefore) {
+      return null;
+    }
+
+    const card = options.origin;
+    const author = card?.author;
+    if (card?.uuid !== options.midi.itemCardUuid || !author || this.#canUpdateDeadlyTarget(actor, author)) {
+      return null;
+    }
+
+    const activity = card.getAssociatedActivity?.();
+    const source = activity?.item?.actor;
+    if (this.#isWeaponAttackActivity(activity) && source?.uuid === options.midi.sourceActorUuid
+      && source?.canUserModify?.(author, "update")) {
+      return activity.item;
+    }
+    return null;
+  }
+
   applyDnd5eApplyDamage(actor, amount, options = {}) {
     if (!(actor instanceof Actor)) {
       return true;
     }
 
     try {
+      const midiDamage = this._midiDeadlyDamage.get(options);
+      this._midiDeadlyDamage.delete(options);
       const safeAmount = toNumber(amount, 0);
       if (safeAmount <= 0) {
         return true;
@@ -5323,12 +5371,14 @@ export class CombatAttackService {
         ?? options?.sourceItemUuid
         ?? ""
       ).trim();
-      if (!sourceItemUuid) {
+      const sourceItem = sourceItemUuid
+        ? this.#resolveItemFromUuid(sourceItemUuid)
+        : this.#resolveMidiDeadlyItem(actor, midiDamage, options);
+      if (!sourceItemUuid && !sourceItem) {
         return true;
       }
 
       let deadly = 0;
-      const sourceItem = this.#resolveItemFromUuid(sourceItemUuid);
       if (isWeaponItem(sourceItem)) {
         const automation = this.#getLichAutomationState(sourceItem);
         deadly = Math.max(0, Math.floor(toNumber(automation.deadly, 0)));
@@ -6812,6 +6862,10 @@ export class CombatAttackService {
       || actor.uuid === attacker.actor?.uuid || !this.#attackDefenceFeat(actor, DEFENCE_FEATS[kind])
       || globalThis.MidiQOL?.checkIncapacitated?.(actor) || !this.canUseReaction(actor).canUse) return null;
 
+    const target = targets[0];
+    if (kind === INTERCEPTION_REACTION_KIND && target?.actor?.uuid !== actor.uuid
+      && (!token.disposition || target?.disposition !== token.disposition)) return null;
+
     const weapons = actor.items.contents.filter(item => isMeleeWeaponItem(item) && isEquippedItem(item) && getItemHeldHands(item).length > 0);
     const distance = to => this.#attackDefenceDistance(token, to);
     if (kind === SENTINEL_REACTION_KIND) {
@@ -6825,7 +6879,7 @@ export class CombatAttackService {
       return activities.length ? { actor, token, activities } : null;
     }
     const reach = Math.max(getNaturalReachFeet(actor), ...weapons.map(weapon => this.getMeleeReachFeet(weapon, { actor })));
-    if (!this.#hasInterceptionEquipment(actor, true) || distance(targets[0]) > reach
+    if (!this.#hasInterceptionEquipment(actor, true) || distance(target) > reach
       || globalThis.MidiQOL?.canSee?.(token.object ?? token, attacker.object ?? attacker) === false) return null;
     return { actor, token };
   }

@@ -1,3 +1,5 @@
+import { SPELL_RING_ID } from "./spell-storing-ring.js?v=1.6.50";
+
 const MODULE_ID = "rebreya-main";
 const DEFERRED_EMBEDDED_ITEM_NAMES = new Set([
   "особый кинжал телепортации",
@@ -532,7 +534,9 @@ function mergeActivities(existingActivities, projectedActivities) {
   const managed = {};
   for (const [id, projectedActivity] of Object.entries(projectedActivities)) {
     const signature = buildActivityMechanicalSignature(projectedActivity);
-    const equivalentEntry = [...unmanaged.entries()].find(([, activity]) => (
+    // A no-cost utility signature alone cannot identify the ring's loading action.
+    const isRingLoader = getModuleFlags(projectedActivity).magicItemRuntime?.action === "store-spell";
+    const equivalentEntry = !isRingLoader && [...unmanaged.entries()].find(([, activity]) => (
       buildActivityMechanicalSignature(activity) === signature
     ));
     let previousActivity = existingActivities[id];
@@ -590,6 +594,8 @@ export function buildEmbeddedMagicItemPatch(item, projection, resolution) {
   );
 
   const system = supportsActivities ? { activities } : {};
+  const requireAttunement = resolution.magicItemId === SPELL_RING_ID && itemSource.system?.attunement !== "required";
+  if (requireAttunement) system.attunement = "required";
   const armorProfile = resolution.armorProfile ?? projection?.armorProfile;
   const selectedGearId = getModuleFlags(itemSource).magicEquipmentGearId;
   const currentBase = cleanText(itemSource?.system?.type?.baseItem);
@@ -654,7 +660,7 @@ export function buildEmbeddedMagicItemPatch(item, projection, resolution) {
       : false
     : Object.hasOwn(system, "-=uses");
   const flagsChanged = !sameValue(flags, existingFlags);
-  if (!effectsChanged && !activitiesChanged && !usesChanged && !flagsChanged && !armorChanged && !migrateNecklace) {
+  if (!effectsChanged && !activitiesChanged && !usesChanged && !flagsChanged && !armorChanged && !migrateNecklace && !requireAttunement) {
     return { status: "unchanged" };
   }
 

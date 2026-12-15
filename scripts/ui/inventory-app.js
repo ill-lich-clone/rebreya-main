@@ -1,5 +1,6 @@
 import { planItemInstanceMutation } from "../data/item-instance-rules.js?v=1.4.379";
 import { ReputationPanel } from "./reputation-panel.js?v=1.4.251";
+import { InventoryCraftingView } from "./inventory-crafting-view.js?v=1.6.54";
 import { MODULE_ID } from "../constants.js";
 import { canViewItem } from "../infrastructure/foundry/item-source-resolver.js?v=1.4.377";
 import { getPlantExtractionData } from "../data/alchemy-extraction-service.js";
@@ -18,7 +19,7 @@ import {
 } from "../data/inventory-folder-tree.js?v=1.6.1";
 import { inventoryWeightToPounds } from "../data/inventory-weight.js?v=1.5.94";
 import { normalizeInventoryAcquisitionHistory } from "../data/inventory-acquisition-history.js?v=1.4.318";
-import { buildPartyInventoryItemDragData } from "../integrations/inventory-sync.js?v=1.6.1";
+import { buildPartyInventoryItemDragData } from "../integrations/inventory-sync.js?v=1.6.44";
 import { promptStorageTransferQuantity } from "./storage-transfer-ui.js?v=1.5.10";
 import {
   INVENTORY_INGRESS_RULE_FIELD_DEFINITIONS,
@@ -3505,6 +3506,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.inventoryContextCache = null;
     this.missingRootCloseScheduled = false;
     this.activeTab = "inventory";
+    this.compactHeader = true;
     this.search = "";
     this.typeFilter = "all";
     this.sortMode = "name";
@@ -3569,6 +3571,11 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.inventoryContextCache = null;
     this.inventorySearchRenderPending = false;
     return this.render({ force: true, preserveScroll });
+  }
+
+  get headerView() {
+    const canResizeHeader = !this.rootFolderId && ["inventory", "party", "craft", "calendar"].includes(this.activeTab);
+    return { canResizeHeader, compactHeader: canResizeHeader && this.compactHeader };
   }
 
   setActiveTab(tab, { render = true } = {}) {
@@ -5244,7 +5251,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
             workshopLabel: request.craftProject?.ownedWorkshop === true ? "Собственная" : "Городская"
           };
         });
-      const craftProjects = (craftSnapshot.projects ?? []).map((project) => {
+      const craftProjects = (craftSnapshot.projects ?? []).filter((project) => !project.queueOrder).map((project) => {
         const targetGold = Math.max(0, toNumber(project.targetGold, 0));
         const progressGold = Math.max(0, toNumber(project.progressGold, 0));
         const progressPercent = targetGold > 0
@@ -5294,6 +5301,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
           canEdit: false
         },
         activeTab: this.activeTab,
+        ...this.headerView,
         activeTabLabel: INVENTORY_TAB_LABELS[this.activeTab] ?? INVENTORY_TAB_LABELS.inventory,
         appDomId: this.id,
         search: this.search,
@@ -5363,6 +5371,8 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
           projects: craftProjects,
           projectCount: craftProjects.length,
           hasProjects: craftProjects.length > 0,
+          hasDowntime: craftPendingRequests.length > 0 || craftProjects.length > 0 || this.craftDowntimeOpen === true,
+          downtimeOpen: this.craftDowntimeOpen === true,
           hasQueue: false,
           hasCrafters: craftHasCrafters,
           queueDisabledReason: craftHasCrafters
@@ -5644,10 +5654,10 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
         expectedFromIsoDate,
         processDowntime: true,
         processSupplies,
-        processDailyCycles: processSupplies,
+        processDailyCycles: true,
         consumeSupplies: processSupplies,
         applyEnergy: processSupplies,
-        processCraft: processSupplies,
+        processCraft: true,
         refreshApps: false,
         reason: "calendar-ui"
       };
@@ -7065,6 +7075,15 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.renderListenersAbortController?.abort();
     this.renderListenersAbortController = new AbortController();
     const listenerOptions = { signal: this.renderListenersAbortController.signal };
+    const craftDowntime = element.querySelector(".rm-craft-downtime");
+    craftDowntime?.addEventListener("toggle", () => { this.craftDowntimeOpen = craftDowntime.open; }, listenerOptions);
+    const craftPanel = element.querySelector("[data-craft-order-panel]");
+    if (craftPanel && this.moduleApi.getCraftOrderOptions) {
+      this.craftingView ??= new InventoryCraftingView(this.moduleApi);
+      void this.craftingView.bind(craftPanel, listenerOptions).catch((error) => {
+        if (!listenerOptions.signal.aborted) craftPanel.textContent = error.message;
+      });
+    }
 
     element.querySelectorAll(".is-drop-target-ready").forEach((node) => {
       node.classList.remove("is-drop-target-ready");
@@ -7162,6 +7181,14 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
         await this.moduleApi.openInventoryApp({ newWindow: true });
       }, listenerOptions);
     });
+
+    if (context?.canResizeHeader) {
+      element.querySelector("[data-toggle-panorama]")?.addEventListener("click", ({ currentTarget }) => {
+        this.compactHeader = !this.compactHeader;
+        currentTarget.closest("header").toggleAttribute("data-compact", this.compactHeader);
+        currentTarget.setAttribute("aria-expanded", String(!this.compactHeader));
+      }, listenerOptions);
+    }
 
     element.querySelectorAll("[data-action='switch-tab']").forEach((button) => {
       button.addEventListener("click", (event) => {

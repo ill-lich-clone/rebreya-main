@@ -224,7 +224,8 @@ test("builtin dataset loader reads upgrade profiles and merges them into base ge
     ["gear.json", [baseProduct]],
     ["alchemy-products.json", []],
     ["implants.json", []],
-    ["upgrades.json", [upgradeProfile]]
+    ["upgrades.json", [upgradeProfile]],
+    ["craft-tool-ranks.json", []]
   ]);
   const originalGame = globalThis.game;
   const originalFetch = globalThis.fetch;
@@ -335,4 +336,22 @@ test("legacy dataset base path treats a missing alchemy catalog as an empty opti
     globalThis.game = originalGame;
     globalThis.fetch = originalFetch;
   }
+});
+
+test("ranked craft tools extend the authored catalog with stable family proficiency and prices", async () => {
+  const { getRebreyaArtisanToolByGearId } = await import("../scripts/data/rebreya-tool-proficiencies.js");
+  const gear = JSON.parse(await readFile(new URL("../data/gear.json", import.meta.url), "utf8"));
+  const ranks = JSON.parse(await readFile(new URL("../data/craft-tool-ranks.json", import.meta.url), "utf8"));
+  const expanded = importer.expandRankedTools(gear, ranks);
+  assert.equal(expanded.length, gear.length + 135);
+  const tools = expanded.filter((item) => item.craftToolFamily);
+  for (let rank = 0; rank <= 9; rank += 1) {
+    assert.equal(tools.filter((item) => item.rank === rank).length, 15);
+  }
+  const alchemy = tools.find((item) => item.craftToolFamily === "alchemy" && item.rank === 9);
+  assert.equal(alchemy.linkedTool, "Кузнеца");
+  assert.equal(alchemy.priceGoldEquivalent, 60000);
+  assert.equal(getRebreyaArtisanToolByGearId(alchemy.id).dnd5eId, "rebreyaAlchemy");
+  assert.equal(tools.find((item) => item.craftToolFamily === "alchemy" && item.rank === 0).priceGoldEquivalent, 50);
+  assert.deepEqual(importer.expandRankedTools(expanded, ranks), expanded);
 });

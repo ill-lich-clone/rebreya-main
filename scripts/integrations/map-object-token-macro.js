@@ -1,4 +1,4 @@
-import { normalizeMapObjectInput } from "../data/map-object-token-service.js";
+import { normalizeMapObjectInput } from "../data/map-object-token-service.js?v=1.4.97-map-object-token";
 
 const DEFAULT_INPUT = Object.freeze({
   name: normalizeMapObjectInput({}).name,

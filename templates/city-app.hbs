@@ -437,18 +437,20 @@
     {{#if tabs.isTraders}}
       <section class="rm-city-layout rm-city-layout--trade">
         <section class="rm-panel rm-panel--full">
-          <div class="rm-panel__header">
-            <h3>Лавки города</h3>
-          </div>
+          <details class="rm-shop-info">
+          <summary>Как формируется ассортимент</summary>
           <p class="rm-muted">Профильные лавки: {{profileShopSlotCount}} (формула: 1 + ранг города × 2). Отдельно доступны лавка материалов и лавка магических предметов. Все лавки используют текущие цены города, налоги государства и сохранённый ассортимент.</p>
+          </details>
         </section>
 
         <section class="rm-panel rm-panel--full">
           <div class="rm-panel__header"><h3>Список лавок</h3></div>
           {{#if traders.length}}
+            <input type="search" data-trader-search placeholder="Лавка, продавец или специализация" aria-label="Найти лавку">
+            <p data-trader-empty hidden role="status">Лавки не найдены</p>
             <div class="rm-trader-list">
               {{#each traders}}
-                <article class="rm-trader-card">
+                <article class="rm-trader-card" data-trader-text="{{name}} {{merchantName}} {{merchantRole}} {{shopSubtype}} {{roleLabel}}">
                   <div class="rm-trader-card__head">
                     <div class="rm-trader-card__identity">
                       <div class="rm-trader-card__portrait">
@@ -472,8 +474,12 @@
                   </div>
                   <div class="rm-trader-card__footer">
                     <div class="rm-trader-card__stats">
-                      <span class="rm-chip">{{totalDistinctItems}} видов</span>
-                      <span class="rm-chip">{{totalQuantity}} шт.</span>
+                      {{#if inventoryKnown}}
+                        <span class="rm-chip">{{totalDistinctItems}} видов</span>
+                        <span class="rm-chip">{{totalQuantity}} шт.</span>
+                      {{else}}
+                        <span class="rm-muted">Нет данных</span>
+                      {{/if}}
                       {{#if targetTraderValue}}
                         <span class="rm-chip">Лимит {{rmNum targetTraderValue precision=0}}</span>
                       {{/if}}

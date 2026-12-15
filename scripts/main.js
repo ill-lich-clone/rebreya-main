@@ -11,8 +11,8 @@ import { normalizeLootgenForm } from "./data/lootgen-generator.js?v=1.4.396";
 import { storageCoinRowDenomination } from "./data/storage-service.js?v=1.5.75";
 import { buildJournalRecordItemData } from "./data/journal-record-item.js?v=1.4.217-journal-record-items";
 // @rebreya-role canonical-composition-root
-import { LootgenSourceCatalog } from "./data/lootgen-source-catalog.js?v=1.5.23";
-import { MODULE_ID, MODULE_TITLE, SETTINGS_KEYS } from "./constants.js?v=1.4.397";
+import { LootgenSourceCatalog } from "./data/lootgen-source-catalog.js?v=1.6.9";
+import { MODULE_ID, MODULE_TITLE, SETTINGS_KEYS } from "./constants.js";
 import { escapeFoundryHtml } from "./shared/foundry-values.js";
 import { clearNamedIconCache } from "./data/compendium-utils.js?v=1.4.327";
 import {
@@ -21,28 +21,37 @@ import {
   prepareCompendiumBadgeImages
 } from "./data/icon-badge-build.js?v=1.4.330";
 import { setManagedIconProjection } from "./data/managed-compendium-sync.js?v=1.4.330";
-import { MaterialsCompendiumService } from "./data/materials-compendium.js?v=1.5.72";
+import { COMPENDIUM_SYNC_GROUPS } from "./data/compendium-sync-groups.js?v=1.6.29";
+import {
+  COMPENDIUM_CHECKPOINT_SETTING,
+  compendiumFingerprint,
+  syncChangedCompendia
+} from "./data/compendium-startup-sync.js?v=1.6.22";
+import { MaterialsCompendiumService } from "./data/materials-compendium.js?v=1.6.22";
 import { applyItemCompendiumBanners } from "./data/item-compendium-banners.js?v=1.5.95";
 import { syncHolyWeaponSpells } from "./data/holy-weapon-spell-item.js?v=1.5.95";
 import { registerHolyWeaponHooks } from "./integrations/holy-weapon-hooks.js?v=1.5.95";
-import { GearCompendiumService } from "./data/gear-compendium.js?v=1.5.95";
+import { GearCompendiumService } from "./data/gear-compendium.js?v=1.6.29";
 import { AlchemyCompendiumService } from "./data/alchemy-compendium.js?v=1.5.72";
 import { AlchemyCraftingService, registerAlchemyCraftingSettings } from "./data/alchemy-crafting-service.js?v=1.5.72";
 import { alchemyCraftCommand, registerAlchemyCraftingCommands } from "./application/alchemy-crafting-commands.js?v=1.5.71";
+import { registerCraftingCommands } from "./application/crafting-commands.js?v=1.6.31";
 import { AlchemyExtractionService } from "./data/alchemy-extraction-service.js";
 import { ALCHEMY_EXTRACTION_COMMAND, registerAlchemyExtractionCommands } from "./application/alchemy-extraction-commands.js";
 import { AlchemyReagentService, registerAlchemyReagentSettings } from "./data/alchemy-reagent-service.js?v=1.5.72";
 import { repairWorldAmmunitionCompatibility } from "./data/ammunition-compatibility.js?v=1.5.31";
 import { repairDfredsExhaustionIcons } from "./integrations/dfreds-exhaustion-icons.js?v=1.5.69";
-import { MagicItemsCompendiumService } from "./data/magic-items-compendium.js?v=1.5.105";
-import { FeatsCompendiumService } from "./data/feats-compendium.js?v=1.5.102";
+import { MagicItemsCompendiumService } from "./data/magic-items-compendium.js?v=1.6.50";
+import { openSpellStoringRing } from "./ui/spell-storing-ring.js?v=1.6.50";
+import { openCurseEater } from "./ui/curse-eater.js?v=1.6.51";
+import { FeatsCompendiumService, repairOwnedHardySpirit, syncOwnedHardySpirit } from "./data/feats-compendium.js?v=1.6.51";
 import { GlossaryCompendiumService } from "./data/glossary-compendium.js?v=1.4.330";
 import { BackgroundsCompendiumService } from "./data/backgrounds-compendium.js?v=1.4.330";
 import { StatesCompendiumService } from "./data/states-compendium.js?v=1.4.330";
 import { RacesCompendiumService } from "./data/races-compendium.js?v=1.4.330";
-import { ClassesCompendiumService } from "./data/classes-compendium.js?v=1.5.70";
-import { CraftsmanConstructCompendiumService } from "./data/craftsman-construct-compendium.js?v=1.4.330";
-import { TransportCompendiumService } from "./data/transport-compendium.js?v=1.5.61";
+import { ClassesCompendiumService } from "./data/classes-compendium.js?v=1.6.23";
+import { CraftsmanConstructCompendiumService } from "./data/craftsman-construct-compendium.js?v=1.6.22";
+import { TransportCompendiumService } from "./data/transport-compendium.js?v=1.6.22";
 import {
   TRANSPORT_IMPORT_COMMAND,
   TRANSPORT_SELECT_FUEL_COMMAND,
@@ -54,13 +63,13 @@ import {
 import { TransportFuelService } from "./data/transport-fuel-service.js?v=1.4.377";
 import { SpellsCompendiumService } from "./data/spells-compendium.js?v=1.5.102";
 import { ensureWorldShieldSpell } from "./data/shield-spell-item.js?v=1.5.102";
-import { ActionsCompendiumService } from "./data/actions-compendium.js?v=1.5.102";
+import { ActionsCompendiumService } from "./data/actions-compendium.js?v=1.6.22";
 import { DowntimeCompendiumService } from "./data/downtime-compendium.js?v=1.4.330";
 import { FeatChoiceAutomationService, registerFeatChoiceAutomationHooks } from "./automation/feat-choice-service.js";
-import { EconomyRepository } from "./data/repository.js?v=1.6.0";
-import { TraderService, normalizeTraderState } from "./data/trader-service.js?v=1.5.49";
+import { EconomyRepository } from "./data/repository.js?v=1.6.47";
+import { TraderService, normalizeTraderState } from "./data/trader-service.js?v=1.6.54";
 import { TradeTransactionService } from "./features/trading/trade-transaction-service.js";
-import { PurchaseBasketService } from "./features/trading/purchase-basket-service.js";
+import { PurchaseBasketService } from "./features/trading/purchase-basket-service.js?v=1.6.43";
 import {
   createTradeTransactionId,
   isValidTradeTransactionId
@@ -110,7 +119,7 @@ import {
   SOCKET_EVENT_INVENTORY_SOURCE_DEPLETION_RESULT,
   SOCKET_EVENT_INVENTORY_ITEM_ACTION_REQUEST,
   SOCKET_EVENT_INVENTORY_ITEM_ACTION_RESULT
-} from "./data/inventory-service.js?v=1.6.1";
+} from "./data/inventory-service.js?v=1.6.44";
 import {
   InventoryIngressRuleCompilerCache,
   normalizeInventoryIngressRule
@@ -126,26 +135,29 @@ import {
 import { DurabilityService } from "./data/durability-service.js?v=1.4.154-corpse-storage-broken-name";
 import { MapObjectTokenService } from "./data/map-object-token-service.js?v=1.4.97-map-object-token";
 import { HeroDollService, HERO_DOLL_ASSIGN_COMMAND, HERO_DOLL_NORMALIZE_COMMAND, HERO_DOLL_CLEAR_COMMAND, HERO_DOLL_PRESET_COMMAND, isValidHeroDollAssignPayload, isValidHeroDollPresetPayload } from "./data/hero-doll-service.js?v=1.5.105";
-import { ImplantService } from "./data/implant-service.js?v=1.5.88";
-import { CraftingService } from "./data/crafting-service.js?v=1.4.377";
+import { ImplantService } from "./data/implant-service.js?v=1.6.54";
+import { CraftingService } from "./data/crafting-service.js?v=1.6.32";
+import { ExpeditionCraftingService } from "./application/expedition-crafting.js?v=1.6.47";
+import { createBoardIntegration } from "./integrations/expedition-board.js?v=1.6.47";
 import { CraftDowntimeService } from "./data/craft-downtime-service.js?v=1.4.96-craft-calendar";
-import { ItemUpgradeService } from "./data/item-upgrade-service.js?v=1.5.98";
+import { ItemUpgradeService } from "./data/item-upgrade-service.js?v=1.6.9";
+import { SpikedTrimService, registerSpikedTrimHooks } from "./combat/spiked-trim-service.js?v=1.6.20";
 import { registerWeaponModCommands } from "./application/weapon-mod-mutation-commands.js?v=1.5.87";
-import { ItemUpgradeAutomationService } from "./automation/item-upgrade-automation-service.js?v=1.6.0";
+import { ItemUpgradeAutomationService } from "./automation/item-upgrade-automation-service.js?v=1.6.52";
 import { ReputationService } from "./application/reputation-service.js?v=1.4.251";
 import { DisarmService } from "./combat/disarm-service.js?v=1.4.384";
 import { TreatWoundsService } from "./application/treat-wounds-service.js?v=1.5.95";
 import { TreatWoundsDnd5eAdapter } from "./integrations/treat-wounds-dnd5e-adapter.js?v=1.5.16";
 import { TreatWoundsDocuments } from "./infrastructure/foundry/treat-wounds-documents.js?v=1.5.16";
 import { TREAT_WOUNDS_ACTIONS, isValidTreatWoundsPayload, authorizeTreatWoundsSender } from "./infrastructure/foundry/treat-wounds-command-contract.js?v=1.5.16";
-import { resolveTreatWoundsSelection, promptTreatWounds, buildTreatWoundsChatContent, bindTreatWoundsChat } from "./ui/treat-wounds-dialog.js?v=1.5.16";
+import { resolveTreatWoundsSelection, promptTreatWounds, buildTreatWoundsChatContent, bindTreatWoundsChat } from "./ui/treat-wounds-dialog.js?v=1.6.54";
 import { DisarmRollAdapter } from "./integrations/disarm-roll-adapter.js?v=1.4.384";
 import { DisarmDocuments } from "./infrastructure/foundry/disarm-documents.js?v=1.5.70";
 import { DISARM_ACTIONS, isValidDisarmPayload, authorizeDisarmSender } from "./infrastructure/foundry/disarm-command-contract.js?v=1.4.276";
 import { resolveDisarmSelection, promptDisarm, promptDisarmBaseline, buildDisarmChatContent, bindDisarmChat } from "./ui/disarm-dialog.js?v=1.4.281";
 import { REPUTATION_UPDATE_COMMAND, isValidReputationPayload, authorizeReputationUpdate } from "./infrastructure/foundry/reputation-command-contract.js?v=1.4.251";
 import { GROUP_CALENDAR_PATCH_COMMAND, CalendarService } from "./data/calendar-service.js?v=1.5.90";
-import { CalendarTransitionCoordinator } from "./data/calendar-transition-coordinator.js?v=1.4.377";
+import { CalendarTransitionCoordinator } from "./data/calendar-transition-coordinator.js?v=1.6.29";
 import { PrivilegedMutationGateway } from "./application/privileged-mutation-gateway.js?v=1.5.3";
 import {
   EXCLUSIVE_MUTATION_SCHEDULING,
@@ -232,7 +244,7 @@ import {
 import { GroupStateRepository } from "./infrastructure/foundry/group-state-repository.js?v=1.5.90";
 import { TraderStateRepository } from "./infrastructure/foundry/trader-state-repository.js";
 import { WorldSettingMutationRepository } from "./infrastructure/foundry/world-setting-mutation-repository.js";
-import { PurchaseBasketJournalRepository } from "./infrastructure/foundry/purchase-basket-journal-repository.js";
+import { PurchaseBasketJournalRepository } from "./infrastructure/foundry/purchase-basket-journal-repository.js?v=1.6.43";
 import { PurchaseBasketFoundryOperations } from "./infrastructure/foundry/purchase-basket-operations.js?v=1.5.97";
 import { getActiveGm, isActiveGmClient } from "./infrastructure/foundry/active-gm.js";
 import { SocketCommandBus } from "./infrastructure/foundry/socket-command-bus.js?v=1.5.3";
@@ -329,8 +341,11 @@ import {
   isValidStorageRestorePortablePayload,
   isValidStorageTokenCharacterPayload,
   storageCharacterTokenUuidForClaim
-} from "./data/storage-command-service.js?v=1.5.91";
-import { registerCombatHooks } from "./combat/hooks.js?v=1.6.5";
+} from "./data/storage-command-service.js?v=1.6.22";
+import { registerCombatHooks } from "./combat/hooks.js?v=1.6.52";
+import { SandChildService } from "./combat/sand-child-service.js?v=1.6.16";
+import { SandChildPlacement } from "./ui/sand-child-placement.js?v=1.6.16";
+import { registerSandChildCommands } from "./infrastructure/foundry/sand-child-command.js?v=1.6.16";
 import { GroupedCombatService } from "./application/grouped-combat-service.js?v=1.5.96";
 import { GroupedCombatRepository } from "./infrastructure/foundry/grouped-combat-repository.js?v=1.5.87";
 import { registerGroupedCombatCommands } from "./infrastructure/foundry/grouped-combat-command-contract.js?v=1.5.96";
@@ -338,23 +353,23 @@ import { createGroupedCombatEffects } from "./integrations/grouped-combat-effect
 import { registerGroupedCombatRuntime, runStartCombatMacro, runEndCombatTurnMacro } from "./integrations/grouped-combat-runtime.js?v=1.5.96";
 import { installDnd5eRoundRecoveryOptimization } from "./integrations/dnd5e-round-recovery.js?v=1.5.90";
 import { planRebreyaCombatAutomation } from "./combat/grouped-turn-automation.js?v=1.5.87";
-import { CombatAttackService } from "./combat/attack-service.js?v=1.6.5";
+import { CombatAttackService } from "./combat/attack-service.js?v=1.6.52";
 import { ImplantAutomationService } from "./combat/implant-automation-service.js?v=1.4.397";
-import { SizeAutomationService } from "./combat/size-automation-service.js?v=1.6.3";
+import { SizeAutomationService } from "./combat/size-automation-service.js?v=1.6.52";
 import { EquipmentSizeService } from "./application/equipment-size-service.js?v=1.6.4";
 import { registerEquipmentSizeCommands } from "./application/equipment-size-commands.js?v=1.4.393";
 import { runCreatureSizeMacro } from "./integrations/creature-size-macro.js?v=1.4.393";
 import { getHeldEquipmentWeapons, readEquipmentItemData } from "./integrations/equipment-size.js?v=1.4.393";
 import { buildEquipmentSizeUpdate, registerEquipmentSizeItemHooks } from "./integrations/equipment-size.js?v=1.4.393";
-import { ReactionCapabilityIndex } from "./combat/reaction-capability-index.js?v=1.5.102";
+import { ReactionCapabilityIndex } from "./combat/reaction-capability-index.js?v=1.6.52";
 import { ReactionQueueService } from "./combat/reaction-queue-service.js?v=1.6.0";
 import { MidiReactionAdapter } from "./integrations/midi-reaction-adapter.js?v=1.6.2";
 import { LongRestPipelineService } from "./rest/long-rest-pipeline-service.js";
-import { RuneKnightAutomationService } from "./combat/rune-knight-automation-service.js?v=1.5.102";
-import { CurseEaterAutomationService } from "./combat/curse-eater-automation-service.js?v=1.5.61";
+import { RuneKnightAutomationService } from "./combat/rune-knight-automation-service.js?v=1.6.52";
+import { CurseEaterAutomationService } from "./combat/curse-eater-automation-service.js?v=1.6.51";
 import { CurseUpgradeAutomationService } from "./combat/curse-upgrade-automation-service.js?v=1.5.101";
 import { registerCurseUpgradeSocketCommands } from "./integrations/curse-upgrade-socket.js?v=1.5.60";
-import { SpellAutomationService } from "./combat/spell-automation-service.js?v=1.5.61";
+import { SpellAutomationService } from "./combat/spell-automation-service.js?v=1.6.52";
 import { SpellAutomationRegistry } from "./combat/spell-automation-registry.js";
 import { SpellInstanceRuntime } from "./combat/spell-instance-runtime.js";
 import { SummonLifecycleRuntime } from "./combat/summon-lifecycle-runtime.js";
@@ -363,14 +378,15 @@ import { SpellInterceptionRuntime } from "./combat/spell-interception-runtime.js
 import { SpellAreaRuntime } from "./combat/spell-area-runtime.js";
 import { SpellAutomationHookBridge } from "./combat/spell-automation-hook-bridge.js";
 import { registerRadialStatusEffects } from "./combat/radial-status-effects.js";
-import { CombatStatusService, DECAYING_DAMAGE_OVERTIME_LABEL, registerCombatStatusConfig } from "./combat/status-service.js?v=1.5.61";
+import { CombatStatusService, DECAYING_DAMAGE_OVERTIME_LABEL, registerCombatStatusConfig } from "./combat/status-service.js?v=1.6.52";
 import { DecayingRecoveryService } from "./combat/decaying-recovery-service.js";
 import { bindDecayingRecoveryChat, publishDecayingRecoveryPrompt, requestRecoveryOnce, runDecayingRecoveryMacro } from "./integrations/decaying-recovery-ui.js";
 import { AlchemyBombRuntimeService } from "./combat/alchemy-bomb-runtime-service.js?v=1.5.59";
 import { AttackRollBoostService } from "./combat/attack-roll-boost-service.js?v=1.5.70";
 import { EnvironmentAutomationService } from "./combat/environment-automation-service.js?v=1.5.46";
 import { registerMechanusRollHooks } from "./cosmology/mechanus-rolls.js?v=1.4.140-mechanus-dnd5e-activity-repair";
-import { FighterAutomationService } from "./combat/fighter-automation-service.js?v=1.5.95";
+import { FighterAutomationService } from "./combat/fighter-automation-service.js?v=1.6.24";
+import { registerFighterMovementAction } from "./combat/fighter-movement-maneuvers.js?v=1.6.24";
 import { SorcererAutomationService } from "./combat/sorcerer-automation-service.js?v=1.6.3";
 import { ElementalAdeptAutomationService } from "./combat/elemental-adept-automation-service.js";
 import {
@@ -382,14 +398,15 @@ import { RogueAutomationService } from "./combat/rogue-automation-service.js?v=1
 import {
   PERFORMER_APPLY_RESULT_COMMAND,
   PerformerAutomationService
-} from "./combat/performer-automation-service.js?v=1.5.61";
+} from "./combat/performer-automation-service.js?v=1.6.51";
 import { BardicInspirationCompatService } from "./combat/bardic-inspiration-compat-service.js?v=1.5.60";
 import { registerBardicInspirationCommand, registerBladeFlourishCommand, registerBladeFlourishSpeedCommand } from "./infrastructure/foundry/bardic-inspiration-command.js?v=1.5.56";
 import { MOUNTED_TOGGLE_COMMAND, registerMountedToggleCommand, registerMountedChargeDamageCommand } from "./infrastructure/foundry/mounted-charge-command.js?v=1.5.58";
-import { registerClassCombatCommands } from "./infrastructure/foundry/class-combat-command.js?v=1.5.70";
+import { registerClassCombatCommands } from "./infrastructure/foundry/class-combat-command.js?v=1.6.23";
+import { registerEliasConcentrationCommand, registerEliasConcentrationHooks } from "./combat/elias-concentration.js?v=1.6.35";
 import { RaceAutomationService, SOCKET_EVENT_RACE_AUTOMATION } from "./combat/race-automation-service.js?v=1.5.70";
 import { GrappleAutomationService, GRAPPLE_LINK_FLAG, getTwistedLinkForToken } from "./combat/grapple-automation-service.js?v=1.5.81";
-import { GrappleMacroService } from "./combat/grapple-macro-service.js?v=1.5.95";
+import { GrappleMacroService } from "./combat/grapple-macro-service.js?v=1.6.51";
 import { GrapplePlacementPreview } from "./combat/grapple-placement-preview.js?v=1.5.59";
 import { getActorHandReservations } from "./integrations/held-items.js?v=1.5.29";
 import { CraftsmanGadgetService } from "./combat/craftsman-gadget-service.js?v=1.5.60";
@@ -402,13 +419,14 @@ import {
   refreshPlayerInventoryQuickButton,
   registerSceneControlsHook,
   unregisterExternalPanelTool
-} from "./hooks.js?v=1.5.71";
+} from "./hooks.js?v=1.6.38";
+import { installChatDurationFormatter } from "./integrations/chat-duration-formatter.js?v=1.6.38";
 import {
   extendDnd5eItemTypes,
   registerDnd5eSheetExtensions,
   registerRebreyaWeaponBaseItemsFromGearPack
-} from "./integrations/dnd5e-sheet-extensions.js?v=1.5.72";
-import { registerHeldShieldArmorClassPatch } from "./integrations/held-shield-ac.js?v=1.5.48";
+} from "./integrations/dnd5e-sheet-extensions.js?v=1.6.54";
+import { registerHeldShieldArmorClassPatch } from "./integrations/held-shield-ac.js?v=1.6.28";
 import { registerEquipmentBonusPatches } from "./integrations/equipment-bonuses.js?v=1.5.59";
 import { registerTravelMapHooks } from "./integrations/travel-map-hooks.js?v=1.4.141-auraeffects-inactive-scene";
 import {
@@ -416,12 +434,12 @@ import {
   reconcileBrokenEquippedArmor,
   reconcileNativeObjectDurability,
   registerDurabilityHooks
-} from "./integrations/durability-hooks.js?v=1.5.48";
+} from "./integrations/durability-hooks.js?v=1.6.28";
 import { patchEffectMacroCombatHooks } from "./integrations/effectmacro-compat.js";
 import { installCprLegendaryActionCompat } from "./integrations/cpr-legendary-compat.js?v=1.5.45";
 import { patchSmAirshipRenderSettingsHook } from "./integrations/sm-airship-compat.js";
 import { patchDnd5eTooltipRaceGuard, patchDnd5eInventoryResizeGuard } from "./integrations/dnd5e-tooltip-compat.js?v=1.5.21";
-import { registerInventorySyncHooks } from "./integrations/inventory-sync.js?v=1.6.1";
+import { registerInventorySyncHooks } from "./integrations/inventory-sync.js?v=1.6.44";
 import { RebreyaSiteService, createFoundrySettingsAdapter } from "./integrations/rebreya-site-service.js";
 import { SiteSpellsCompendiumService } from "./data/site-spells-compendium.js";
 import { RebreyaCharacterSync } from "./integrations/rebreya-character-sync.js";
@@ -434,17 +452,17 @@ import { refreshSmallTimeDateDisplay, registerSmallTimeIntegration, syncSmallTim
 import { registerRationFoodConversionHook } from "./integrations/ration-food-conversion.js";
 import { promptPurchasedMagicEquipment, registerMagicWeaponTemplateHook } from "./integrations/magic-weapon-template.js?v=1.5.97";
 import { registerStorageTokenHooks } from "./integrations/storage-token-hooks.js?v=1.5.68";
-import { getHarvestMaterialIcons, repairHarvestIcons } from "./data/creature-harvesting.js?v=1.5.75";
+import { getHarvestMaterialIcons, repairHarvestIcons } from "./data/creature-harvesting.js?v=1.6.22";
 import { renderHarvestChat } from "./integrations/creature-harvesting-chat.js?v=1.5.77";
 import { CREATURE_HARVEST_SETTING, CreatureHarvestRepository } from "./infrastructure/foundry/creature-harvest-repository.js?v=1.5.73";
 import { registerDoorTriggerHooks } from "./integrations/door-trigger-hooks.js?v=1.5.95";
 import { registerCraftsmanGadgetHooks } from "./integrations/craftsman-gadget-hooks.js?v=1.5.87";
 import { registerSpellAutomationHooks } from "./integrations/spell-automation-hooks.js?v=1.5.60";
-import { registerLongRestHooks } from "./integrations/long-rest-hooks.js?v=1.5.71";
+import { registerLongRestHooks } from "./integrations/long-rest-hooks.js?v=1.6.21";
 import {
   registerImplantDataModelPatch,
   registerImplantHooks
-} from "./integrations/implant-hooks.js?v=1.5.88";
+} from "./integrations/implant-hooks.js?v=1.6.21";
 import { registerImplantAutomationHooks } from "./integrations/implant-automation-hooks.js?v=1.5.87";
 import { registerCraftsmanGadgetSocketCommand } from "./integrations/craftsman-gadget-socket.js";
 import { registerSpellInstanceSocketCommand } from "./integrations/spell-instance-socket.js";
@@ -479,10 +497,9 @@ import {
   SOCKET_EVENT_SET_SETTING_RESULT,
   handleSettingsUpdateSocketResponse,
   registerSettings
-} from "./settings.js?v=1.5.90";
+} from "./settings.js?v=1.6.38";
 import { buildLootgenChatContent, buildLootgenStatusContent, registerLootgenChatHooks } from "./ui/lootgen-chat.js?v=1.5.69";
 import { bringAppToFront, notifyUser, registerHandlebarsHelpers, rerenderApp } from "./ui.js";
-import { promptDurabilityOutcome } from "./ui/durability-outcome-dialog.js";
 
 const SOCKET_CHANNEL = `module.${MODULE_ID}`;
 const SOCKET_EVENT_LOOTGEN_SHOW = "lootgen-show-result";
@@ -549,7 +566,7 @@ const LEGACY_WORLD_MUTATION_SOCKET_TYPES = new Set([
   SOCKET_EVENT_LOOTGEN_CLAIM_COINS
 ]);
 const MODULE_STYLE_PATH = `modules/${MODULE_ID}/styles/main.css`;
-const MODULE_STYLE_VERSION = "1.5.95";
+const MODULE_STYLE_VERSION = "1.6.32";
 const REBREYA_GROUPED_COMBAT_ENABLED = false; // Temporary native NEXT comparison.
 const SECONDS_PER_HOUR = 3600;
 const SECONDS_PER_DAY = 86400;
@@ -643,12 +660,18 @@ function registerDurabilitySettings() {
   });
 }
 
-function registerIconBadgeSettings() {
+function registerManagedCompendiumSettings() {
   game.settings.register(MODULE_ID, BADGE_BUILD_SETTING, {
     scope: "world",
     config: false,
     type: Object,
     default: { markers: {}, packs: {} }
+  });
+  game.settings.register(MODULE_ID, COMPENDIUM_CHECKPOINT_SETTING, {
+    scope: "world",
+    config: false,
+    type: Object,
+    default: {}
   });
 }
 
@@ -1615,6 +1638,8 @@ export class RebreyaMainModule {
     });
     this.inventoryRefreshActorIds = new Set();
     this.inventoryRefreshActorUuids = new Set();
+    this.inventoryRefreshSheetActorIds = new Set();
+    this.inventoryRefreshSheetActorUuids = new Set();
     this.inventoryRefreshGroupIds = new Set();
     this.inventoryRefreshHoldCount = 0;
     this.inventoryRefreshTimer = null;
@@ -1712,7 +1737,7 @@ export class RebreyaMainModule {
       confirm: async (preview) => {
         const moduleVersion = game.modules.get(MODULE_ID)?.version ?? "0";
         const { promptInventoryIngressConfirmation } = await import(
-          "./ui/inventory-app.js?v=1.6.1"
+          "./ui/inventory-app.js?v=1.6.54"
         );
         return promptInventoryIngressConfirmation(preview);
       }
@@ -1853,7 +1878,10 @@ export class RebreyaMainModule {
       isActiveGm: () => isActiveGmClient(globalThis.game),
       resolveUuid: (uuid) => globalThis.fromUuid?.(uuid)
     });
-    this.promptDurabilityOutcome = promptDurabilityOutcome;
+    this.promptDurabilityOutcome = async (options) => {
+      const { promptDurabilityOutcome } = await import("./ui/durability-outcome-dialog.js");
+      return promptDurabilityOutcome(options);
+    };
     this.durabilityOutcomeTasks = new Map();
     const disarmCapability = Object.freeze({});
     this.treatWoundsAdapter = new TreatWoundsDnd5eAdapter();
@@ -2044,11 +2072,13 @@ export class RebreyaMainModule {
     this.heroDollService = new HeroDollService(this);
     this.implantService = new ImplantService(this);
     this.craftingService = new CraftingService(this);
+    this.expeditionCrafting = new ExpeditionCraftingService(this);
     this.craftDowntimeService = new CraftDowntimeService({
       craftingService: this.craftingService,
       downtimeService: this.downtimeService
     });
     this.itemUpgradeService = new ItemUpgradeService(this);
+    this.spikedTrimService = new SpikedTrimService(this);
     this.itemUpgradeAutomationService = new ItemUpgradeAutomationService(this);
     this.calendarService = new CalendarService({
       groupContextService: this.groupContextService,
@@ -2066,6 +2096,7 @@ export class RebreyaMainModule {
         this.#applyTraderMonthlyReset(monthResetCount, reason, executionContext)
       ),
       processDayCycles: (days, options) => this.#runDayCycles(days, options),
+      replayNoSupplyDayCycles: true,
       refreshApps: (executionContext) => this.#refreshAppsByCalendarTransition(executionContext),
       refreshSmallTime: (executionContext) => this.#refreshSmallTimeByCalendarTransition(executionContext),
       activityProcessor: (slot, executionContext) => (
@@ -2087,6 +2118,7 @@ export class RebreyaMainModule {
     });
     this.runeKnightAutomationService = new RuneKnightAutomationService(this);
     this.curseEaterAutomationService = new CurseEaterAutomationService({
+      openWindow: item => this.openCurseEater(item),
       getUpgradeCatalog: async () => (await this.getModel()).gearById
     });
     this.curseUpgradeAutomationService = new CurseUpgradeAutomationService(this);
@@ -2132,6 +2164,8 @@ export class RebreyaMainModule {
     });
     this.implantAutomationService = new ImplantAutomationService(this);
     this.combatAttackService = new CombatAttackService(this);
+    this.sandChildService = new SandChildService({ gateway: this.privilegedMutationGateway });
+    this.sandChildPlacement = new SandChildPlacement(this.sandChildService);
     this.sizeAutomationService = new SizeAutomationService(this);
     this.equipmentSizeService = new EquipmentSizeService(this, { buildItemUpdate: buildEquipmentSizeUpdate,
       getHeldWeapons: getHeldEquipmentWeapons, readItemData: readEquipmentItemData });
@@ -2408,6 +2442,10 @@ export class RebreyaMainModule {
     }
   }
 
+  absorbSandFromSelection() {
+    return this.sandChildPlacement.absorbFromSelection();
+  }
+
   async toggleMounted() {
     try {
       const controlled = globalThis.canvas?.tokens?.controlled ?? [];
@@ -2542,6 +2580,8 @@ export class RebreyaMainModule {
   }
 
   #registerTypedSocketCommands() {
+    registerSandChildCommands(this.privilegedMutationGateway, this.sandChildService);
+    this.spikedTrimService.registerCommand(this.privilegedMutationGateway);
     registerAntagonizeCommand(this.privilegedMutationGateway);
     registerGroupedCombatCommands(this);
     registerWeaponModCommands(this,{register:(command,definition)=>this.privilegedMutationGateway.registerCommand(command,definition)});
@@ -2642,6 +2682,7 @@ export class RebreyaMainModule {
     registerAlchemyBombSocketCommand(this);
     registerAlchemyReagentSocketCommand(this.privilegedMutationGateway, this.alchemyReagentService);
     registerAlchemyCraftingCommands(this.privilegedMutationGateway, this.alchemyCraftingService);
+    registerCraftingCommands(this.privilegedMutationGateway, this.craftingService);
     registerAlchemyExtractionCommands(this.privilegedMutationGateway, this.alchemyExtractionService);
     registerTransportInstanceCommands(this.socketCommandBus, this.transportInstanceService);
     const authorizeGroup = (payload, { sender }) => this.#canSenderManageGroup(sender, payload.groupActorId);
@@ -3017,6 +3058,7 @@ export class RebreyaMainModule {
     registerMountedToggleCommand(this.socketCommandBus, this.combatAttackService);
     registerMountedChargeDamageCommand(this.socketCommandBus, this.combatAttackService);
     registerClassCombatCommands(this.socketCommandBus, this.fighterAutomationService, this.runeKnightAutomationService);
+    if (globalThis.game?.release?.generation >= 14 && globalThis.game.system?.id === "dnd5e") registerEliasConcentrationCommand(this.socketCommandBus);
     this.socketCommandBus.register(PERFORMER_APPLY_RESULT_COMMAND, {
       validate: isValidPerformerApplyResultPayload,
       authorize: (payload, { sender }) => traderActorIsOwnedByUser(
@@ -3538,7 +3580,8 @@ export class RebreyaMainModule {
   }
 
   listSceneActivityGroups(){
-    return this.groupContextService.getManagedGroupActors().filter(group=>this.#canSenderManageGroup(game.user,group.id))
+    const registeredGroupIds = this.groupStateRepository.readGroupIndex().groupActorIds;
+    return this.groupContextService.getManagedGroupActors().filter(group=>this.#canSenderManageGroup(game.user,group.id,registeredGroupIds))
       .map(group=>({id:group.id,name:group.name??"Группа"}));
   }
   async #getSceneActivityController(){
@@ -3573,7 +3616,7 @@ export class RebreyaMainModule {
     return this.sceneActivityService.getSnapshot({groupActorId:selected,viewer:game.user});
   }
 
-  #canSenderManageGroup(sender, groupActorId) {
+  #canSenderManageGroup(sender, groupActorId, registeredGroupIds) {
     const normalizedGroupActorId = String(groupActorId ?? "").trim();
     const groupActor = globalThis.game?.actors?.get?.(normalizedGroupActorId)
       ?? globalThis.game?.actors?.contents?.find?.((actor) => String(actor?.id) === normalizedGroupActorId)
@@ -3581,8 +3624,8 @@ export class RebreyaMainModule {
     if (!isManagedPartyGroup(groupActor)) {
       return false;
     }
-    const registry = this.groupContextService.getRegistry();
-    if (!registry.groupsById[normalizedGroupActorId]) {
+    const groupIds = registeredGroupIds ?? this.groupStateRepository.readGroupIndex().groupActorIds;
+    if (!groupIds.includes(normalizedGroupActorId)) {
       return false;
     }
     if (sender?.isGM) {
@@ -4846,148 +4889,162 @@ export class RebreyaMainModule {
     return true;
   }
 
-  async #syncManagedCompendia(model) {
-    if (isActiveGmClient(globalThis.game)) {
+  async #syncManagedCompendia(model, options = {}) {
+    const previous = this.managedCompendiumSync;
+    const operation = Promise.resolve(previous).catch(() => {}).then(
+      () => this.#runManagedCompendiumSync(model, options)
+    );
+    this.managedCompendiumSync = operation;
+    try {
+      await operation;
+    }
+    finally {
+      if (this.managedCompendiumSync === operation) this.managedCompendiumSync = null;
+    }
+  }
+
+  async #runManagedCompendiumSync(model, { force = false } = {}) {
+    const active = () => isActiveGmClient(globalThis.game) && game.system?.id === "dnd5e";
+    const alchemyAvailable = model.source?.alchemyProductsAvailable !== false;
+    const reportError = (label, error) => {
+      console.error(`${MODULE_ID} | Failed to sync ${label}.`, error);
+      ui.notifications?.warn(`Ребрея: не удалось синхронизировать ${label}.`);
+    };
+    const refreshWeaponBaseItems = async () => {
+      try { await registerRebreyaWeaponBaseItemsFromGearPack(); }
+      catch (error) { reportError("реестр базового оружия", error); }
+    };
+    if (!active()) {
+      await refreshWeaponBaseItems();
+      return;
+    }
+
+    if (active()) {
+      const [revisions, failedBadges] = await Promise.all([
+        this.#readCompendiumRevisions(),
+        this.#prepareCompendiumIcons(active)
+      ]);
+      const badges = game.settings.get(MODULE_ID, BADGE_BUILD_SETTING)?.packs ?? {};
+      const groups = COMPENDIUM_SYNC_GROUPS.filter(({ id }) => id !== "alchemy" || alchemyAvailable);
+      const publish = {
+        materials: () => this.materialsCompendium.sync(model.materials, { syncPartyItems: false }),
+        gear: () => this.gearCompendium.sync(model.gear),
+        alchemy: () => this.alchemyCompendium.sync(model.alchemyProducts),
+        spells: () => this.spellsCompendium.sync(),
+        "magic-items": () => this.magicItemsCompendium.sync(),
+        actions: () => this.actionsCompendium.sync({ syncWorldItems: false }),
+        glossary: () => this.glossaryCompendium.sync(),
+        feats: () => this.featsCompendium.sync(),
+        states: () => this.statesCompendium.sync(),
+        backgrounds: () => this.backgroundsCompendium.sync(),
+        races: () => this.racesCompendium.sync(),
+        transport: () => this.transportCompendium.sync(null, { syncWorldActors: false }),
+        "craftsman-construct": () => this.craftsmanConstructCompendium.sync({ syncWorldActor: false }),
+        classes: () => this.classesCompendium.sync(),
+        downtime: () => this.downtimeCompendium.sync()
+      };
+      let cacheCleared = false;
+      let weaponBaseItemsReady = false;
+      const ensureWeaponBaseItems = async () => {
+        if (weaponBaseItemsReady) return;
+        await refreshWeaponBaseItems();
+        weaponBaseItemsReady = true;
+      };
       try {
-        const response = await fetch(`modules/${MODULE_ID}/data/icon-badge-targets.json`, { cache: "no-store" });
-        if (!response.ok) throw new Error(`Icon badge target manifest returned HTTP ${response.status}`);
-        const manifest = await response.json();
-        const result = await prepareCompendiumBadgeImages({
-          game: globalThis.game,
-          manifest,
-          isActiveGm: () => isActiveGmClient(globalThis.game)
+        await syncChangedCompendia({
+          groups, force, isActive: active,
+          previous: game.settings.get(MODULE_ID, COMPENDIUM_CHECKPOINT_SETTING),
+          getIndex: async (id) => {
+            const pack = game.packs.get(id);
+            const index = await pack?.getIndex({ fields: ["_stats.modifiedTime", "folder"] });
+            return index?.contents ?? index?.values() ?? null;
+          },
+          sourceRevision: async (id, packs, { catalogs = [], liveAsset }) => {
+            const revision = revisions?.[id];
+            if (!revision || !failedBadges || packs.some((pack) => failedBadges.has(pack))) return null;
+            let override = null;
+            if (liveAsset) {
+              const response = await fetch(`modules/${MODULE_ID}/${liveAsset}`, { cache: "no-store" });
+              if (response.ok) override = await response.text();
+              else if (response.status !== 404) throw new Error(`Catalog override returned ${response.status}`);
+            }
+            return compendiumFingerprint([
+              revision, game.version, game.system.version,
+              catalogs.map((key) => model[key]),
+              packs.map((pack) => badges[pack]?.fingerprint ?? null), override
+            ]);
+          },
+          sync: async (id) => {
+            if (!cacheCleared) {
+              clearNamedIconCache();
+              this.traderService.invalidatePackCache();
+              cacheCleared = true;
+            }
+            if (id !== "materials" && id !== "gear") await ensureWeaponBaseItems();
+            return publish[id]();
+          },
+          save: (checkpoint) => game.settings.set(MODULE_ID, COMPENDIUM_CHECKPOINT_SETTING, checkpoint),
+          onError: reportError
         });
-        setManagedIconProjection(buildManagedIconProjection(manifest, result.images));
-        if (result.failures.length) {
-          console.warn(`${MODULE_ID} | Icon badge build failed for ${result.failures.length} compendiums.`, result.failures);
-          ui.notifications?.warn(`Не удалось собрать маркеры для ${result.failures.length} компендиумов Rebreya.`);
-        }
       }
       catch (error) {
-        console.error(`${MODULE_ID} | Failed to prepare compendium icon badges.`, error);
-        ui.notifications?.warn("Не удалось подготовить маркеры компендиумов Rebreya.");
+        reportError("контрольные точки компендиумов", error);
+      }
+      await ensureWeaponBaseItems();
+
+      const repairs = [
+        ["материалы в партийном инвентаре", () => this.materialsCompendium.syncPartyItemIcons(model.materials)],
+        ["алхимию у персонажей", async () => {
+          if (alchemyAvailable) await this.alchemyCompendium.syncOwnedPotionActivities(model.alchemyProducts);
+        }],
+        ["магические предметы у персонажей", () => this.magicItemsCompendium.syncOwnedMagicItems({
+          reportToConsole: false, syncCompendium: false
+        })],
+        ["мировые реакции", () => this.actionsCompendium.ensureWorldReactions()],
+        ["экземпляры транспорта", () => this.transportCompendium.syncWorldActors()],
+        ["Конструкт Ремесленника", () => this.craftsmanConstructCompendium.syncWorldActor()],
+        ["Крепкий дух", () => syncOwnedHardySpirit(game)],
+        ["Дитя Песков", () => this.sandChildService.initializeWorld()]
+      ];
+      for (const [label, reconcile] of repairs) {
+        if (!active()) break;
+        try { await reconcile(); }
+        catch (error) { reportError(label, error); }
       }
     }
-    clearNamedIconCache();
-    this.traderService.invalidatePackCache();
+  }
 
+  async #readCompendiumRevisions() {
     try {
-      await this.materialsCompendium.sync(model.materials);
+      const response = await fetch(`modules/${MODULE_ID}/data/compendium-revisions.json`, { cache: "no-store" });
+      if (!response.ok) throw new Error(`Compendium revisions returned HTTP ${response.status}`);
+      const manifest = await response.json();
+      if (manifest?.version !== 1) throw new Error("Unknown compendium revision format");
+      return manifest.revisions;
     }
     catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync materials compendium.`, error);
-      ui.notifications?.warn(game.i18n.localize("REBREYA_MAIN.Notifications.CompendiumSyncFailed"));
+      console.warn(`${MODULE_ID} | Compendium revisions unavailable. Using full reconciliation.`, error);
+      return null;
     }
+  }
 
+  async #prepareCompendiumIcons(active) {
     try {
-      await this.gearCompendium.sync(model.gear);
-      await registerRebreyaWeaponBaseItemsFromGearPack();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync gear compendium.`, error);
-      ui.notifications?.warn(game.i18n.localize("REBREYA_MAIN.Notifications.GearCompendiumSyncFailed"));
-    }
-
-    if (isActiveGmClient(globalThis.game)) {
-      try {
-        if (model.source?.alchemyProductsAvailable !== false) {
-          await this.alchemyCompendium.sync(model.alchemyProducts);
-          await this.alchemyCompendium.syncOwnedPotionActivities(model.alchemyProducts);
-        }
+      const response = await fetch(`modules/${MODULE_ID}/data/icon-badge-targets.json`, { cache: "no-store" });
+      if (!response.ok) throw new Error(`Icon badge target manifest returned HTTP ${response.status}`);
+      const manifest = await response.json();
+      const result = await prepareCompendiumBadgeImages({ game, manifest, isActiveGm: active });
+      setManagedIconProjection(buildManagedIconProjection(manifest, result.images));
+      if (result.failures.length) {
+        console.warn(`${MODULE_ID} | Icon badge build failed for ${result.failures.length} compendiums.`, result.failures);
+        ui.notifications?.warn(`Не удалось собрать маркеры для ${result.failures.length} компендиумов Rebreya.`);
       }
-      catch (error) {
-        console.error(`${MODULE_ID} | Failed to sync alchemy compendium.`, error);
-        ui.notifications?.warn("Не удалось синхронизировать компендиум алхимии Ребреи.");
-      }
-    }
-
-    try {
-      await this.spellsCompendium.sync();
+      return new Set(result.failures.map(({ packId }) => packId));
     }
     catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync spells compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум заклинаний Rebreya.");
-    }
-
-    try {
-      await this.magicItemsCompendium.syncOwnedMagicItems({ reportToConsole: false });
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync magic items compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум магических предметов.");
-    }
-
-    try {
-      await this.actionsCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync actions compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум действий.");
-    }
-
-    try {
-      await this.glossaryCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync glossary compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум терминов Rebreya.");
-    }
-
-    try {
-      await this.featsCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync feats compendium.`, error);
-      ui.notifications?.warn(game.i18n.localize("REBREYA_MAIN.Notifications.FeatsCompendiumSyncFailed"));
-    }
-
-    try {
-      await this.statesCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync states compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум государств.");
-    }
-
-    try {
-      await this.backgroundsCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync backgrounds compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум предысторий.");
-    }
-
-    try {
-      await this.racesCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync races compendium.`, error);
-      ui.notifications?.warn(game.i18n.localize("REBREYA_MAIN.Notifications.RacesCompendiumSyncFailed"));
-    }
-
-    try {
-      await this.transportCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync transport compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум транспорта Ребреи.");
-    }
-
-    try {
-      await this.craftsmanConstructCompendium.sync();
-      await this.classesCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync classes or Craftsman construct compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиумы классов, архетипов или Конструкта.");
-    }
-
-    try {
-      await this.downtimeCompendium.sync();
-    }
-    catch (error) {
-      console.error(`${MODULE_ID} | Failed to sync downtime compendium.`, error);
-      ui.notifications?.warn("Не удалось синхронизировать компендиум простоя.");
+      console.error(`${MODULE_ID} | Failed to prepare compendium icon badges.`, error);
+      ui.notifications?.warn("Не удалось подготовить маркеры компендиумов Rebreya.");
+      return null;
     }
   }
 
@@ -6381,7 +6438,7 @@ export class RebreyaMainModule {
         characterTokenUuid: safeCharacterTokenUuid
       });
     }
-    const { StorageApp } = await import("./ui/storage-app.js?v=1.6.1");
+    const { StorageApp } = await import("./ui/storage-app.js?v=1.6.22");
     const key = `${safeTokenUuid}:${configure ? "configure" : "open"}`;
     let app = this.storageApps.get(key);
     if (!app) {
@@ -7374,6 +7431,26 @@ export class RebreyaMainModule {
     return this.craftDowntimeService.getSnapshot(options);
   }
 
+  getCraftOrderOptions(options = {}) {
+    return this.craftingService.getCraftOrderOptions(options);
+  }
+
+  getCraftDropRecipes(item) {
+    return this.craftingService.getCraftDropRecipes(item);
+  }
+
+  getCraftOrderQuote(input, draftProfile) {
+    return this.craftingService.getCraftOrderQuote(input, draftProfile);
+  }
+
+  mutateCraftRules(action, intent, options) {
+    return this.privilegedMutationGateway.mutate("craft.rules." + action, intent, options);
+  }
+
+  mutateCraftOrder(action, intent, options) {
+    return this.privilegedMutationGateway.mutate("craft.order." + action, intent, options);
+  }
+
   async getCraftApprovalQuote(input = {}) {
     return this.craftDowntimeService.getApprovalQuote(input);
   }
@@ -7632,15 +7709,21 @@ export class RebreyaMainModule {
       waterShortage: 0
     });
 
-    return {
-      days: safeDays,
-      supplies,
-      supplyTotals,
-      craft: {
-        completed: [],
-        completedCount: 0
+    const completed = [];
+    if (!consumeSupplies && options.processCraft !== false) {
+      const downtimeByDate = new Map((options.processedDowntime ?? []).map((entry) => [entry.isoDate, entry]));
+      for (const isoDate of options.crossedDates ?? []) {
+        guard?.();
+        const downtime = downtimeByDate.get(isoDate);
+        if (downtime?.status === "reconciliation-required") throw new Error("Крафт ожидает завершения простоя за " + isoDate + ".");
+        const day = await this.craftingService.processCraftQueueDate({
+          groupId, isoDate, transitionId, processedSlots: downtime?.slots ?? [], guard
+        });
+        completed.push(...day.completed);
       }
-    };
+    }
+
+    return { days:safeDays, supplies, supplyTotals, craft:{completed, completedCount:completed.length} };
   }
 
   async #refreshAppsByCalendarTransition(executionContext = {}) {
@@ -7817,7 +7900,7 @@ export class RebreyaMainModule {
         throw new Error("Лутген доступен только мастеру.");
       }
 
-      const { LootgenApp } = await import("./ui/lootgen-app.js?v=1.5.69");
+      const { LootgenApp } = await import("./ui/lootgen-app.js?v=1.6.9");
       let app = null;
 
       if (!viewer && !newWindow && !templateUuid) {
@@ -7894,7 +7977,7 @@ export class RebreyaMainModule {
 
   async reloadData({ notify = false, rerender = true } = {}) {
     const model = await this.repository.reload();
-    await this.#syncManagedCompendia(model);
+    await this.#syncManagedCompendia(model, { force: true });
 
     if (notify) {
       ui.notifications?.info(game.i18n.format("REBREYA_MAIN.Notifications.DataReloaded", { count: model.cities.length }));
@@ -7964,10 +8047,14 @@ export class RebreyaMainModule {
   async #flushInventoryViews() {
     const actorIds = Array.from(this.inventoryRefreshActorIds);
     const actorUuids = Array.from(this.inventoryRefreshActorUuids);
+    const sheetActorIds = Array.from(this.inventoryRefreshSheetActorIds);
+    const sheetActorUuids = Array.from(this.inventoryRefreshSheetActorUuids);
     const groupIds = Array.from(this.inventoryRefreshGroupIds);
     const waiters = this.inventoryRefreshWaiters.splice(0);
     this.inventoryRefreshActorIds.clear();
     this.inventoryRefreshActorUuids.clear();
+    this.inventoryRefreshSheetActorIds.clear();
+    this.inventoryRefreshSheetActorUuids.clear();
     this.inventoryRefreshGroupIds.clear();
 
     const targetActorIds = new Set([...actorIds, ...actorUuids.map(uuid => String(uuid).split(".").at(-1))]);
@@ -7990,7 +8077,7 @@ export class RebreyaMainModule {
           preserveScroll: true,
           refreshInventorySnapshot: true
         })),
-      ...this.#actorSheetRefreshTasks(actorIds, { allWhenEmpty: false, actorUuids })
+      ...this.#actorSheetRefreshTasks(sheetActorIds, { allWhenEmpty: false, actorUuids: sheetActorUuids })
     ].filter(Boolean);
 
     try {
@@ -8006,7 +8093,7 @@ export class RebreyaMainModule {
     }
   }
 
-  refreshInventoryViews({ actorIds = [], actorUuids = [], groupIds = [] } = {}) {
+  refreshInventoryViews({ actorIds = [], actorUuids = [], groupIds = [], sheetActorIds = actorIds, sheetActorUuids = actorUuids } = {}) {
     for (const actorId of actorIds ?? []) {
       const normalizedActorId = String(actorId ?? "").trim();
       if (normalizedActorId) {
@@ -8017,6 +8104,14 @@ export class RebreyaMainModule {
     for (const uuid of actorUuids ?? []) {
       const normalizedUuid = String(uuid ?? "").trim();
       if (normalizedUuid) this.inventoryRefreshActorUuids.add(normalizedUuid);
+    }
+    for (const id of sheetActorIds ?? []) {
+      const normalizedId = normalizeDocumentId(id);
+      if (normalizedId) this.inventoryRefreshSheetActorIds.add(normalizedId);
+    }
+    for (const uuid of sheetActorUuids ?? []) {
+      const normalizedUuid = normalizeDocumentId(uuid);
+      if (normalizedUuid) this.inventoryRefreshSheetActorUuids.add(normalizedUuid);
     }
     for (const id of groupIds ?? []) {
       const normalizedId = String(id ?? "").trim();
@@ -8288,7 +8383,7 @@ export class RebreyaMainModule {
 
   async openCityApp(cityId) {
     try {
-      const { CityEconomyApp } = await import("./ui/city-app.js?v=1.4.136-public-city-background");
+      const { CityEconomyApp } = await import("./ui/city-app.js?v=1.6.54");
 
       let app = this.cityApps.get(cityId);
       if (!app) {
@@ -8437,7 +8532,7 @@ export class RebreyaMainModule {
 
   async openAlchemyCraftingApp({ actorId } = {}) {
     const { groupId } = this.groupContextService.resolveReferenceForCurrentUser();
-    const { AlchemyCraftingApp } = await import("./ui/alchemy-crafting-app.js?v=1.5.72");
+    const { AlchemyCraftingApp } = await import("./ui/alchemy-crafting-app.js?v=1.6.54");
     if (!this.alchemyCraftingApp || this.alchemyCraftingApp.groupId !== groupId) {
       await this.alchemyCraftingApp?.close();
       this.alchemyCraftingApp = new AlchemyCraftingApp(this, groupId, actorId);
@@ -8450,9 +8545,27 @@ export class RebreyaMainModule {
     return this.alchemyCraftingApp;
   }
 
+  getExpeditionVehicleEffects(groupId) {
+    return this.expeditionCrafting.vehicleEffects(groupId);
+  }
+
+  async openExpeditionRecipeBook({groupActorId,sceneId = globalThis.canvas?.scene?.id} = {}) {
+    if (await this.expeditionBoard?.open(groupActorId)) return this.expeditionBoard;
+    this.expeditionCrafting.snapshot(groupActorId);
+    const { ExpeditionRecipeBook } = await import("./ui/expedition-recipe-book.js?v=1.6.43");
+    let app = this.expeditionRecipeBook;
+    if (app?.groupId !== groupActorId || app?.sceneId !== sceneId) {
+      await app?.close();
+      app = this.expeditionRecipeBook = new ExpeditionRecipeBook(this.expeditionCrafting,{groupId:groupActorId,sceneId});
+    }
+    await app.render({force:true});
+    bringAppToFront(app);
+    return app;
+  }
+
   async openInventoryApp(options = {}) {
     try {
-      const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.1");
+      const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.54");
 
       const secondary = options?.newWindow === true;
       const viewKey = "full:secondary";
@@ -8509,7 +8622,7 @@ export class RebreyaMainModule {
     }
 
     const moduleVersion = game.modules?.get?.(MODULE_ID)?.version ?? "1.4.67";
-    const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.1");
+    const { InventoryApp } = await import("./ui/inventory-app.js?v=1.6.54");
     const app = new InventoryApp(this, {
       groupActorId: normalizedGroupActorId,
       rootFolderId: normalizedFolderId,
@@ -8626,6 +8739,14 @@ export class RebreyaMainModule {
     return this.gearCompendium.openGear(gearItem);
   }
 
+  openCurseEater(item = null) {
+    return openCurseEater(item, { service: this.curseEaterAutomationService });
+  }
+
+  openSpellStoringRing(ring = null) {
+    return openSpellStoringRing(ring);
+  }
+
   async openMagicItemById(magicItemId, fallbackName = "") {
     return this.magicItemsCompendium.openMagicItem(magicItemId, fallbackName);
   }
@@ -8692,6 +8813,7 @@ export class RebreyaMainModule {
 }
 
 Hooks.once("init", () => {
+  registerFighterMovementAction();
   try {
     registerLootgenTemplateItemType();
     registerLootgenTemplateItemSheet();
@@ -8720,7 +8842,7 @@ Hooks.once("init", () => {
     registerAlchemyCraftingSettings();
     registerDurabilitySettings();
     game.settings.register(MODULE_ID, CREATURE_HARVEST_SETTING, { scope: "world", config: false, type: Object, default: {} });
-    registerIconBadgeSettings();
+    registerManagedCompendiumSettings();
   }
   catch (error) {
     console.error(`${MODULE_ID} | Failed to register settings.`, error);
@@ -8735,6 +8857,7 @@ Hooks.once("init", () => {
 
   try {
     registerSceneControlsHook();
+    installChatDurationFormatter();
   }
   catch (error) {
     console.error(`${MODULE_ID} | Failed to register scene controls hook.`, error);
@@ -8834,6 +8957,8 @@ Hooks.once("ready", async () => {
   }
 
   game.rebreyaMain = moduleApi;
+  moduleApi.expeditionBoard = createBoardIntegration(moduleApi);
+  try { moduleApi.expeditionBoard.listen(Hooks); } catch (error) { console.warn("Rebreya | Expedition board unavailable", error); }
   refreshPlayerInventoryQuickButton(moduleApi);
   socketModuleApi = moduleApi;
   const module = game.modules.get(MODULE_ID);
@@ -8922,6 +9047,11 @@ Hooks.once("ready", async () => {
 
   try {
     registerCombatHooks(moduleApi);
+    if (game.release?.generation >= 14 && game.system?.id === "dnd5e") registerEliasConcentrationHooks(moduleApi.socketCommandBus);
+    Hooks.on("createItem", item => {
+      void repairOwnedHardySpirit(item, game).catch(error => console.error(`${MODULE_ID} | Hardy Spirit item repair failed.`, error));
+    });
+    registerSpikedTrimHooks(Hooks, moduleApi.spikedTrimService);
     installDnd5eRoundRecoveryOptimization();
     registerImplantAutomationHooks(moduleApi);
     if (releaseGroupedCombat) {

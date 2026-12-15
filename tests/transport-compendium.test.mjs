@@ -106,6 +106,29 @@ test("transport catalog loader validates the checked-in row count", async () => 
   );
 });
 
+test("world transport repair uses the catalog even when the pack is not read", async () => {
+  const source = catalog.find((row) => row.name === "Автомобиль «Кипятильник»");
+  const patches = [];
+  const actor = {
+    type: "vehicle",
+    img: "world/custom.webp",
+    system: { attributes: { movement: { walk: 0 } } },
+    flags: { [MODULE_ID]: { transport: { instance: true, sourceId: source.sourceId } } },
+    async update(patch) { patches.push(patch); }
+  };
+  const service = new TransportCompendiumService({
+    gameProvider: () => ({
+      system: { id: "dnd5e" }, actors: [actor],
+      packs: { get() { assert.fail("world repair must not load the pack"); } }
+    }),
+    isActiveGmClient: () => true,
+    catalogProvider: async () => catalog
+  });
+  assert.deepEqual(await service.syncWorldActors(), { inspected: 1, updated: 1 });
+  assert.equal(patches[0]["system.attributes.movement.walk"], 100);
+  assert.equal(patches[0].img, undefined);
+});
+
 test("transport compendium sync creates one managed vehicle per catalog row and is idempotent", async () => {
   const harness = createTransportPackHarness();
   const service = new TransportCompendiumService({

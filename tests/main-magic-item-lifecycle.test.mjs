@@ -31,11 +31,25 @@ test("data reload automatically syncs owned magic item copies through the manage
       }
     }),
     replaceGlobal("game", {
-      system: { id: "test" },
+      system: { id: "dnd5e", version: "fixture" },
       user: { id: "gm", isGM: true, active: true },
       users: { activeGM: { id: "gm", isGM: true, active: true }, contents: [] },
       modules: new Map([["rebreya-main", { version: "lifecycle-test" }]]),
-      i18n: { localize: (key) => key, format: (key) => key }
+      i18n: { localize: (key) => key, format: (key) => key },
+      settings: { get: (_moduleId, key) =>
+        key === "iconBadgeBuild" ? { markers: { test: "storage/marker.png" }, packs: {} } : {} },
+      packs: new Map()
+    }),
+    replaceGlobal("fetch", async (path) => {
+      if (path.includes("compendium-revisions.json")) return Response.json({ version: 1, revisions: {} });
+      if (path.includes("icon-badge-targets.json")) {
+        return Response.json({ schemaVersion: 1, markers: { test: {} }, targets: [] });
+      }
+      return new Response("marker");
+    }),
+    replaceGlobal("FilePicker", {
+      async browse() { return { files: [] }; },
+      uploadPersistent() { assert.fail("unexpected marker upload"); }
     }),
     replaceGlobal("ui", { notifications: { warn() {} } }),
     replaceGlobal("CONFIG", {})
@@ -64,9 +78,14 @@ test("data reload automatically syncs owned magic item copies through the manage
       "glossaryCompendium",
       "downtimeCompendium"
     ]) {
-      moduleApi[property] = { async sync() {} };
+      moduleApi[property] = {
+        async sync() {}, async syncPartyItemIcons() {}, async syncWorldActors() {},
+        async syncWorldActor() {}, async ensureWorldReactions() {}
+      };
     }
-    moduleApi.spellsCompendium = null;
+    moduleApi.spellsCompendium = { async sync() {} };
+    moduleApi.alchemyCompendium = { async sync() {}, async syncOwnedPotionActivities() {} };
+    moduleApi.sandChildService = { async initializeWorld() {} };
     moduleApi.magicItemsCompendium = {
       async sync() {
         events.push("pack-only");
@@ -79,9 +98,9 @@ test("data reload automatically syncs owned magic item copies through the manage
 
     await moduleApi.reloadData({ notify: false, rerender: false });
 
-    assert.deepEqual(events, [{
+    assert.deepEqual(events, ["pack-only", {
       operation: "owned-copies",
-      options: { reportToConsole: false }
+      options: { reportToConsole: false, syncCompendium: false }
     }]);
   }
   finally {

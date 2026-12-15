@@ -160,6 +160,42 @@ test("effect suppression reads document fields without serializing the item", as
   assert.equal(toObjectCalls, 0);
 });
 
+test("effect suppression checks item category only for broken durability", async () => {
+  const { patchDurabilityItemEffectSuppression } = await import(
+    `../scripts/integrations/durability-hooks.js?effect-category-reads=${Date.now()}`
+  );
+  let categoryReads = 0;
+  class ItemDocument {
+    get type() {
+      categoryReads += 1;
+      return "weapon";
+    }
+
+    get areEffectsSuppressed() { return this.nativeSuppression; }
+  }
+  patchDurabilityItemEffectSuppression({ CONFIG: { Item: { documentClass: ItemDocument } } });
+  const item = new ItemDocument();
+  item.system = { type: { value: "simpleM" } };
+  item.nativeSuppression = false;
+  assert.equal(item.areEffectsSuppressed, false);
+  item._source = { flags: { "rebreya-main": { durability: { state: "intact" } } } };
+  item.nativeSuppression = true;
+  assert.equal(item.areEffectsSuppressed, true);
+  item._source.flags["rebreya-main"].durability = { state: "broken", eligible: false };
+  assert.equal(item.areEffectsSuppressed, true);
+  assert.equal(categoryReads, 0);
+
+  item.nativeSuppression = false;
+  const durability = item._source.flags["rebreya-main"].durability;
+  durability.eligible = true;
+  assert.equal(item.areEffectsSuppressed, true);
+  assert.ok(categoryReads > 0);
+  const brokenReads = categoryReads;
+  durability.state = "intact";
+  assert.equal(item.areEffectsSuppressed, false);
+  assert.equal(categoryReads, brokenReads);
+});
+
 test("broken body armor cannot be re-equipped while broken held objects stay allowed", async () => {
   const { registerDurabilityHooks } = await import(`../scripts/integrations/durability-hooks.js?updates=${Date.now()}`);
   const Hooks = createHooks();

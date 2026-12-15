@@ -2,7 +2,7 @@ import { DisarmError, calculateDisarmDropCell, evaluateDisarmRules } from "../..
 import { buildDisarmRollPlan } from "../../integrations/disarm-roll-adapter.js?v=1.4.384";
 import { getItemHeldHands, isItemEquipped, canUseHeldItemForHandRequirement } from "../../integrations/held-items.js?v=1.5.29";
 import { getNaturalReachFeet } from "../../combat/natural-reach.js?v=1.5.70";
-import { measureStorageTokenDistance } from "../../data/storage-access.js";
+import { measureStorageTokenDistance } from "../../data/storage-access.js?v=1.4.197-door-trigger-target";
 import { itemInstanceFingerprint } from "../../application/item-instance-workflow.js?v=1.5.105";
 
 const values = collection => Array.from(collection?.contents ?? collection?.values?.() ?? collection ?? []);

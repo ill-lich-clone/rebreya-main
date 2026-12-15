@@ -19,6 +19,48 @@ function token(id, actorDocument) {
   };
 }
 
+test("duration-only hooks skip passive effects, preserve state changes and external resolvers", async t => {
+  const { registerCombatHooks } = await import("../scripts/combat/hooks.js");
+  const { CombatAttackService } = await import("../scripts/combat/attack-service.js");
+  const { SpellAutomationService } = await import("../scripts/combat/spell-automation-service.js");
+  const { RuneKnightAutomationService } = await import("../scripts/combat/rune-knight-automation-service.js");
+  const before = {game:globalThis.game, Hooks:globalThis.Hooks};
+  t.after(()=>Object.assign(globalThis,before));
+  globalThis.game = {};
+  const hooks = new Map();
+  globalThis.Hooks = {on(name,fn){ hooks.set(name,fn); }};
+  const hero = actor("hero");
+  const scene = {id:"s",tokens:[token("token",hero)]};
+  const index = new ReactionCapabilityIndex({sceneProvider:()=>scene});
+  for (const Service of [CombatAttackService,SpellAutomationService,RuneKnightAutomationService]) {
+    await new Service({reactionCapabilityIndex:index}).initialize();
+  }
+  registerCombatHooks({reactionCapabilityIndex:index});
+  index.rebuildScene(scene);
+  let refreshes = 0;
+  const original = index._indexActorToken.bind(index);
+  index._indexActorToken = (...args) => { refreshes++; return original(...args); };
+  const effect = {parent:hero, statuses:new Set(), flags:{}};
+  const changed = {_id:"test",_stats:{},duration:{rounds:3}};
+  const update = hooks.get("updateActiveEffect");
+  update(effect, changed);
+  update(effect, {"duration.seconds":10});
+  assert.equal(refreshes, 0);
+  update({...effect, statuses:new Set(["incapacitated"])}, changed);
+  update({...effect, flags:{"rebreya-main":{runeKnight:{propheticState:true}}}}, changed);
+  update({...effect, system:{changes:[{key:"system.abilities.wis.value"}]}}, changed);
+  update(effect, {...changed, disabled:true});
+  hooks.get("updateActor")(hero,{ownership:{player:3}});
+  hooks.get("updateItem")({parent:hero},{"system.uses.spent":1});
+  hooks.get("deleteActiveEffect")(effect, {});
+  assert.equal(refreshes, 7);
+  let external = 0;
+  index.registerProvider("external", () => { external++; return []; });
+  index.rebuildScene(scene);
+  update(effect, changed);
+  assert.equal(external, 2);
+});
+
 test("native MIDI deduplication recognizes indexed module activities without scanning the world", () => {
   const guardian = actor("guard");
   const index = new ReactionCapabilityIndex({ sceneProvider: () => ({ id: "s", tokens: [token("t", guardian)] }) });

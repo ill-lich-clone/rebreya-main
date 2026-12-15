@@ -162,7 +162,7 @@ export class TransportCompendiumService {
     this.catalogProvider = options.catalogProvider ?? (() => loadTransportCatalog(options));
   }
 
-  async sync(entries = null) {
+  async sync(entries = null, { syncWorldActors = true } = {}) {
     const game = this.options.gameProvider?.() ?? globalThis.game;
     const active = this.options.isActiveGmClient?.(game) ?? isActiveGmClient(game);
     if (!active || game?.system?.id !== "dnd5e") {
@@ -220,11 +220,40 @@ export class TransportCompendiumService {
       documentIdOfEntry: (entry) => entry.documentId,
       buildData: (entry) => entry.actorData
     });
-    await repairTransportInstanceSpeeds(
-      game?.actors,
-      new Map(prepared.map(({ normalized: entry, actorData }) => [entry.sourceId, actorData]))
-    );
+    if (syncWorldActors) {
+      await repairTransportInstanceSpeeds(
+        game?.actors,
+        new Map(prepared.map(({ normalized: entry, actorData }) => [entry.sourceId, actorData]))
+      );
+    }
     return { skipped: false, pack, result };
+  }
+
+  async syncWorldActors() {
+    const game = this.options.gameProvider?.() ?? globalThis.game;
+    const active = () => this.options.isActiveGmClient?.(game) ?? isActiveGmClient(game);
+    if (!active() || game?.system?.id !== "dnd5e") return;
+    const instances = collectionValues(game.actors).filter(
+      (actor) => actor.type === "vehicle" && actor.flags?.[MODULE_ID]?.transport?.instance === true
+    );
+    if (!instances.length) return;
+    const sources = new Map((await this.catalogProvider()).map((entry) => [entry.sourceId, entry]));
+    const matched = new Map();
+    let needsIcons = false;
+    for (const actor of instances) {
+      const flags = actor.flags[MODULE_ID];
+      const id = String(flags.transport.sourceId ?? flags.sourceId ?? "").trim();
+      const source = sources.get(id);
+      if (!source) continue;
+      matched.set(id, source);
+      const img = String(actor.img ?? "").trim();
+      needsIcons ||= !img || img === resolveTransportDefaultArtwork(source.type);
+    }
+    const iconLookup = needsIcons ? await buildNamedIconLookup(TRANSPORT_ICON_SEARCH_PATHS) : null;
+    if (!active()) return;
+    return repairTransportInstanceSpeeds(instances, new Map(
+      [...matched].map(([id, source]) => [id, buildTransportActorData(source, iconLookup)])
+    ));
   }
 
   async #ensurePack(game) {

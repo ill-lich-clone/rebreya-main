@@ -1,6 +1,7 @@
-import { DATA_SOURCE_MODES, DEFAULT_DISPLAY_PRECISION, DEFAULT_SITE_BASE_URL, MODULE_ID, SETTINGS_KEYS, SITE_CATALOG_MODES, SITE_CHARACTER_SYNC_MODES } from "./constants.js?v=1.5.90";
+import { DATA_SOURCE_MODES, DEFAULT_DISPLAY_PRECISION, DEFAULT_SITE_BASE_URL, MODULE_ID, SETTINGS_KEYS, SITE_CATALOG_MODES, SITE_CHARACTER_SYNC_MODES } from "./constants.js";
 import { getSiteCatalogSyncAppClass } from "./ui/site-catalog-sync-app.js";
-import { refreshEconomyLauncher } from "./hooks.js?v=1.5.71";
+import { CRAFT_PROFILE_SETTING } from "./data/craft-profile-store.js?v=1.6.31";
+import { refreshEconomyLauncher } from "./hooks.js?v=1.6.38";
 export {
   SOCKET_EVENT_SET_SETTING,
   SOCKET_EVENT_SET_SETTING_RESULT,
@@ -208,6 +209,13 @@ export function registerSettings() {
     config: false,
     type: Object,
     default: {}
+  });
+
+  game.settings.register(MODULE_ID, CRAFT_PROFILE_SETTING, {
+    scope: "world",
+    config: false,
+    type: Object,
+    default: { rules: {}, access: {} }
   });
 
   game.settings.register(MODULE_ID, SETTINGS_KEYS.CRAFT_MUTATION_JOURNAL, {

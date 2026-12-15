@@ -164,11 +164,79 @@ test("legacy installed curse resolves only by stable catalog id without overwrit
   assert.equal((await service.syncActor(actor)).tier, 1);
 });
 
+test("two active curses on one equipped item unlock the second tier independently", async () => {
+  const feat = makeItem("feat", { type: "feat", identifier: "pozhiratel-proklyatiy" });
+  const ring = makeItem("ring", { installed: ["first", "second", "material"] });
+  const first = makeItem("first", { upgrade: { type: "Проклятье", rank: 3 } });
+  const second = makeItem("second", { upgrade: { type: "Проклятие", rank: 5 } });
+  const material = makeItem("material", { upgrade: { type: "Материал", rank: 10 } });
+  const actor = makeActor([feat, ring, first, second, material], {
+    ring1: { itemId: "ring" }, ring2: { itemId: "ring" }
+  });
+  const service = new CurseEaterAutomationService();
+  const progress = await service.syncActor(actor);
+  assert.equal(progress.tier, 2);
+  assert.deepEqual(progress.usedItems.map(({ curseId, rarity }) => [curseId, rarity]), [["first", 1], ["second", 2]]);
+  const view = await service.readWindow(actor);
+  assert.deepEqual(view.usedItems.map(row => [row.name, row.itemName]), [["first","ring"], ["second","ring"]]);
+  assert.equal(view.nextMinimum, 1, "one more uncommon frees the rare for tier three");
+  assert.equal(view.requirements[view.tier], 2);
+  assert.ok(managedEffects(actor)[0].changes.some((change) => change.key === "system.attributes.hp.bonuses.overall"));
+
+  ring.flags["rebreya-main"].itemUpgrades.installed.shift();
+  assert.equal((await service.syncActor(actor)).tier, 1);
+  delete actor.flags["rebreya-main"].heroDoll.slots.ring1;
+  delete actor.flags["rebreya-main"].heroDoll.slots.ring2;
+  assert.equal((await service.syncActor(actor)).tier, 0);
+  assert.equal(managedEffects(actor).length, 0);
+});
+
+test("an equipped item contributes its own curse alongside an installed curse without attunement", async () => {
+  const feat = makeItem("feat", { type: "feat", identifier: "pozhiratel-proklyatiy" });
+  const sword = makeItem("sword", {
+    type: "weapon", rarity: "uncommon", description: "<p>Проклятье. В мече живёт мстительный дух.</p>",
+    installed: ["bloodletting"]
+  });
+  sword.system.attunement = "required";
+  sword.system.attuned = false;
+  const bloodletting = makeItem("bloodletting", { upgrade: { type: "Проклятье", rank: 7 } });
+  const actor = makeActor([feat, sword, bloodletting], { rightHand: { itemId: "sword" } });
+  const service = new CurseEaterAutomationService();
+  const progress = await service.syncActor(actor);
+  assert.equal(progress.tier, 2);
+  assert.deepEqual(progress.usedItems.map(({ itemId, curseId, rarity }) => [itemId, curseId, rarity]), [
+    ["sword", undefined, 1], ["sword", "bloodletting", 3]
+  ]);
+
+  delete actor.flags["rebreya-main"].heroDoll.slots.rightHand;
+  assert.equal((await service.syncActor(actor)).tier, 0);
+});
+
 test("curse ranks map to the five non-artifact rarity bands", () => {
   assert.deepEqual(
     [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(curseRankToRarity),
     [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
   );
+});
+
+test("direct cursed effects count only while active and resync when their curse status changes", async () => {
+  const feat = makeItem("feat", { type: "feat", identifier: "pozhiratel-proklyatiy" });
+  const actor = makeActor([feat], {});
+  const service = new CurseEaterAutomationService({ debounceMs: 0 });
+  const first = { id: "effect-a", name: "Hex", parent: actor, statuses: new Set(["cursed"]) };
+  const second = {
+    id: "effect-b", name: "Greater Hex", parent: actor, statuses: new Set(["cursed"]),
+    flags: { "rebreya-main": { rarity: "rare" } }, disabled: true
+  };
+  actor.effects.set(first.id, first);
+  actor.effects.set(second.id, second);
+  assert.equal((await service.syncActor(actor)).tier, 1);
+  second.disabled = false;
+  assert.equal((await service.handleActiveEffectChanged(second)).tier, 2);
+  first.statuses.clear();
+  assert.equal((await service.handleActiveEffectChanged(first, { statuses: [] })).tier, 1);
+  actor.effects.delete(second.id);
+  assert.equal((await service.handleActiveEffectChanged(second)).tier, 0);
 });
 
 test("only cursed parent items on the hero doll are collected", () => {
@@ -232,7 +300,7 @@ test("common plus legendary reaches only the first tier", () => {
   assert.deepEqual(progress.usedItemIds, ["legendary"]);
 });
 
-test("all reached bonuses share one effect while tier eight stays manual", () => {
+test("tier eight stacks with tier six once and leaves curse penalties to the GM", () => {
   const effect = buildCurseEaterEffectData({
     tier: 8,
     usedItems: [{ itemId: "artifact", itemName: "Artifact", rarity: 5 }]
@@ -250,8 +318,8 @@ test("all reached bonuses share one effect while tier eight stays manual", () =>
   assert.equal(changes.get("system.attributes.hp.bonuses.overall"), "@prof");
   assert.equal(changes.get("system.bonuses.abilities.save"), "+1");
   assert.equal(changes.get("system.attributes.ac.bonus"), "1");
-  assert.equal(changes.get("system.abilities.str.value"), "1");
-  assert.equal(changes.get("system.abilities.wis.value"), "1");
+  const values = ["str","dex","con","int","wis","cha"].map(id => Number(changes.get(`system.abilities.${id}.value`)));
+  assert.deepEqual(values, [2,1,1,1,2,1]);
   assert.deepEqual(
     effect.changes
       .filter((change) => change.key === "system.traits.dr.value")
@@ -259,7 +327,7 @@ test("all reached bonuses share one effect while tier eight stays manual", () =>
     ["necrotic", "psychic"]
   );
   assert.equal([...changes.keys()].some((key) => key.includes("curseSuppression")), false);
-  assert.equal([...changes.keys()].filter((key) => /^system\.abilities\.\w+\.value$/u.test(key)).length, 2);
+  assert.equal(effect.changes.filter(row => /^system\.abilities\.\w+\.value$/u.test(row.key)).length, 6);
 });
 
 test("sync creates and removes at most one managed effect", async () => {
@@ -320,6 +388,103 @@ test("tier six stores two distinct ability choices only once", async () => {
   );
 });
 
+function fullActor() {
+  const actor = makeActor([makeItem("feat", {type:"feat", identifier:"pozhiratel-proklyatiy"})], {});
+  for (let i = 0; i < 8; i++) {
+    actor.effects.set(String(i), { id:String(i), name:"Метка " + i, statuses:["cursed"], system:{rarity:"artifact"} });
+  }
+  actor.flags["rebreya-main"].curseEater = { abilities:["str","wis"], other:true };
+  return actor;
+}
+
+test("tier eight switches the pair, preserves it on cancel and loses only its own bonus at seven", async () => {
+  const actor = fullActor();
+  let pair = ["dex","cha"];
+  const service = new CurseEaterAutomationService({ debounceMs:0, chooseAbilities: async () => pair });
+  await service.syncActor(actor);
+  const [effect] = managedEffects(actor);
+  const bonuses = () => effect.changes.filter(row => row.key.startsWith("system.abilities.")).map(row => +row.value);
+  assert.deepEqual(bonuses(), [2,1,1,1,2,1]);
+  await service.changeAbilities(actor);
+  assert.deepEqual(bonuses(), [1,2,1,1,1,2]);
+  assert.deepEqual(actor.flags["rebreya-main"].curseEater, {abilities:pair, other:true});
+  const update = effect.update;
+  effect.update = () => assert.fail("redundant write");
+  actor.setFlag = () => assert.fail("rewrote pair");
+  for (pair of [[], ["wis","wis"], ["cha","dex"]]) await service.changeAbilities(actor);
+  await service.syncActor(actor);
+  effect.update = update;
+  actor.effects.delete("7");
+  await service.syncActor(actor);
+  assert.deepEqual(bonuses(), [1,1]);
+  assert.equal(managedEffects(actor).length, 1);
+  assert.equal(actor.effects.size, 8);
+});
+
+test("a change while the first choice is open refreshes progress without reopening the cancelled dialog", async () => {
+  const actor = fullActor();
+  delete actor.flags["rebreya-main"].curseEater;
+  let prompts = 0;
+  const service = new CurseEaterAutomationService({chooseAbilities: async () => {
+    prompts++;
+    if (prompts === 1) {
+      actor.effects.delete("7");
+      void service.handleActiveEffectChanged({parent:actor, statuses:["cursed"]});
+    }
+    return [];
+  }});
+  assert.equal((await service.syncActor(actor)).tier, 7);
+  assert.equal(prompts, 1);
+  assert.equal(managedEffects(actor).length, 1);
+});
+
+test("a pair changed during an in-flight effect write gets one fresh reconciliation", async () => {
+  const actor = fullActor();
+  const service = new CurseEaterAutomationService({ debounceMs:0, chooseAbilities:async () => ["dex","cha"] });
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const saved = Promise.withResolvers();
+  const create = actor.createEmbeddedDocuments;
+  const setFlag = actor.setFlag;
+  actor.createEmbeddedDocuments = async function (...args) {
+    started.resolve();
+    await resume.promise;
+    return create.apply(this, args);
+  };
+  actor.setFlag = async function (...args) {
+    await setFlag.apply(this, args);
+    void service.handleActorChanged(actor, {flags:actor.flags});
+    saved.resolve();
+  };
+  const sync = service.handleActorChanged(actor);
+  await started.promise;
+  const change = service.changeAbilities(actor);
+  await saved.promise;
+  resume.resolve();
+  await Promise.all([sync,change]);
+  assert.equal(actor.createActiveEffectCalls, 1);
+  const [effect] = managedEffects(actor);
+  assert.deepEqual(effect.flags["rebreya-main"].curseEater.abilities, ["dex","cha"]);
+  assert.deepEqual(effect.changes.filter(row => row.key.startsWith("system.abilities.")).map(row => +row.value),
+    [1,2,1,1,1,2]);
+});
+
+test("a pending choice rechecks ownership, feat and progress, and guards double clicks", async () => {
+  for (const invalidate of [a => a.isOwner = false, a => a.items.clear(), a => a.effects.clear()]) {
+    const actor = fullActor();
+    let prompts = 0;
+    const service = new CurseEaterAutomationService({ chooseAbilities: async () => {
+      prompts++;
+      invalidate(actor);
+      return ["dex","cha"];
+    }});
+    actor.setFlag = () => assert.fail("stale choice");
+    await Promise.all([service.changeAbilities(actor), service.changeAbilities(actor)]);
+    await service.changeAbilities(actor);
+    assert.equal(prompts, 1);
+  }
+});
+
 test("default ability prompt returns the two selected dnd5e abilities", async () => {
   const previousFoundry = globalThis.foundry;
   let dialogConfig;
@@ -344,7 +509,9 @@ test("default ability prompt returns the two selected dnd5e abilities", async ()
   };
 
   try {
-    assert.deepEqual(await promptCurseEaterAbilityChoice(), ["dex", "cha"]);
+    assert.deepEqual(await promptCurseEaterAbilityChoice(["str","wis"]), ["dex", "cha"]);
+    assert.match(dialogConfig.content, /"wis" selected/);
+    assert.doesNotMatch(dialogConfig.content, /нельзя будет изменить/);
     assert.match(dialogConfig.content, /name="firstAbility"/u);
     assert.match(dialogConfig.content, /name="secondAbility"/u);
     assert.equal(dialogConfig.buttons.some((button) => button.action === "cancel"), true);

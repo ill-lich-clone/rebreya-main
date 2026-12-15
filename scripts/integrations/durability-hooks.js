@@ -4,7 +4,7 @@ import {
   ensureStorageObjectDurability,
   readStorageObjectDurability
 } from "../data/native-object-durability-service.js?v=1.5.48";
-import { isDurabilityEligible } from "../data/durability-rules.js";
+import { isDurabilityEligible } from "../data/durability-rules.js?v=1.4.195-storage-row-broken";
 import {
   isMaterializedCorpseStorageState,
   storageObjectKind
@@ -100,9 +100,11 @@ function forceBrokenArmorUnequipped(item, update) {
 }
 
 export function isBrokenDurabilityItem(item) {
-  if (!item || typeof item !== "object" || isNaturalWeapon(item) || !isDurabilityEligible(item)) return false;
+  if (!item || typeof item !== "object") return false;
   const durability = durabilityOf(item);
-  return durability?.eligible !== false && ["broken", "destroyed"].includes(cleanText(durability?.state));
+  if (!durability || durability.eligible === false) return false;
+  const state = cleanText(durability.state);
+  return (state === "broken" || state === "destroyed") && !isNaturalWeapon(item) && isDurabilityEligible(item);
 }
 
 export function canUseDurabilityItem(item) {

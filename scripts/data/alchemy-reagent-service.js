@@ -1,7 +1,7 @@
 import { formatReagentTime } from "../shared/reagent-time.js?v=1.5.44";
 import { deferRefreshUntilMaximized } from "../infrastructure/ui/deferred-window-refresh.js?v=1.5.44";
 import { MODULE_ID } from "../constants.js";
-import { usageCardData } from "../integrations/midi-usage-card.js";
+import { usageCardData } from "../integrations/midi-usage-card.js?v=1.5.61";
 import { createStableGearDocumentId } from "./gear-document-ids.js";
 import { buildAlchemyActivities } from "./alchemy-automation.js?v=1.5.11";
 import { canUseCraftedPotion, resolveCraftedPotionProduct } from "./alchemy-crafting-rules.js?v=1.5.72";

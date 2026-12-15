@@ -5,7 +5,7 @@
 {{else}}
   <section class="rm-inventory-book">
     <section class="rm-shell rm-inventory-shell rm-inventory-shell--compact rm-inventory-book__page scrollable" data-tab="{{activeTab}}">
-      <header class="rm-inventory-book__header{{#if tabs.isInventory}} rm-inventory-book__header--inventory{{/if}}{{#if tabs.isTravel}} rm-inventory-book__header--travel{{/if}}{{#if tabs.isTransport}} rm-inventory-book__header--transport{{/if}}">
+      <header class="rm-inventory-book__header{{#if tabs.isInventory}} rm-inventory-book__header--inventory{{/if}}{{#if tabs.isTravel}} rm-inventory-book__header--travel{{/if}}{{#if tabs.isTransport}} rm-inventory-book__header--transport{{/if}}"{{#if compactHeader}} data-compact{{/if}}>
         {{#if tabs.isTravel}}
           <div
             class="rm-inventory-book__travel-parallax"
@@ -99,6 +99,11 @@
           </section>
         </div>
 
+        {{#if canResizeHeader}}
+          <button type="button" data-toggle-panorama aria-label="Панорама" aria-expanded="{{#if compactHeader}}false{{else}}true{{/if}}">
+            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i> Панорама
+          </button>
+        {{/if}}
         <div class="rm-inventory-book__controls">
           {{#if tabs.isCalendar}}
             <section class="rm-inventory-book__calendar-today rm-inventory-book__panel" aria-label="Сегодняшняя дата">
@@ -619,12 +624,13 @@
     {{/if}}
 
     {{#if tabs.isCraft}}
-      <section class="rm-panel rm-panel--full rm-panel--compact">
-        <div class="rm-panel__header rm-panel__header--compact">
-          <h3>Крафт</h3>
-          <span class="rm-muted">Заявки: {{rmNum craft.pendingRequestCount precision=0}} • Проекты: {{rmNum craft.projectCount precision=0}}</span>
-        </div>
+      <section class="rm-panel rm-panel--full rm-panel--compact rm-craft-tab-panel">
+        <div class="rm-panel__header rm-panel__header--compact"><h3>Крафт</h3></div>
+        <div data-craft-order-panel aria-live="polite"></div>
 
+        {{#if craft.hasDowntime}}
+        <details class="rm-craft-downtime rm-crafting__disclosure" {{#if craft.downtimeOpen}}open{{/if}}>
+          <summary>Заявки и проекты простоя</summary>
         <section class="rm-craft-toolbar">
           <div class="rm-field">
             <label>Поиск проектов</label>
@@ -714,6 +720,8 @@
             {{/if}}
           </section>
         </div>
+        </details>
+        {{/if}}
       </section>
     {{/if}}
 

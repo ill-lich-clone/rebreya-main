@@ -1,5 +1,5 @@
 import { MODULE_ID } from "../constants.js";
-import { normalizeStorageTriggerState } from "./storage-trigger-service.js";
+import { normalizeStorageTriggerState } from "./storage-trigger-service.js?v=1.4.197-door-trigger-target";
 import { normalizeLootgenComposition } from "./lootgen-composition.js?v=1.4.393";
 import { pickLootgenNarrativeFields } from "./lootgen-narrative-catalog.js?v=1.4.396";
 

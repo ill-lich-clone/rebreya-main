@@ -1,0 +1,2 @@
+# Unified diff context and source line endings must remain byte-exact.
+patches/*.patch -text -whitespace

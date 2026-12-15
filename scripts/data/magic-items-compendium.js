@@ -1,5 +1,6 @@
 import { ANTAGONIZE_UUID, prepareAntagonizeCastMigration } from "./antagonize-spell-item.js?v=1.5.59";
 import { MAGIC_ITEMS_COMPENDIUM_LABEL, MAGIC_ITEMS_COMPENDIUM_NAME, MODULE_ID } from "../constants.js";
+import { isItemEquipped } from "../integrations/held-items.js?v=1.5.29";
 import { ITEM_COMPENDIUM_BANNERS } from "./item-compendium-banners.js?v=1.5.95";
 import {
   buildNamedIconLookup,
@@ -14,7 +15,8 @@ import {
   buildMagicItemAutomationProjection,
   buildMagicItemIdentityIndex,
   resolveEmbeddedMagicItemIdentity
-} from "./magic-item-embedded-sync.js?v=1.5.105";
+} from "./magic-item-embedded-sync.js?v=1.6.50";
+import { SPELL_RING_ID } from "./spell-storing-ring.js?v=1.6.50";
 import { formatMagicAttunement } from "../shared/magic-attunement.js?v=1.5.21";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import {
@@ -23,7 +25,7 @@ import {
   inferHeroDollSlotGroupFromSlots,
   mapSlotGroupToHeroDollSlots,
   normalizeHeroDollSlotGroup
-} from "./item-classification.js?v=1.5.105";
+} from "./item-classification.js?v=1.6.29";
 import { MAGIC_ITEMS } from "../../magicItem.js?v=1.5.49";
 import { resolveMagicArmorProfile } from "./magic-armor-profile.js?v=1.5.46";
 import { SPELLCASTING_ITEM_FAMILIES, getSpellcastingItemDefinition } from "./equipment-bonuses.js?v=1.5.30";
@@ -597,6 +599,13 @@ async function resolveAntagonizeUuid(game) {
   return spell ? `Compendium.${pack.collection}.Item.${spell._id}` : ANTAGONIZE_UUID;
 }
 const MAGIC_ITEM_UTILITY_DEFINITIONS = {
+  [SPELL_RING_ID]: {
+    activities: [{
+      key: "store-spell", name: "Вложить заклинание", activation: "special", cost: null,
+      chatFlavor: "Сохраните заклинание в кольце, потратив ячейку.",
+      runtime: { action: "store-spell" }
+    }]
+  },
   "амулет-пьяницы": {
     activities: [{
       key: "drinking-healing",
@@ -1925,13 +1934,13 @@ for (const [id, definition] of new Map([
     flags: { [MODULE_ID]: { condition: "no-equipped-armor-or-shield" } }
   }],
   ["охраняющий-доспех-3", flatPassive(
-    "fortifying-hp-10", "Укрепление", "system.attributes.hp.bonuses.overall", "+10", true
+    "fortifying-hp-10", "Укрепление", "system.attributes.hp.tempmax", "+10", true
   )],
   ["укрепляющий-доспех-10", flatPassive(
-    "fortifying-hp-30", "Укрепление", "system.attributes.hp.bonuses.overall", "+30", true
+    "fortifying-hp-30", "Укрепление", "system.attributes.hp.tempmax", "+30", true
   )],
   ["укрепляющий-доспех-20", flatPassive(
-    "fortifying-hp-50", "Укрепление", "system.attributes.hp.bonuses.overall", "+50", true
+    "fortifying-hp-50", "Укрепление", "system.attributes.hp.tempmax", "+50", true
   )],
   ["амулет-здоровья", {
     suffix: "constitution",
@@ -2150,6 +2159,7 @@ const PARTIAL_PASSIVE_MAGIC_ITEM_IDS = new Set([
   "универсальный-инструмент-1"
 ]);
 const PARTIAL_ACTIVITY_MAGIC_ITEM_IDS = new Set([
+  SPELL_RING_ID,
   "амулет-пьяницы",
   "колода-карточного-шулера",
   "бусина-силы",
@@ -2303,6 +2313,7 @@ const PARTIAL_ACTIVITY_MAGIC_ITEM_IDS = new Set([
   "щит-пылающего-дредноута"
 ]);
 const ACTIVITY_AUTOMATION_NOTES = new Map([
+  [SPELL_RING_ID, "Владелец вкладывает свои заклинания. Начальные заклинания и расход материальных компонентов учитываются вручную."],
   ["амулет-пьяницы", "Activity раз в рассвет бросает лечение 4к4 + 4; проверка, что владелец выпил подходящую пинту, остаётся ручной."],
   ["колода-карточного-шулера", "Смертельная сдача автоматизирована как дальнобойная атака заклинанием Ловкостью на 120 футов с уроном 1к8 силовым полем; разбрасывание карт остаётся ручным без подтверждённого spell UUID."],
   ["бусина-силы", "Одноразовая activity автоматизирует спасбросок Ловкости Сл 15 и 5к4 урона силовым полем при провале; заключение, выталкивание и перемещение сферы остаются ручными."],
@@ -3707,7 +3718,9 @@ export function createMagicItemData(item, folderIdByPath, iconLookup = null, act
   const descriptionHtml = buildDescriptionHtml(item, classification);
   const magicItemAutomation = resolveMagicItemAutomationDefinition(item);
   const systemData = buildSystemData(item, classification, descriptionHtml);
-  if (getSpellcastingItemDefinition(item.id) || item.id === "меч-мести") systemData.attunement = "required";
+  if (getSpellcastingItemDefinition(item.id) || item.id === "меч-мести" || item.id === SPELL_RING_ID) {
+    systemData.attunement = "required";
+  }
   const armorProfile = classification.documentType === "equipment"
     ? resolveMagicArmorProfile(item, activityOptions.gear) : null;
   if (armorProfile) {
@@ -4085,24 +4098,21 @@ export class MagicItemsCompendiumService {
     return true;
   }
 
-  applyDnd5eRollHitDie(rolls, context = {}) {
-    const actor = context?.subject ?? context?.actor ?? null;
-    const medallion = collectionValues(actor?.items).find((item) => (
-      magicItemIdOf(item) === "медальон-затягивающихся-ран"
-      && item?.system?.equipped !== false
-      && item?.system?.attuned !== false
-    ));
-    if (!medallion) return true;
-    const rolledHealing = collectionValues(rolls)
-      .reduce((total, roll) => total + Math.max(0, toNumber(roll?.total, 0)), 0);
-    const current = toNumber(actor?.system?.attributes?.hp?.value, 0);
-    const maximum = toNumber(
-      actor?.system?.attributes?.hp?.effectiveMax ?? actor?.system?.attributes?.hp?.max,
-      current
+  applyDnd5eRollHitDie(_rolls, context = {}) {
+    const actor = context?.subject ?? context?.actor;
+    const hp = actor?.system?.attributes?.hp;
+    const updates = context?.updates?.actor;
+    const key = "system.attributes.hp.value";
+    const prepared = updates?.[key];
+    if (!Number.isFinite(prepared) || !(prepared > hp?.value)) return true;
+
+    const wearsMedallion = collectionValues(actor.items).some(item =>
+      magicItemIdOf(item) === "медальон-затягивающихся-ран" && isItemEquipped(item)
+      && (item.system.attunement !== "required" || item.system.attuned === true)
     );
-    const prepared = toNumber(context?.updates?.actor?.["system.attributes.hp.value"], current);
-    if (rolledHealing > 0 && context?.updates?.actor) {
-      context.updates.actor["system.attributes.hp.value"] = Math.min(maximum, prepared + rolledHealing);
+    if (wearsMedallion) {
+      const maximum = hp.effectiveMax ?? Math.max(0, hp.max + (hp.tempmax ?? 0));
+      if (Number.isFinite(maximum)) updates[key] = Math.min(maximum, prepared + (prepared - hp.value));
     }
     return true;
   }
@@ -4349,7 +4359,7 @@ export class MagicItemsCompendiumService {
     return this.syncOwnedMagicItems(options);
   }
 
-  async syncOwnedMagicItems({ dryRun = false, reportToConsole = true } = {}) {
+  async syncOwnedMagicItems({ dryRun = false, reportToConsole = true, syncCompendium = true } = {}) {
     const foundryGame = this.gameProvider?.() ?? globalThis.game;
     const report = {
       dryRun: dryRun === true,
@@ -4379,7 +4389,7 @@ export class MagicItemsCompendiumService {
       return report;
     }
 
-    const syncedPack = await this.sync();
+    const syncedPack = syncCompendium ? await this.sync() : null;
     const pack = foundryGame.packs?.get?.(PACK_ID) ?? syncedPack;
     if (!pack) {
       throw new Error(`Magic items compendium '${PACK_ID}' is unavailable after sync.`);
@@ -4520,6 +4530,19 @@ export class MagicItemsCompendiumService {
       this.consoleProvider?.()?.table?.(tableRows);
     }
     return report;
+  }
+
+  getCraftCatalog() {
+    this.craftCatalog ??= normalizeMagicItems().map((item) => {
+      const spell = /^свиток-заклинания-([1-9])-го-уровня$/u.exec(item.id);
+      const cantrip = item.id === "свиток-заклинания-заговора";
+      return {
+        ...item, sourceType:"magicItem", rarity:normalizeRarity(item.rarity),
+        equipmentType:/свиток/iu.test(item.itemType + " " + item.name) ? "Свиток" : item.itemType,
+        ...(spell || cantrip ? {spellLevel:cantrip ? 0 : Number(spell[1])} : {})
+      };
+    });
+    return this.craftCatalog;
   }
 
   async getMagicItemDocument(magicItemId, fallbackName = "") {

@@ -37,3 +37,81 @@ test("only the existing Rebreya menu launches the new window and edits stay in t
   assert.match(template, /data-craft-action="confirm"/u);
   assert.match(template, /\{\{#if manual\}\}/u);
 });
+
+test("recipe navigation preserves the current allocation and actor, changing product starts a new draft", async () => {
+  const { AlchemyCraftingApp } = await application();
+  const app = new AlchemyCraftingApp({}, "group", "actor");
+  app.selectRecipe("potion");
+  app.selection.items = [{ itemId: "fire", quantity: 2 }];
+  app.catalystKey = "gold";
+  app.operationId = "retry";
+  app.selectRecipe("");
+  assert.equal(app.showDetail, false);
+  app.selectRecipe("potion");
+  assert.equal(app.actorId, "actor");
+  assert.equal(app.selection.items[0].quantity, 2);
+  assert.equal(app.catalystKey, "gold");
+  assert.equal(app.operationId, "retry");
+  app.selectRecipe("other");
+  assert.equal(app.selection.items, undefined);
+  assert.equal(app.operationId, null);
+  const template = await readFile(new URL("../templates/alchemy-crafting.hbs", import.meta.url), "utf8");
+  for (const part of ["{{name}} <b>{{available}}", "data-craft-back", "Зелья не найдены", "Выберите зелье"]) assert.ok(template.includes(part), part);
+});
+
+test("only owned usable alchemy tools offer a single crafting shortcut for their actor", async () => {
+  const { bindAlchemyCraftingAction } = await import("../scripts/integrations/dnd5e-sheet-extensions.js");
+  let click, button, opened;
+  const root = {
+    ownerDocument: { createElement: () => ({ dataset: {}, addEventListener(_, fn) { click = fn; } }) },
+    querySelector: () => button, prepend: (node) => { button = node; }
+  };
+  let members = [];
+  const api = { openAlchemyCraftingApp: (args) => { opened = args; },
+    groupContextService: { resolveReferenceForCurrentUser() {
+      if (members === null) throw new Error("Группа недоступна");
+      return { members };
+    } } };
+
+  const item = { type: "tool", actor: { id: "a", type: "character", isOwner: false }, system: { quantity: 1, type: { baseItem: "rebreyaAlchemy" } }, flags: { "rebreya-main": { rank: 2 } } };
+  bindAlchemyCraftingAction(root, item, api);
+  assert.equal(button, undefined);
+  item.actor.isOwner = true;
+  bindAlchemyCraftingAction(root, item, api);
+  assert.equal(button, undefined, "actor outside current party");
+  members = null;
+  bindAlchemyCraftingAction(root, item, api);
+  assert.equal(button, undefined, "party unavailable");
+  members = [item.actor];
+  bindAlchemyCraftingAction(root, { ...item, actor: { ...item.actor, type: "npc" } }, api);
+  assert.equal(button, undefined, "non-character holder");
+  bindAlchemyCraftingAction(root, { ...item, type: "loot" }, api);
+  assert.equal(button, undefined);
+  bindAlchemyCraftingAction(root, item, api);
+  assert.ok(button);
+  const first = button;
+  bindAlchemyCraftingAction(root, item, api);
+  assert.equal(button, first);
+  members = [];
+  await click();
+  assert.equal(opened, undefined, "party changed while sheet was open");
+  members = [item.actor];
+  await click();
+  assert.deepEqual(opened, { actorId: "a" });
+});
+
+test("losing access to a crafter requires an explicit new choice before reading any stock", async t => {
+  const previous = globalThis.game;
+  t.after(() => { globalThis.game = previous; });
+  globalThis.game = { user: { isGM:true } };
+  const {AlchemyCraftingApp} = await application();
+  const api = {
+    groupContextService:{resolveReferenceForGroup:()=>({members:[{type:"character",id:"other",name:"Ива"}]})},
+    alchemyCraftingService:{view:async()=>{throw Error("read someone else's stock");}}
+  };
+  const app = new AlchemyCraftingApp(api,"party","missing");
+  const context = await app._prepareContext();
+  assert.equal(context.chooseReplacement,true);
+  assert.equal(context.actors[0].id,"other");
+  assert.equal(app.actorId,"missing");
+});

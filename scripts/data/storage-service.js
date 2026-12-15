@@ -21,7 +21,7 @@ import {
 import {
   normalizeStorageTriggerState,
   validateStorageTriggerDefinitions
-} from "./storage-trigger-service.js";
+} from "./storage-trigger-service.js?v=1.4.197-door-trigger-target";
 
 export const STORAGE_ACTOR_FLAG = "storage";
 export const STORAGE_TOKEN_FLAG = "storage";

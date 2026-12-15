@@ -317,3 +317,9 @@ test("claimed external coins do not become internal container coins when a windo
   const context=await app._prepareContext();
   assert.equal(context.generated.internalCurrencyValue,200);assert.equal(context.generated.coins.totalCopper,0);
 });
+
+test("only manager controls have a settings scroller, separate from generate and clear", () => {
+  const html = readFileSync(new URL("../templates/lootgen-app.hbs", import.meta.url),"utf8");
+  const manager = html.split("{{#if canManage}}")[1].split("</aside>")[0];
+  assert.match(manager,/rm-app-section-heading[\s\S]*lootgen-new-window[\s\S]*rm-lootgen-scroll[\s\S]*lootgen-delete-template[\s\S]*rm-lootgen-settings[\s\S]*<footer[\s\S]*lootgen-generate[\s\S]*lootgen-clear[\s\S]*lootgen-save-template/);
+});

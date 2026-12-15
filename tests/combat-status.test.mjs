@@ -1427,7 +1427,104 @@ test("frightened status sync leaves only the strongest duplicate as an active na
   }]);
 });
 
-test("frightened create hook ignores DAE auto-created static statuses", async () => {
+test("ownership change hands a pending frightened sync to the new owner once", async t => {
+  const { registerCombatHooks } = await import("../scripts/combat/hooks.js");
+  const previous = { Actor: globalThis.Actor, game: globalThis.game, Hooks: globalThis.Hooks, fromUuid: globalThis.fromUuid };
+  t.after(() => Object.assign(globalThis, previous));
+  class TestActor {}
+  globalThis.Actor = TestActor;
+  const first = { id: "a", active: true }, next = { id: "b", active: true };
+  const owners = new Set([first, next]);
+  const actor = new TestActor();
+  const writes = [];
+  Object.assign(actor, {
+    id: "hero", testUserPermission: user => owners.has(user),
+    updateEmbeddedDocuments: async (_type, docs) => writes.push([game.user.id, docs.map(doc => doc._id)])
+  });
+  const fear = id => ({ id, origin: "Actor.source", name: "Испуг " + id, parent: actor,
+    statuses: ["frightened"], flags: { "rebreya-main": { statusId: "frightened", statusValue: Number(id) } } });
+  const deleted = fear("4");
+  actor.effects = { contents: [fear("2")] };
+  const service = new CombatStatusService({});
+  const hooks = new Map();
+  globalThis.Hooks = { on: (name, fn) => hooks.set(name, fn) };
+  globalThis.game = { user: next, users: [first, next] };
+  registerCombatHooks({ combatStatusService: service });
+  assert.equal(await service.handleActiveEffectDeleted(deleted), false);
+  const pending = Promise.withResolvers();
+  globalThis.fromUuid = () => pending.promise;
+  game.user = first;
+  const initial = new CombatStatusService({}).handleActiveEffectDeleted(deleted);
+  owners.delete(first);
+  pending.resolve(null);
+  assert.equal(await initial, false);
+  game.user = next;
+  const update = hooks.get("updateActor");
+  await update(actor, { name: "hero" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes, []);
+  await update(actor, { ownership: { "-=a": null } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes, [["b", ["2"]]]);
+});
+
+function useActiveGm(t) {
+  const previous = globalThis.game;
+  globalThis.game = { user: { id: "gm", isGM: true, active: true } };
+  t.after(() => { globalThis.game = previous; });
+}
+
+test("only the active GM or first active owner reconciles token effects on each hook", async t => {
+  const previous = { Actor: globalThis.Actor, game: globalThis.game };
+  t.after(() => Object.assign(globalThis, previous));
+  class TestActor {}
+  globalThis.Actor = TestActor;
+  const users = ["gm1", "gm2", "guest", "b", "a", "0"].map(id => ({
+    id, active: id !== "0", isGM: id.startsWith("gm")
+  }));
+  const owners = new Set(["a", "b", "0"]);
+  globalThis.game = { users: { contents: users, activeGM: users[1] } };
+  const writes = [];
+  const actor = Object.assign(new TestActor(), {
+    id: "actor", isToken: true,
+    testUserPermission: (user, permission) => permission === "OWNER" && owners.has(user.id),
+    updateEmbeddedDocuments: async (_type, docs) => writes.push([game.user.id, docs.map(doc => doc._id)])
+  });
+  const weak = { id: "weak", parent: actor, name: "Weakened 2", flags: {} };
+  const fear = n => ({ id: String(n), name: "Испуг " + n, parent: actor, statuses: ["frightened"],
+    flags: { "rebreya-main": { statusId: "frightened", statusValue: n } } });
+  const deleted = fear(4);
+  actor.effects = { contents: [weak, deleted, fear(2)] };
+  async function check(expected) {
+    for (const [hook, effect, id] of [
+      ["handleActiveEffectCreated", weak, "weak"],
+      ["handleActiveEffectUpdate", weak, "weak"],
+      ["handleActiveEffectDeleted", deleted, "2"]
+    ]) {
+      writes.length = 0;
+      for (const user of users) {
+        game.user = user;
+        actor.isOwner = owners.has(user.id);
+        await new CombatStatusService({})[hook](effect);
+      }
+      assert.deepEqual(writes, expected ? [[expected, [id]]] : [], hook);
+    }
+  }
+  await check("gm2");
+  users[0].active = users[1].active = false;
+  await check("a");
+  owners.delete("a");
+  await check("b");
+  game.user = users[3];
+  const pending = new CombatStatusService({}).handleActiveEffectDeleted(deleted);
+  owners.delete("b");
+  actor.isOwner = false;
+  assert.equal(await pending, false);
+  await check(null);
+});
+
+test("frightened create hook ignores DAE auto-created static statuses", async t => {
+  useActiveGm(t);
   const previousActor = globalThis.Actor;
   class TestActor {}
   globalThis.Actor = TestActor;
@@ -1499,7 +1596,8 @@ test("frightened create hook ignores DAE auto-created static statuses", async ()
   }
 });
 
-test("frightened update hook ignores DAE auto-created static statuses", async () => {
+test("frightened update hook ignores DAE auto-created static statuses", async t => {
+  useActiveGm(t);
   const previousActor = globalThis.Actor;
   class TestActor {}
   globalThis.Actor = TestActor;
@@ -1618,7 +1716,8 @@ test("frightened pre-delete hook suppresses DAE static marker animation", () => 
   assert.equal(options.animate, false);
 });
 
-test("frightened delete hook ignores DAE auto-created static statuses", async () => {
+test("frightened delete hook ignores DAE auto-created static statuses", async t => {
+  useActiveGm(t);
   const previousActor = globalThis.Actor;
   class TestActor {}
   globalThis.Actor = TestActor;
@@ -1925,7 +2024,8 @@ test("unvalued discreet status halves movement instead of using a counter value"
   }]);
 });
 
-test("external named Rebreya statuses are canonicalized on create", async () => {
+test("external named Rebreya statuses are canonicalized on create", async t => {
+  useActiveGm(t);
   const previousActor = globalThis.Actor;
   class TestActor {}
   globalThis.Actor = TestActor;
@@ -1974,7 +2074,8 @@ test("external named Rebreya statuses are canonicalized on create", async () => 
   }
 });
 
-test("frightened update hook skips already canonical suppressed duplicates", async () => {
+test("frightened update hook skips already canonical suppressed duplicates", async t => {
+  useActiveGm(t);
   const previousActor = globalThis.Actor;
   class TestActor {}
   globalThis.Actor = TestActor;

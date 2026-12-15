@@ -227,6 +227,10 @@ test("decaying damage counter displays the current amount while exposing one tec
   const globals = installFoundryGlobals();
   try {
     class TestStatusCounter {
+      get dataSource() {
+        return this.parent.getFlag("statuscounter", "config")?.dataSource ?? "flags.statuscounter.value";
+      }
+
       constructor(parent, data = {}) {
         this.parent = parent;
         Object.assign(this, data);
@@ -264,6 +268,7 @@ test("decaying damage counter displays the current amount while exposing one tec
     };
     const counter = new DecayingDamageCounter(effect, {});
 
+    assert.equal(counter.dataSource, `flags.${MODULE_ID}.decayingDamageStackCount`);
     assert.equal(counter.visible, true);
     assert.equal(counter.displayValue, 10);
     assert.equal(counter._sourceValue, 1);

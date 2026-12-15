@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { getInstalledUpgradeItems } from "../scripts/data/item-upgrade-service.js";
+import { normalizeEconomyDataset } from "../scripts/data/normalizer.js";
+import { mergeGearCatalogExtensions } from "../scripts/data/importer.js";
+import { createDnd5eItemData } from "../scripts/data/gear-compendium.js";
+import { buildUpgradeAutomationManifest, resolveUpgradeCatalogEntry } from "../scripts/data/upgrade-automation-manifest.js";
 
 test("installed upgrades use keyed lookups in slot order and support array actors", () => {
   const first = {id:"first"}, second = {id:"second"};
@@ -144,6 +148,121 @@ function makeService(Service) {
   return new Service(null, { getManifest: async () => [{ productId: "mithril-upgrade", gearId: "mithril-upgrade",
     profile: { compatibility: ["any"] }, decision: "simple-implemented", reason: "Approved test fixture" }] });
 }
+
+test("an imported spiked armor trim installs with either catalog ID and preserves its stored profile", async () => {
+  const restore = installFoundryStubs();
+  const oldConst = globalThis.CONST;
+  globalThis.CONST = { DOCUMENT_OWNERSHIP_LEVELS: { OBSERVER: 2 } };
+  try {
+    const read = async name => JSON.parse(await readFile(new URL(`../data/${name}.json`, import.meta.url), "utf8"));
+    const [gear, upgrades, implants, decisions] = await Promise.all(
+      ["gear", "upgrades", "implants", "upgrade-automation-manifest"].map(read)
+    );
+    const manifest = buildUpgradeAutomationManifest(upgrades, gear, decisions);
+    const normalized = normalizeEconomyDataset({ gear: mergeGearCatalogExtensions(gear, { upgrades, implants }) });
+    const importedUpgrades = normalized.gear.filter(row => row.upgrade);
+    assert.equal(importedUpgrades.length, manifest.length);
+    for (const row of importedUpgrades) {
+      assert.deepEqual(resolveUpgradeCatalogEntry(row.id, manifest).entry?.profile, row.upgrade, row.id);
+    }
+    const imported = normalized.gear.find(row => row.id === "shipastaya-otdelka-dospekha");
+    assert.ok(imported);
+    const rawId = upgrades.find(row => row.name === imported.name).productId;
+    assert.notEqual(rawId, imported.id);
+
+    const { ItemUpgradeService } = await import("../scripts/data/item-upgrade-service.js");
+    const service = new ItemUpgradeService(null, { getManifest: async () => manifest });
+    for (const gearId of [imported.id, rawId]) {
+      const actor = new FakeActor();
+      const host = actor.addItem({ _id: "armor", type: "equipment", system: { quantity: 1, type: { value: "heavy" } } });
+      const data = createDnd5eItemData(imported, new Map());
+      data.flags[MODULE_ID].gearId = gearId;
+      const trim = actor.addItem(data);
+      const projection = await service.getUpgradeProjection(trim);
+      assert.equal(projection.legacyOverride, false);
+      assert.equal(projection.availability.decision, "event-implemented");
+      assert.equal(projection.availability.available, true);
+      assert.equal(await service.installItemUpgrade(host, trim), trim);
+      assert.equal(trim.system.container, host.id);
+      assert.equal(trim.flags[MODULE_ID].gearId, gearId);
+      assert.deepEqual(trim.flags[MODULE_ID].upgrade, imported.upgrade);
+
+      const custom = actor.addItem({ ...data, _id: "custom" });
+      custom.flags[MODULE_ID].upgrade.effect += " custom";
+      await assert.rejects(service.installItemUpgrade(host, custom), error => error.code === "unavailable");
+      assert.deepEqual(custom.updates, []);
+    }
+  } finally {
+    restore();
+    globalThis.CONST = oldConst;
+  }
+});
+
+test("catalog upgrades require the focus, grip, material, bow, closure or worn evidence on their hosts", async () => {
+  const restore = installFoundryStubs();
+  try {
+    const read = async name => JSON.parse(await readFile(new URL(`../data/${name}.json`, import.meta.url), "utf8"));
+    const [gear, upgrades, decisions, materials] = await Promise.all(["gear", "upgrades", "upgrade-automation-manifest", "materials"].map(read));
+    const manifest = buildUpgradeAutomationManifest(upgrades, gear, decisions);
+    const { ItemUpgradeService } = await import("../scripts/data/item-upgrade-service.js");
+    const materialById = new Map(materials.map(material => [material.id, material]));
+    let modelReads = 0;
+    const service = new ItemUpgradeService({
+      async getModel() {
+        modelReads++;
+        return { materialById };
+      }
+    }, { getManifest: async () => manifest });
+    const host = (type, system = {}, flags = {}) => ({ type, system: { quantity: 1, ...system }, flags: { [MODULE_ID]: flags } });
+    const equipment = (value, system = {}, flags = {}) => host("equipment", { type: { value }, ...system }, flags);
+    const weapon = (baseItem, properties = [], flags = {}) => host("weapon", { type: { value: "martialM", baseItem }, properties }, flags);
+    const container = (identifier, flags = {}) => host("container", { identifier, properties: new Set(["mgc"]) }, flags);
+
+    for (const [qualifier, accepted, rejected] of [
+      ["spellcasting-focus", [
+        equipment("trinket", { properties: new Set(["foc"]) }),
+        host("loot", { type: { value: "gear" } }, { gearId: "kristall-fokusirovka" })
+      ], [equipment("wondrous"), equipment("wand", { properties: ["mgc"] })]],
+      ["grip-change", [weapon("longsword", ["lchGrip"])], [weapon("longsword", ["ver"])]],
+      ["metallic", [
+        weapon("longsword", [], { predominantMaterialId: "stal" }),
+        weapon("dagger", [], { predominantMaterialId: "material-168" }),
+        weapon("longsword", [], { upgradeCompatibilityTags: ["metallic"] })
+      ], [weapon("longsword", [], { predominantMaterialId: "derevo" }), weapon("longsword", [], { predominantMaterialName: "Металл" })]],
+      ["bow-or-crossbow", [
+        weapon("shortbow"), weapon("lightcrossbow")
+      ], [weapon("pistol", ["fir", "amm"]), weapon("sling", ["amm"])]],
+      ["closable-container", [
+        container("bag-of-holding"), container("chest"), container("custom-chest", { upgradeCompatibilityTags: ["closable-container"] })
+      ], [container("bucket"), container("custom-basket"), equipment("wondrous", {}, { upgradeCompatibilityTags: ["worn"] })]],
+      ["worn", [
+        equipment("wondrous", { identifier: "cloak-of-protection" }),
+        equipment("clothing", { properties: ["mgc"] }),
+        equipment("wondrous", {}, { heroDollSlots: ["neck"] })
+      ], [equipment("wondrous", { identifier: "pearl-of-power", equipped: true }), equipment("clothing")]]
+    ]) {
+      const entry = manifest.find(row => row.profile.compatibility.includes(qualifier));
+      assert.ok(entry, qualifier);
+      for (const data of accepted) {
+        const actor = new FakeActor();
+        const target = actor.addItem({ ...data, _id: "host" });
+        const upgrade = makeUpgrade(actor, { gearId: entry.normalizedGearId, flags: { [MODULE_ID]: { upgrade: entry.profile } } });
+        assert.equal(await service.installItemUpgrade(target, upgrade), upgrade, qualifier);
+        assert.equal(upgrade.system.container, target.id, qualifier);
+      }
+      for (const data of rejected) {
+        const actor = new FakeActor();
+        const target = actor.addItem({ ...data, _id: "host" });
+        const upgrade = makeUpgrade(actor, { gearId: entry.normalizedGearId, flags: { [MODULE_ID]: { upgrade: entry.profile } } });
+        await assert.rejects(service.installItemUpgrade(target, upgrade), e => e.code === "incompatible", qualifier);
+        assert.equal(target.updates.length + upgrade.updates.length + actor.created.length, 0, qualifier);
+      }
+    }
+    assert.equal(modelReads, 3);
+  } finally {
+    restore();
+  }
+});
 
 test("upgrade hosts are limited to weapons, outerwear and explicit wondrous item types", async () => {
   const { buildUpgradeHostDescriptor, getItemUpgradeCategory } = await import("../scripts/data/item-upgrade-service.js");

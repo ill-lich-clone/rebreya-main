@@ -3,19 +3,17 @@
     {{#if canManage}}
       <aside class="rm-app-sidebar rm-lootgen-controls">
         <div class="rm-app-section-heading">
-          <p class="rm-eyebrow">Настройка</p>
           <h3>Параметры выдачи</h3>
-          <p class="rm-muted">Главные параметры сверху, дополнительные источники спрятаны в настройках.</p>
+          <button type="button" class="rm-button rm-button--secondary" data-action="lootgen-new-window" title="Открыть ещё одно окно лутгена">
+            <i class="fa-solid fa-window-restore"></i>
+            <span>Новое окно</span>
+          </button>
         </div>
-
-        <button type="button" class="rm-button rm-button--secondary" data-action="lootgen-new-window" title="Открыть ещё одно окно лутгена">
-          <i class="fa-solid fa-window-restore"></i>
-          <span>Новое окно</span>
-        </button>
+        <div class="rm-lootgen-scroll">
 
         <div class="rm-field">
           <label for="rm-lootgen-template-{{appKey}}">Шаблон генерации</label>
-          <div class="rm-lootgen-primary-actions">
+          <div class="rm-lootgen-templates">
             <select id="rm-lootgen-template-{{appKey}}" data-action="lootgen-template-select">
               <option value="">Выберите шаблон</option>
               {{#each form.lootgenTemplates}}
@@ -191,6 +189,8 @@
           </div>
         </details>
 
+        </div>
+        <footer class="rm-lootgen-footer">
         <div class="rm-lootgen-primary-actions">
           <button
             type="button"
@@ -216,6 +216,7 @@
           <i class="fa-solid fa-floppy-disk"></i>
           <span>Сохранить шаблон</span>
         </button>
+        </footer>
       </aside>
     {{/if}}
 

@@ -1,47 +1,70 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, mkdirSync, unlinkSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, mkdirSync, unlinkSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 
-const installed = fileURLToPath(new URL("../../../../midi-qol/", import.meta.url));
+const installed = process.env.MIDI_QOL_TEST_MODULE_DIR
+  ?? fileURLToPath(new URL("../../../../midi-qol/", import.meta.url));
 const patch = fileURLToPath(new URL("patches/midi-qol.patch", import.meta.url));
 const bundleName = "midi-qol.js";
-const manifest = JSON.parse(readFileSync(join(installed, "module.json"), "utf8"));
 const patchManifest = JSON.parse(readFileSync(new URL("manifest.json", import.meta.url), "utf8"));
-const sourceHashes = patchManifest.files.find((file) => file.path === bundleName);
-assert.equal(manifest.version, patchManifest.beforeVersion, "The installed Midi-QOL is a different release");
-const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+const sha256 = (data) => data === null ? null : createHash("sha256").update(data).digest("hex");
+
+function readFiles(directory) {
+  return patchManifest.files.map(file => {
+    const filename = join(directory, file.path);
+    return existsSync(filename) ? readFileSync(filename) : null;
+  });
+}
+
+function matches(files, state) {
+  return patchManifest.files.every((file, index) => sha256(files[index]) === file[state + "Sha256"]);
+}
 
 function readSource() {
-  const installedBytes = readFileSync(join(installed, bundleName));
-  const installedHash = sha256(installedBytes);
-  assert.ok([sourceHashes.beforeSha256, sourceHashes.afterSha256].includes(installedHash), "Installed Midi-QOL does not match either manifest hash");
+  const manifest = JSON.parse(readFileSync(join(installed, "module.json"), "utf8"));
+  const installedFiles = readFiles(installed);
+  const patchedInstall = manifest.version === patchManifest.afterVersion && matches(installedFiles, "after");
+  const originalInstall = manifest.version === patchManifest.beforeVersion && matches(installedFiles, "before");
+  assert.ok(patchedInstall || originalInstall, "Installed Midi-QOL does not match either patch state");
+
   const workspace = mkdtempSync(join(tmpdir(), "rebreya-midi-"));
-  const copy = join(workspace, "midi-qol", bundleName);
-  mkdirSync(dirname(copy));
-  writeFileSync(copy, installedBytes);
+  const copy = join(workspace, "midi-qol");
+  mkdirSync(copy);
+  for (const [index, file] of patchManifest.files.entries()) {
+    if (installedFiles[index] !== null) writeFileSync(join(copy, file.path), installedFiles[index]);
+  }
+  const apply = (...flags) => execFileSync("git", ["-c", "core.autocrlf=false", "apply", ...flags, patch], { cwd: workspace });
   try {
-    if (installedHash === sourceHashes.afterSha256) {
-      execFileSync("git", ["-c", "core.autocrlf=false", "apply", "--reverse", patch], { cwd: workspace });
-    }
-    const original = readFileSync(copy);
-    assert.equal(sha256(original), sourceHashes.beforeSha256, "The original Midi-QOL bytes do not match the manifest");
-    if (process.env.MIDI_DISCONNECT_TEST_UNPATCHED === "1") return original.toString("utf8");
-    execFileSync("git", ["-c", "core.autocrlf=false", "apply", patch], { cwd: workspace });
-    const patched = readFileSync(copy);
-    assert.equal(sha256(patched), sourceHashes.afterSha256, "Patched Midi-QOL does not match the manifest");
-    execFileSync(process.execPath, ["--check", copy]);
-    execFileSync("git", ["-c", "core.autocrlf=false", "apply", "--reverse", patch], { cwd: workspace });
-    assert.deepEqual(readFileSync(copy), original, "Reverse patch must restore the original bytes");
-    return patched.toString("utf8");
+    if (patchedInstall) apply("--reverse");
+    const originalFiles = readFiles(copy);
+    assert.ok(matches(originalFiles, "before"), "Original Midi-QOL files do not match the manifest");
+    if (process.env.MIDI_DISCONNECT_TEST_UNPATCHED === "1") return readFileSync(join(copy, bundleName), "utf8");
+
+    apply();
+    assert.ok(matches(readFiles(copy), "after"), "Patched Midi-QOL files do not match the manifest");
+    const updatedManifest = JSON.parse(readFileSync(join(copy, "module.json"), "utf8"));
+    assert.equal(updatedManifest.version, patchManifest.afterVersion);
+    const [entrypoint] = updatedManifest.esmodules;
+    assert.equal(updatedManifest.esmodules.length, 1);
+    const entry = join(copy, entrypoint);
+    assert.match(readFileSync(entry, "utf8"), /^export \* from "\.\/midi-qol\.js\?v=14\.6\.8-rebreya\.1";\n$/u);
+    for (const file of [entry, join(copy, bundleName)]) execFileSync(process.execPath, ["--check", file]);
+    const patched = readFileSync(join(copy, bundleName), "utf8");
+    apply("--reverse");
+    assert.deepEqual(readFiles(copy), originalFiles, "Reverse patch must restore the original bytes");
+    return patched;
   } finally {
-    unlinkSync(copy);
-    rmdirSync(dirname(copy));
+    for (const file of patchManifest.files) {
+      const filename = join(copy, file.path);
+      if (existsSync(filename)) unlinkSync(filename);
+    }
+    rmdirSync(copy);
     rmdirSync(workspace);
   }
 }
@@ -83,9 +106,10 @@ function fakeTimers() {
   };
 }
 
-function reactionFixture({ choose, deletePrompt = () => {}, isGM = false }) {
+function reactionFixture({ choose, deletePrompt = () => {}, isGM = false, rebreyaActive, showReactionChatMessage = true }) {
   const timer = fakeTimers();
   const errors = [];
+  let created = 0;
   let deleted = 0;
   let reset = 0;
   const target = {
@@ -109,10 +133,16 @@ function reactionFixture({ choose, deletePrompt = () => {}, isGM = false }) {
     asyncHooksCall: async () => true,
     reactionTriggerLabelFor: () => "isAttacked",
     reactionPromptFor: () => "trigger",
-    game: { user: { id: "owner" }, i18n: { format: () => "reaction" } },
-    ChatMessage: { create: async () => ({ delete() { deleted++; return deletePrompt(); } }) },
+    game: {
+      user: { id: "owner" }, i18n: { format: () => "reaction" },
+      modules: new Map(rebreyaActive === undefined ? [] : [["rebreya-main", { active: rebreyaActive }]])
+    },
+    ChatMessage: { create: async () => {
+      created++;
+      return { delete() { deleted++; return deletePrompt(); } };
+    } },
     Workflow: { getWorkflow() {} },
-    configSettings: { reactionTimeout: 30, showReactionChatMessage: true },
+    configSettings: { reactionTimeout: 30, showReactionChatMessage },
     showReactionAttackRollOptions: {},
     foundry: { utils: { randomID: () => "reaction-id" } },
     reactionTimers: new Map(),
@@ -132,6 +162,7 @@ function reactionFixture({ choose, deletePrompt = () => {}, isGM = false }) {
     pause: api.pauseReactionTimeout,
     timer,
     errors,
+    get created() { return created; },
     get deleted() { return deleted; },
     get reset() { return reset; }
   };
@@ -182,6 +213,32 @@ test("native GM reaction success keeps its result, document refresh, and cleanup
   assert.equal(fixture.timer.pending.size, 0);
   assert.equal(fixture.deleted, 1);
   assert.equal(fixture.reset, 1);
+});
+
+test("the native prompt only whispers when configured and Rebreya is inactive", async () => {
+  for (const [rebreyaActive, showReactionChatMessage, expectedWhispers] of [
+    [true, true, 0],
+    [true, false, 0],
+    [false, true, 1],
+    [undefined, true, 1],
+    [undefined, false, 0]
+  ]) {
+    const chosen = { name: "Shield", uuid: "activity" };
+    const requests = [];
+    const fixture = reactionFixture({ rebreyaActive, showReactionChatMessage, choose: async (...args) => {
+      requests.push(args);
+      return chosen;
+    } });
+
+    assert.equal(await fixture.start(), chosen);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0][0], "chooseReactions");
+    assert.equal(requests[0][2].reactionFlavor, "reaction");
+    assert.equal(fixture.created, expectedWhispers,
+      "Whisper count for active=" + rebreyaActive + ", setting=" + showReactionChatMessage);
+    assert.equal(fixture.deleted, expectedWhispers);
+    assert.equal(fixture.timer.pending.size, 0);
+  }
 });
 
 test("an on-time selection extends the request once without pausing unselected requests", async () => {

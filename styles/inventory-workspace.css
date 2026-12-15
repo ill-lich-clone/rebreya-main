@@ -1,0 +1,35 @@
+/* Reserve the width of the protruding tabs at intermediate viewport sizes. */
+@media (min-width: 1440px) and (max-width: 1543px) {
+  .application.rebreya-inventory-app:has(.rm-inventory-book__page:not([data-tab="downtime"])) {
+    left: max(8px, calc((100vw - 1424px) / 2)) !important;
+  }
+}
+.rebreya-inventory-app .rm-inventory-book__header[data-compact] {
+  height: 154px;
+  min-height: 154px;
+  padding: 12px 20px;
+}
+.rebreya-inventory-app .rm-inventory-book__header[data-compact]::before { background-position: center 58%; }
+.rebreya-inventory-app [data-compact] .rm-inventory-book__identity { grid-template-columns: 86px minmax(0,1fr); gap: 4px 12px; }
+.rebreya-inventory-app [data-compact] .rm-inventory-book__identity-crest { zoom: .69; }
+.rebreya-inventory-app [data-compact] .rm-inventory-book__heading { padding-top: 10px; }
+.rebreya-inventory-app [data-compact] .rm-inventory-book__title { font-size: 30px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rebreya-inventory-app [data-compact] .rm-inventory-book__section-title { margin-left: 0; }
+.rebreya-inventory-app .rm-inventory-book:has(.rm-inventory-book__header[data-compact]) .rm-inventory-book__tabs { top: 94px; }
+.rebreya-inventory-app button[data-toggle-panorama] {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--rm-surface-overlay);
+  color: var(--rm-accent-strong);
+  border-color: var(--rm-border-strong);
+  width: fit-content;
+  padding: 0 12px;
+}
+.rebreya-inventory-app [data-toggle-panorama][aria-expanded="true"] i { transform: rotate(180deg); }
+.rm-crafting__picker { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(360px, 2fr); gap: 18px; }
+.rm-crafting__picker .rm-crafting__drop { justify-content: center; }
+@media (max-width: 900px) {
+  .rm-crafting__picker { grid-template-columns: minmax(0, 1fr); }
+}

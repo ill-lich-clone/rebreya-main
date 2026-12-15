@@ -8,6 +8,44 @@ const readForwarder = async url => (await readFile(url, "utf8")).replace(/\r\n/g
 
 const RELEASED_CACHE_VERSION = "1\\.4\\.96";
 
+test("shared files observed twice during startup use one runtime URL", async () => {
+  const owners = new Set([
+    "constants", "sha256", "item-value", "storage-trigger-service", "compendium-utils",
+    "storage-transfer-ui", "storage-token-overlay", "durability-rules", "durability-item-presentation",
+    "inventory-material-quantity", "weapon-mod-activities", "item-classification",
+    "item-instance-documents", "storage-access", "active-effect-changes", "map-object-token-service",
+    "durable-mutation-journal", "races-compendium", "midi-usage-card", "magic-item-classification",
+    "glossary-compendium", "crosshairs", "durability-hooks"
+  ]);
+  const seen = new Map();
+  for (const { path, source } of await readJavaScriptTree("../scripts/")) {
+    for (const [, specifier, owner] of source.matchAll(/["'](\.{1,2}\/[^"'\n]*?([\w-]+)\.js(?:\?[^"'\n]*)?)["']/gu)) {
+      if (!owners.has(owner)) continue;
+      const url = new URL(specifier, `file:///module/${path}`);
+      if (!seen.has(url.pathname)) seen.set(url.pathname, new Set());
+      seen.get(url.pathname).add(url.search);
+    }
+  }
+  assert.deepEqual(new Set([...seen.keys()].map(path => path.split("/").at(-1).slice(0, -3))), owners);
+  const aliases = [...seen.entries()].filter(([, queries]) => queries.size !== 1)
+    .map(([path, queries]) => [path, [...queries]]);
+  assert.deepEqual(aliases, []);
+});
+
+test("manual dialogs load from the action which opens them", async () => {
+  for (const [file, name] of [
+    ["main.js", "durability-outcome-dialog"],
+    ["data/implant-service.js", "implant-loadout-dialog"],
+    ["integrations/dnd5e-sheet-extensions.js", "storage-journal-viewer"]
+  ]) {
+    const source = await readFile(new URL(`../scripts/${file}`, import.meta.url), "utf8");
+    const imports = new RegExp(`import\\(\\s*["'][^"'\\n]*/${name}\\.js(?:\\?[^"'\\n]*)?["']\\s*\\)`, "u");
+    const staticImports = new RegExp(`from\\s+["'][^"'\\n]*/${name}\\.js`, "u");
+    assert.ok(imports.test(source), `${file}: load ${name} on demand`);
+    assert.ok(!staticImports.test(source), `${file}: ${name} must be absent from the static imports`);
+  }
+});
+
 test("player sync owners share the released cache key at every runtime import", async () => {
   const owners = new Set(["hero-doll-service", "socket-command-bus", "socket-command-scheduling", "privileged-mutation-gateway", "ui-refresh-coordinator"]);
   const seen = new Set();
@@ -25,9 +63,13 @@ test("current release advances the module cache version", async () => {
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   assert.ok(readme.includes(`- Версия: \`${manifest.version}\`.`), "README release must match module.json");
   assert.ok(readme.includes(`\`${manifest.esmodules[0]}\``), "README entrypoint must match module.json");
-  assert.equal(manifest.version, "1.6.7-sync.2");
+  assert.equal(manifest.version, "1.6.55");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
-  for (const entry of [manifest.esmodules[0], "scripts/main-1.6.3.js", "scripts/main-1.6.2.js", "scripts/main-1.5.107.js", "scripts/main-1.5.99.js", "scripts/main-1.5.86.js", "scripts/main-1.5.85.js", "scripts/main-1.5.84.js"]) {
+  const css = await readFile(new URL("../styles/main.css", import.meta.url), "utf8");
+  for (const name of ["spell-storing-ring", "curse-eater"]) {
+    assert.ok(css.includes(`@import url("./${name}.css?v=1.6.53");`), name);
+  }
+  for (const entry of [manifest.esmodules[0], "scripts/main-1.6.53.js", "scripts/main-1.6.52.js", "scripts/main-1.6.51.js", "scripts/main-1.6.50.js", "scripts/main-1.6.49.js", "scripts/main-1.6.48.js", "scripts/main-1.6.38.js", "scripts/main-1.6.37.js", "scripts/main-1.6.36.js", "scripts/main-1.6.35.js", "scripts/main-1.6.34.js", "scripts/main-1.6.33.js", "scripts/main-1.6.32.js", "scripts/main-1.6.16.js", "scripts/main-1.6.11.js", "scripts/main-1.6.3.js", "scripts/main-1.6.2.js", "scripts/main-1.5.107.js", "scripts/main-1.5.99.js", "scripts/main-1.5.86.js", "scripts/main-1.5.85.js", "scripts/main-1.5.84.js"]) {
     assert.equal((await readFile(new URL(`../${entry}`, import.meta.url), "utf8")).trim(), 'import "./main.js";');
   }
 });
@@ -37,12 +79,12 @@ test("BG3 compatibility hook imports share the updated runtime cache key", async
     const source = await readFile(new URL(`../scripts/${file}`, import.meta.url), "utf8");
     const specifier = source.match(/from ["'](\.\/hooks\.js\?[^"']+)["']/u)?.[1];
     assert.ok(specifier, `${file} imports canonical hooks`);
-    assert.equal(new URL(specifier, "file:///scripts/").searchParams.get("v"), "1.5.71");
+    assert.equal(new URL(specifier, "file:///scripts/").searchParams.get("v"), "1.6.38");
   }
 });
 
-test("clock and inventory runtime owners each share one canonical module URL", async () => {
-  const ownerPattern = /["']([^"'\n]*\/(?:group-context-service|group-state-repository|calendar-service|calendar-transition-coordinator|smalltime-compat|inventory-service|inventory-sync|inventory-app|travel-service|character-downtime-service|transport-group-drop)\.js(?:\?[^"'\n]*)?)["']/gu;
+test("clock, inventory and implant runtime owners each share one canonical module URL", async () => {
+  const ownerPattern = /["']([^"'\n]*\/(?:group-context-service|group-state-repository|calendar-service|calendar-transition-coordinator|smalltime-compat|inventory-service|inventory-sync|inventory-app|inventory-crafting-view|travel-service|character-downtime-service|transport-group-drop|implant-service|implant-loadout-dialog)\.js(?:\?[^"'\n]*)?)["']/gu;
   const cacheKeys = new Map();
   let imports = 0;
   for (const { path, source } of await readJavaScriptTree("../scripts/")) {
@@ -56,12 +98,16 @@ test("clock and inventory runtime owners each share one canonical module URL", a
   }
   assert.ok(imports >= 12);
   const updatedKeys = new Map([
-    ["inventory-app.js", "1.6.1"],
-    ["inventory-service.js", "1.6.1"],
-    ["inventory-sync.js", "1.6.1"],
+    ["inventory-app.js", "1.6.54"],
+    ["inventory-crafting-view.js", "1.6.54"],
+    ["inventory-service.js", "1.6.44"],
+    ["inventory-sync.js", "1.6.44"],
+    ["implant-service.js", "1.6.54"],
+    ["implant-loadout-dialog.js", "1.6.54"],
     ["group-context-service.js", "1.5.90"],
     ["group-state-repository.js", "1.5.90"],
     ["calendar-service.js", "1.5.90"],
+    ["calendar-transition-coordinator.js", "1.6.29"],
     ["smalltime-compat.js", "1.5.82"]
   ]);
   for (const [owner, keys] of cacheKeys) assert.deepEqual(keys, new Set([updatedKeys.get(owner) ?? "1.4.377"]), owner);
@@ -150,7 +196,7 @@ test("module manifest loads an unpinned canonical entrypoint for page-refresh up
   const manifest = JSON.parse(await readFile(manifestUrl, "utf8"));
   const [entrypoint] = manifest.esmodules;
 
-  assert.equal(manifest.version, "1.6.7-sync.2");
+  assert.equal(manifest.version, "1.6.55");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.doesNotMatch(entrypoint, /[?#]/u);
 
@@ -161,8 +207,7 @@ test("module manifest loads an unpinned canonical entrypoint for page-refresh up
 test("Lootgen window import uses the current template editing cache version", async () => {
   const entrypointSource = await readCanonicalEntrypointSource();
 
-  assert.match(entrypointSource, /lootgen-app\.js\?v=1\.5\.69/u);
-  assert.match(entrypointSource, /const MODULE_STYLE_VERSION = "1\.5\.95";/u);
+  assert.match(entrypointSource, /lootgen-app\.js\?v=1\.6\.9/u);
 });
 
 test("glossary and feat-link owners preserve their released cache key", async () => {
@@ -186,23 +231,24 @@ test("glossary and feat-link owners preserve their released cache key", async ()
   ]);
 
   for (const [source, owner, ownerVersion = version] of [
-    [mainSource, "feats-compendium", "1\\.5\\.102"],
+    [mainSource, "feats-compendium", "1\\.6\\.51"],
     [mainSource, "glossary-compendium", "1\\.4\\.330"],
-    [mainSource, "actions-compendium", "1\\.5\\.102"],
+    [mainSource, "actions-compendium", "1\\.6\\.22"],
     [featsSource, "compendium-item-reference-index"],
     [featsSource, "feat-reference-linker"],
-    [featsSource, "actions-compendium", "1\\.5\\.102"],
-    [featsSource, "glossary-compendium"],
-    [featsSource, "constants"],
+    [featsSource, "actions-compendium", "1\\.6\\.22"],
+    [featsSource, "glossary-compendium", "1\\.4\\.330"],
+    [featsSource, "constants", null],
     [indexSource, "feat-reference-linker"],
-    [indexSource, "constants"],
+    [indexSource, "constants", null],
     [glossarySource, "status-reference-data"],
-    [glossarySource, "constants"],
+    [glossarySource, "constants", null],
     [sheetSource, "dnd5e-sheet-status-references"],
     [statusPresentationSource, "status-reference-data"],
-    [performerSource, "feats-compendium", "1\\.5\\.102"]
+    [performerSource, "feats-compendium", "1\\.6\\.51"]
   ]) {
-    assert.match(source, new RegExp(`${owner}\\.js\\?v=${ownerVersion}`, "u"), owner);
+    const cacheKey = ownerVersion ? `\\?v=${ownerVersion}` : "";
+    assert.match(source, new RegExp(`${owner}\\.js${cacheKey}["']`, "u"), owner);
   }
 });
 
@@ -211,7 +257,7 @@ test("canonical entrypoint cache-busts the player-list inventory token launcher"
 
   assert.match(
     entrypointSource,
-    /from "\.\/hooks\.js\?v=1\.5\.71";/u
+    /from "\.\/hooks\.js\?v=1\.6\.38";/u
   );
   assert.match(
     entrypointSource,
@@ -273,7 +319,7 @@ test("production registers the hidden GiantTribe advancement before race compend
   );
   assert.match(
     entrypointSource,
-    /dnd5e-sheet-extensions\.js\?v=1\.5\.72/u
+    /dnd5e-sheet-extensions\.js\?v=1\.6\.54/u
   );
   assert.match(
     entrypointSource,
@@ -285,7 +331,7 @@ test("production registers the hidden GiantTribe advancement before race compend
   );
   assert.match(
     automationSource,
-    /data\/races-compendium\.js\?v=1\.4\.110-giant-tribe-cache-fixes-2/u
+    /data\/races-compendium\.js\?v=1\.4\.330/u
   );
 });
 
@@ -362,28 +408,28 @@ test("current entrypoint cache-busts the changed craft durability and transfer g
 
   assert.match(
     canonicalSource,
-    /integrations\/dnd5e-sheet-extensions\.js\?v=1\.5\.72/u
+    /integrations\/dnd5e-sheet-extensions\.js\?v=1\.6\.54/u
   );
   assert.match(sheetSource, /\.\/universal-belt\.js\?v=1\.5\.72/u);
 
   for (const importPath of [
-    "data/trader-service.js?v=1.5.49",
+    "data/trader-service.js?v=1.6.54",
     "data/downtime-service.js?v=1.5.71",
-    "data/inventory-service.js?v=1.6.1",
+    "data/inventory-service.js?v=1.6.44",
     "data/inventory-ingress-descriptor.js?v=1.4.396",
     "data/durability-service.js?v=1.4.154-corpse-storage-broken-name",
     "data/corpse-storage-materializer.js?v=1.5.74",
     "data/native-object-durability-service.js?v=1.5.48",
-    "data/crafting-service.js?v=1.4.377",
+    "data/crafting-service.js?v=1.6.32",
     "data/craft-downtime-service.js?v=1.4.96-craft-calendar",
-    "data/calendar-transition-coordinator.js?v=1.4.377",
-    "integrations/durability-hooks.js?v=1.5.48",
+    "data/calendar-transition-coordinator.js?v=1.6.29",
+    "integrations/durability-hooks.js?v=1.6.28",
     "data/storage-trigger-service.js?v=1.4.197-door-trigger-target",
     "integrations/storage-token-hooks.js?v=1.5.68",
-    "integrations/inventory-sync.js?v=1.6.1",
+    "integrations/inventory-sync.js?v=1.6.44",
     "ui/lootgen-chat.js?v=1.5.69",
     "integrations/dfreds-exhaustion-icons.js?v=1.5.69",
-    "data/gear-compendium.js?v=1.5.95",
+    "data/gear-compendium.js?v=1.6.29",
     "data/storage-open-sound-service.js?v=1.4.145-coin-icons-storage-sound",
     "data/storage-service.js?v=1.5.75",
     "data/storage-access.js?v=1.4.197-door-trigger-target",
@@ -391,7 +437,7 @@ test("current entrypoint cache-busts the changed craft durability and transfer g
     "data/storage-ground-pile-service.js?v=1.5.91",
     "data/storage-container-item-service.js?v=1.5.91",
     "data/storage-deposit-source.js?v=1.5.91",
-    "data/storage-command-service.js?v=1.5.91",
+    "data/storage-command-service.js?v=1.6.22",
     "integrations/storage-transfer-drop.js?v=1.4.396",
     "integrations/storage-token-drop.js?v=1.5.91"
   ]) {
@@ -399,7 +445,7 @@ test("current entrypoint cache-busts the changed craft durability and transfer g
   }
   assert.match(traderServiceSource, /gear-icon-resolver\.js\?v=1\.4\.327/u);
   assert.equal(
-    durabilityServiceSource.includes("durability-rules.js?v=1.4.144-spreadsheet-coins-ground-repair"),
+    durabilityServiceSource.includes("durability-rules.js?v=1.4.195-storage-row-broken"),
     true,
     "durability rule changes need their own browser module cache key"
   );
@@ -438,11 +484,11 @@ test("current entrypoint cache-busts the changed craft durability and transfer g
 
   assert.match(
     canonicalSource,
-    /import\("\.\/ui\/lootgen-app\.js\?v=1\.5\.69"\)/u
+    /import\("\.\/ui\/lootgen-app\.js\?v=1\.6\.9"\)/u
   );
   assert.match(
     canonicalSource,
-    /storage-app\.js\?v=1\.6\.1/u
+    /storage-app\.js\?v=1\.6\.22/u
   );
   assert.match(storageCommandSource, /journal-record-item\.js\?v=1\.4\.217-journal-record-items/u);
   assert.match(storageAppSource, /storage-journal-viewer\.js\?v=1\.4\.221-journal-readonly-dialog/u);
@@ -541,7 +587,7 @@ test("module entrypoint cache-busts the current combat status service", async ()
 
   assert.match(
     entrypointSource,
-    /combat\/status-service\.js\?v=1\.5\.61/u
+    /combat\/status-service\.js\?v=1\.6\.52/u
   );
 });
 
@@ -629,10 +675,10 @@ test("legacy settings relay fails closed when a world-setting socket is unavaila
   }
 });
 
-test("module stylesheet cache bust loads the storage deposit interaction styles", async () => {
+test("module stylesheet cache bust loads the current inventory interaction styles", async () => {
   const entrypointSource = await readCanonicalEntrypointSource();
 
-  assert.match(entrypointSource, /const MODULE_STYLE_VERSION = "1\.5\.95";/u);
+  assert.match(entrypointSource, /const MODULE_STYLE_VERSION = "1\.6\.32";/u);
   assert.match(entrypointSource, /const stylesheetHref = `\$\{MODULE_STYLE_PATH\}\?v=\$\{encodeURIComponent\(MODULE_STYLE_VERSION\)\}`;/u);
   assert.doesNotMatch(entrypointSource, /module\?\.version\s*\?\?/u);
 });
@@ -657,7 +703,7 @@ test("module entrypoint cache-busts the shared magic weapon icon graph", async (
     entrypointSource,
     /magic-weapon-template\.js\?v=1\.5\.97/u,
   );
-  assert.match(templateSource, /data\/gear-compendium\.js\?v=1\.5\.95/u);
+  assert.match(templateSource, /data\/gear-compendium\.js\?v=1\.6\.29/u);
   assert.match(entrypointSource, /registerMagicWeaponTemplateHook\(moduleApi\)/u);
 });
 
@@ -666,7 +712,7 @@ test("gear compendium import uses the current clothing projection cache bust", a
 
   assert.match(
     entrypointSource,
-    /gear-compendium\.js\?v=1\.5\.95/u,
+    /gear-compendium\.js\?v=1\.6\.29/u,
   );
 });
 
@@ -677,11 +723,12 @@ test("combat automation imports preserve their released cache busts", async () =
 
   assert.match(
     entrypointSource,
-    /combat\/hooks\.js\?v=1\.6\.5(?=["'])/u,
+    /combat\/hooks\.js\?v=1\.6\.52(?=["'])/u,
   );
+  assert.match(entrypointSource, /curse-eater-automation-service\.js\?v=1\.6\.51(?=["'])/u);
   assert.match(
     entrypointSource,
-    /attack-service\.js\?v=1\.6\.5(?=["'])/u,
+    /attack-service\.js\?v=1\.6\.52(?=["'])/u,
   );
   assert.match(
     entrypointSource,
@@ -693,7 +740,7 @@ test("combat automation imports preserve their released cache busts", async () =
   );
   assert.match(
     entrypointSource,
-    /status-service\.js\?v=1\.5\.61/u,
+    /status-service\.js\?v=1\.6\.52/u,
   );
   assert.match(
     entrypointSource,
@@ -736,7 +783,7 @@ test("paladin dogma automation is constructed and routed through the current com
   );
   assert.match(
     entrypointSource,
-    /combat\/hooks\.js\?v=1\.6\.5(?=["'])/u
+    /combat\/hooks\.js\?v=1\.6\.52(?=["'])/u
   );
   assert.match(
     entrypointSource,
@@ -779,11 +826,11 @@ test("held item integrations preserve their released cache bust", async () => {
 
   assert.match(
     entrypointSource,
-    /dnd5e-sheet-extensions\.js\?v=1\.5\.72/u,
+    /dnd5e-sheet-extensions\.js\?v=1\.6\.54/u,
   );
   assert.match(
     entrypointSource,
-    /attack-service\.js\?v=1\.6\.5(?=["'])/u,
+    /attack-service\.js\?v=1\.6\.52(?=["'])/u,
   );
   assert.match(
     sheetSource,
@@ -804,7 +851,7 @@ test("automatic owned magic item sync cache-busts its live service graph", async
 
   assert.match(
     entrypointSource,
-    /magic-items-compendium\.js\?v=1\.5\.105/u
+    /magic-items-compendium\.js\?v=1\.6\.50/u
   );
   assert.match(
     entrypointSource,
@@ -812,7 +859,7 @@ test("automatic owned magic item sync cache-busts its live service graph", async
   );
   assert.match(
     compendiumSource,
-    /magic-item-embedded-sync\.js\?v=1\.5\.105/u
+    /magic-item-embedded-sync\.js\?v=1\.6\.50/u
   );
   assert.match(compendiumSource, /magicItem\.js\?v=1\.5\.49/u);
 });
@@ -820,11 +867,11 @@ test("automatic owned magic item sync cache-busts its live service graph", async
 test("item upgrade service and sheet integration preserve their released cache bust", async () => {
   const entrypointSource = await readCanonicalEntrypointSource();
   const sheetSource = await readFile(new URL("../scripts/integrations/dnd5e-sheet-extensions.js", import.meta.url), "utf8");
-  const escapedVersion = "1\\.5\\.23";
+  const escapedVersion = "1\\.6\\.9";
 
   assert.match(
     entrypointSource,
-    /item-upgrade-service\.js\?v=1\.5\.98/u,
+    /item-upgrade-service\.js\?v=1\.6\.9/u,
   );
   assert.match(entrypointSource, /this\.itemUpgradeService = new ItemUpgradeService\(this\)/u);
   assert.match(entrypointSource, /installItemUpgrade\(hostItem, upgradeItem, options = \{\}\)/u);
@@ -840,4 +887,14 @@ test("item upgrade service and sheet integration preserve their released cache b
   assert.match(sheetSource, /registerItemUpgradeFilterHook/u);
   assert.match(sheetSource, /registerItemUpgradeFilterHook\(\)/u);
   assert.match(sheetSource, /hideInstalledUpgradeInventoryRows\(root, actor\)/u);
+});
+
+test("personal, inventory and GM windows load the scoped theme and current code", async () => {
+  const css = await readFile(new URL("../styles/main.css", import.meta.url), "utf8");
+  for (const name of ["alchemy-crafting","inventory-workspace","gm-workspace","personal-actions"]) {
+    assert.ok(css.includes('./' + name + '.css?v=1.6.54'), name);
+    await readFile(new URL("../styles/" + name + ".css", import.meta.url), "utf8");
+  }
+  const source = await readCanonicalEntrypointSource();
+  for (const name of ["alchemy-crafting-app","treat-wounds-dialog"]) assert.ok(source.includes(name+".js?v=1.6.54"), name);
 });

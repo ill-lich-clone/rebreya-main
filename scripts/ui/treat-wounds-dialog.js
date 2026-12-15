@@ -9,13 +9,24 @@ export function resolveTreatWoundsSelection(options = {}, controlled = globalThi
   return { sourceTokenUuid, targetTokenUuid: options.targetTokenUuid ?? (targets.length ? uuid(targets[0]) : sourceTokenUuid) };
 }
 export async function promptTreatWounds(preview, { DialogV2 = globalThis.foundry?.applications?.api?.DialogV2 } = {}) {
-  return DialogV2.wait({ window: { title: "Перевязка ран" }, content: `<div>
+  return DialogV2.wait({
+    classes: ["rebreya-main", "rm-treat-wounds"],
+    position: { width: Math.min(500, (globalThis.innerWidth ?? 524) - 24) },
+    window: { title: "Перевязка ран" }, content: `<div class="rm-treatment">
     <p><strong>${escape(preview.sourceName)}</strong> лечит <strong>${escape(preview.targetName)}</strong>.</p>
-    <p>Лечение занимает 10 минут и при наличии полностью расходует один комплект. Цель иммунна к перевязке 1 час от начала лечения. Мировое время продвигает Мастер.</p>
+    <div class="rm-treatment-cost">
+      <span>Лечение<strong>10 минут</strong></span>
+      <span>Иммунитет<strong>1 час</strong></span>
+      <span>Расход<strong>1 комплект</strong></span>
+    </div>
+    <p>Иммунитет действует с начала лечения. Мастер продвигает мировое время. При наличии комплект расходуется полностью.</p>
     <label>Комплект<select name="kit">${preview.kits.map((k,i) => `<option value="${i}">${escape(k.sourceName)} — ${escape(k.name)} (${escape(k.quantity)} шт.)</option>`).join("") || '<option value="">Нет доступного комплекта</option>'}</select></label>
-    <label><input type="checkbox" name="ignoreMissingKit"> Игнорировать отсутствие комплекта целителя</label>
     <label>Ступень лечения<select name="tierDc">${preview.tiers.map(t => `<option value="${t.dc}">Сл ${t.dc}${t.bonus ? `, +${t.bonus} хитов` : ""}</option>`).join("")}</select></label>
-    ${preview.canSetDc ? '<label>Сл по обстоятельствам (необязательно)<input name="customDc" type="number" min="1" max="99" step="1" placeholder="Сл выбранной ступени"></label>' : ""}</div>`,
+    <details${preview.kits.length ? "" : " open"}>
+      <summary>Дополнительные условия</summary>
+      <label><input type="checkbox" name="ignoreMissingKit"> Игнорировать отсутствие комплекта целителя</label>
+      ${preview.canSetDc ? '<label>Сл по обстоятельствам (необязательно)<input name="customDc" type="number" min="1" max="99" step="1" placeholder="Сл выбранной ступени"></label>' : ""}
+    </details></div>`,
     render: (_event, dialog) => {
       if (preview.kits.length) return;
       const checkbox = dialog.element.querySelector('[name="ignoreMissingKit"]');

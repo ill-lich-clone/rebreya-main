@@ -1,11 +1,12 @@
 import { isPlainFirearmBonus } from "./firearm-mastery.js";
+import { buildHardySpiritPatch, HARDY_SPIRIT_ACTIVITY_ID, isHardySpirit } from "./hardy-spirit.js?v=1.6.25";
 import {
   ACTIONS_COMPENDIUM_NAME,
   FEATS_COMPENDIUM_LABEL,
   FEATS_COMPENDIUM_NAME,
   GLOSSARY_COMPENDIUM_NAME,
   MODULE_ID
-} from "../constants.js?v=1.4.317";
+} from "../constants.js";
 import { bringAppToFront } from "../ui.js";
 import {
   buildNamedIconLookup,
@@ -15,12 +16,13 @@ import {
   normalizeFolderPath,
   resolveNamedIcon
 } from "./compendium-utils.js?v=1.4.327";
+import { createCurseEaterActivity, CURSE_EATER_ACTIVITY_ID } from "./curse-eater-activity.js?v=1.6.51";
 import { syncManagedDocumentsOnActiveGm } from "./managed-compendium-sync.js?v=1.4.330";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
-import { buildSlug } from "./item-classification.js?v=1.5.29";
+import { buildSlug } from "./item-classification.js?v=1.6.29";
 import { renderDescriptionMarkdown } from "./markdown-description.js";
-import { getActionReferenceDefinitions } from "./actions-compendium.js?v=1.5.102";
-import { loadGlossaryReferenceDefinitions } from "./glossary-compendium.js?v=1.4.317";
+import { getActionReferenceDefinitions } from "./actions-compendium.js?v=1.6.22";
+import { loadGlossaryReferenceDefinitions } from "./glossary-compendium.js?v=1.4.330";
 import { buildCompendiumItemReferenceIndex } from "./compendium-item-reference-index.js?v=1.4.317";
 import { linkFeatDescriptionHtml } from "./feat-reference-linker.js?v=1.4.317";
 
@@ -332,6 +334,8 @@ function sharesLegacyMasteryEffect(activities) {
 }
 
 function applyFeatAutomationOverrides(feat) {
+  const hardySpirit = buildHardySpiritPatch(feat);
+  if (hardySpirit) return { ...feat, system: { ...feat.system, ...hardySpirit.system } };
   if (feat.featId === "master-ognestrelnogo-oruzhiya") {
     const activityId="2dde62360d721684",legacyEffectId="f7ea1e0efb14c7e8",effectId="rmFirearmTune001",old=feat.system.activities?.[activityId] ?? {};
     if(old.type!=="utility" || old.flags?.[MODULE_ID]?.automation!==true || !old.effects?.some(effect=>effect._id===legacyEffectId) || sharesLegacyMasteryEffect(feat.system.activities))return feat;
@@ -351,7 +355,7 @@ function applyFeatAutomationOverrides(feat) {
       effects: [],
       system: {
         ...feat.system,
-        activities: {}
+        activities: { [CURSE_EATER_ACTIVITY_ID]: createCurseEaterActivity() }
       },
       flags: {
         ...feat.flags,
@@ -360,7 +364,7 @@ function applyFeatAutomationOverrides(feat) {
           automation: {
             ...(isPlainObject(moduleFlags.automation) ? moduleFlags.automation : {}),
             status: "active",
-            notes: "Ступени 1–7 автоматизированы сервисом Пожирателя проклятий; ступень 8 вручную."
+            notes: "Ступени 1–7 автоматизированы. На ступени 8 автоматически добавляется +1 ко всем характеристикам. Штрафы снимает Мастер."
           }
         }
       }
@@ -436,6 +440,26 @@ export async function syncLegacyFirearmMastery(gameState) {
       if(!isActiveGmClient(gameState))return;
       delete patch._id;await item.update(patch);
     }catch(error){console.error(`${MODULE_ID} | Failed to migrate firearm mastery on ${actor.name ?? actor.id}.`,error);}
+  }
+}
+
+export async function repairOwnedHardySpirit(item, gameState = globalThis.game) {
+  if (!isHardySpirit(item) || !item.actor || !isActiveGmClient(gameState)) return false;
+  const patch = buildHardySpiritPatch(item);
+  if (!patch) return false;
+  await item.update({
+    "system.uses": patch.system.uses,
+    [`system.activities.${HARDY_SPIRIT_ACTIVITY_ID}`]: patch.system.activities[HARDY_SPIRIT_ACTIVITY_ID]
+  }, { render: false });
+  return true;
+}
+
+export async function syncOwnedHardySpirit(gameState = globalThis.game) {
+  if (!isActiveGmClient(gameState)) return;
+  for (const actor of gameState.actors?.contents ?? []) {
+    for (const item of actor.items?.contents ?? []) {
+      if (isHardySpirit(item)) await repairOwnedHardySpirit(item, gameState);
+    }
   }
 }
 

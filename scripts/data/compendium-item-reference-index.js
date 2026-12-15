@@ -3,7 +3,7 @@ import {
   FEATS_COMPENDIUM_NAME,
   GLOSSARY_COMPENDIUM_NAME,
   MODULE_ID
-} from "../constants.js?v=1.4.317";
+} from "../constants.js";
 import { buildFeatReferenceMatcher } from "./feat-reference-linker.js?v=1.4.317";
 import { createStableGearDocumentId } from "./gear-document-ids.js";
 
