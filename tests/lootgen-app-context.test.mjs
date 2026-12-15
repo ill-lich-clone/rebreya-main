@@ -218,7 +218,8 @@ test("editing a copied compendium template continues saving the returned world I
 
 test("lootgen take-all delegates one batch instead of looping over row grants", () => {
   const source = readFileSync(new URL("../scripts/ui/lootgen-app.js", import.meta.url), "utf8");
-  const body = source.match(/async #takeAllToInventory\(\) \{(?<body>[\s\S]*?)\n  \}\n\n  async #sendResultToChat/u)?.groups?.body ?? "";
+  const body = source.match(/async #takeAllToInventory\(\) \{(?<body>[\s\S]*?)\r?\n  \}\r?\n\r?\n  async #sendResultToChat/u)?.groups?.body;
+  assert.ok(body, "missing take-all implementation");
 
   assert.match(body, /addLootgenRowsToInventory\(/u);
   assert.doesNotMatch(body, /addLootgenRowToInventory\(/u);

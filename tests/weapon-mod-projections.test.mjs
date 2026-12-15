@@ -71,6 +71,7 @@ test("scope projects the native activity before MIDI range checks and restores a
   assert.equal(combat.getWeaponModRangeResolution(activity,target,2).long,360);
   let distance=300;
   const provider="midi-qol/midi-qol.js", globals={
+    computeDistance:()=>distance, // MIDI 13 name for the same test distance
     canvas:{scene:{grid:{units:"ft"}},tokens:{}},game:{settings:{get:()=>false}},configSettings:{optionalRules:{wallsBlockRange:"none"}},
     MODULE_ID:"midi-qol",allAttackTypes:["rwak"],getToken:token=>token,getDistance:()=>distance,checkMechanic:()=>"fail",__name:fn=>fn,debugEnabled:0,log:()=>{}
   };

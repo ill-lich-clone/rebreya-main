@@ -6099,8 +6099,10 @@ test("InventoryApp exposes a full inventory drop surface to players who can cont
 
   const template = await readFile(new URL("../templates/inventory-app.hbs", import.meta.url), "utf8");
   const css = await readFile(new URL("../styles/main.css", import.meta.url), "utf8");
-  const inventoryPanelStart = template.indexOf("    {{#if tabs.isInventory}}\n      <section");
+  const inventoryPanelStart = template.search(/    \{\{#if tabs\.isInventory\}\}\r?\n      <section/u);
+  assert.notEqual(inventoryPanelStart, -1, "inventory tab section is missing");
   const inventoryPanelEnd = template.indexOf("{{#if tabs.isParty}}", inventoryPanelStart);
+  assert.ok(inventoryPanelEnd > inventoryPanelStart, "party tab must follow the inventory panel");
   const inventoryPanel = template.slice(inventoryPanelStart, inventoryPanelEnd);
 
   assert.match(inventoryPanel, /canDropInventoryItems/u);

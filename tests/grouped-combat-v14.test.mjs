@@ -21,7 +21,7 @@ async function fixture() {
   for(const actor of actors)actor.onUpdateEffectDurations=()=>{};
   game._documentsReady=true;game.users={activeGM:{isSelf:true}};
   const root=process.env.REBREYA_FOUNDRY_APP_ROOT ?? fileURLToPath(new URL("../../../../Foundry Virtual Tabletop/resources/app",import.meta.url));
-  const registryPath=path.relative(fileURLToPath(new URL("../../",import.meta.url)),path.join(root,"client/helpers/active-effect-registry.mjs"));
+  const registryPath=path.join(root,"client/helpers/active-effect-registry.mjs");
   const Registry=await loadInstalledClass(registryPath,"ActiveEffectRegistry",{IterableWeakSet:Set,game,CONFIG:{ActiveEffect:{expiryAction:"update"}},
     foundry:{documents:{async modifyBatch(operations){for(const {parent,updates} of operations)for(const row of updates){
       const e=parent.appliedEffects.find(effect=>effect.id===row._id);assert.ok(row.duration.expired);await e.update({"duration.expired":true});
