@@ -2,19 +2,24 @@ import {
   ALCHEMY_COMPENDIUM_LABEL,
   ALCHEMY_COMPENDIUM_NAME,
   MODULE_ID
-} from "../constants.js?v=1.4.344";
+} from "../constants.js";
 import {
   ensureCompendiumFolders,
   ensurePackSidebarFolder
 } from "./compendium-utils.js?v=1.4.327";
 import { createStableGearDocumentId } from "./gear-document-ids.js";
+import { applyCraftedPotionHealing, resolveCraftedPotionProduct } from "./alchemy-crafting-rules.js?v=1.5.72";
 import { syncManagedDocuments } from "./managed-compendium-sync.js?v=1.4.330";
-import { getAlchemyTypeRules } from "./alchemy-product-rules.js?v=1.4.344";
+import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
+import {
+  buildAlchemyActivities,
+  buildAlchemyConsumableUses
+} from "./alchemy-automation.js?v=1.5.11";
 
 const PACK_ID = `world.${ALCHEMY_COMPENDIUM_NAME}`;
 const DND5E_SYSTEM_ID = "dnd5e";
 const COMPENDIUM_SIDEBAR_FOLDER = Object.freeze(["Ребрея"]);
-const TEMPLATE_VERSION = 1;
+const TEMPLATE_VERSION = 4;
 const MODULE_ASSET_PREFIX = `modules/${MODULE_ID}/`;
 const APPROVED_PRODUCT_COUNT = 230;
 const OMITTED_DUPLICATE_SOURCE_NUMBERS = new Set([36, 52, 67, 76]);
@@ -111,49 +116,35 @@ export function buildAlchemyFolderPath(product) {
   return [...base, `Ранг ${requireRank(product?.rank)}`];
 }
 
-function definitionList(rows) {
-  const visibleRows = rows.filter(([, value]) => isPresent(value));
-  if (!visibleRows.length) return "";
-  return `<dl>${visibleRows.map(([label, value]) => `<dt><strong>${escapeHtml(label)}</strong></dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>`;
-}
-
-function textSection(title, value) {
-  if (!isPresent(value)) return "";
-  return `<h2>${escapeHtml(title)}</h2><p>${escapeHtml(value)}</p>`;
-}
-
 export function buildAlchemyDescriptionHtml(product) {
-  const sections = [];
-  sections.push(textSection("Эффект", product?.effect));
-  sections.push(textSection("Эффект катализатора", product?.catalystEffect));
-
-  const usage = definitionList([
+  const descriptionText = cleanString(product?.effect);
+  const metadataRows = [
+    ["Эффект катализатора", product?.catalystEffect],
     ["Активация", product?.activation],
     ["Длительность", product?.duration],
     ["Требования", product?.requirements],
-    ["Зона", product?.radiusOrEmanation]
-  ]);
-  if (usage) sections.push(`<h2>Использование</h2>${usage}`);
-
-  sections.push(textSection("Цена", `${cleanString(product?.priceFormula)} ЗМ`));
-
-  const recipeRows = [
+    ["Зона", product?.radiusOrEmanation],
+    ["Цена", isPresent(product?.priceFormula) ? `${cleanString(product.priceFormula)} ЗМ` : null],
     ["Уровень реагентов", product?.reagentLevel],
     ...ASPECT_LABELS.map(([key, label]) => [label, product?.aspects?.[key]]),
     ["Обязательный компонент", product?.mandatoryComponent],
     ["Сл создания", product?.craftingDc],
     ["Частный катализатор", product?.privateCatalyst],
     ["Упрощённое создание", product?.simplifiedCreation]
-  ];
-  const recipe = definitionList(recipeRows);
-  if (recipe) sections.push(`<h2>Рецепт</h2>${recipe}`);
+  ].filter(([, value]) => isPresent(value));
 
-  const rules = getAlchemyTypeRules(product?.productType);
-  if (rules.length) {
-    sections.push(`<h2>Правила</h2>${rules.map((rule) => `<p>${escapeHtml(rule)}</p>`).join("")}`);
-  }
-
-  return sections.filter(Boolean).join("");
+  return `
+    <section class="rebreya-gear-item">
+      ${descriptionText
+        ? `<p>${escapeHtml(descriptionText)}</p>`
+        : "<p>Описание предмета пока не заполнено.</p>"}
+      ${metadataRows.length ? `
+        <ul>
+          ${metadataRows.map(([label, value]) => `<li><strong>${escapeHtml(label)}:</strong> ${escapeHtml(value)}</li>`).join("")}
+        </ul>
+      ` : ""}
+    </section>
+  `.trim();
 }
 
 function normalizedAspects(product) {
@@ -188,8 +179,7 @@ export function buildAlchemySignature(product) {
     icon: cleanString(product?.icon),
     topDownImage: cleanString(product?.topDownImage),
     sourceRef: cleanString(product?.sourceRef),
-    folderPath: buildAlchemyFolderPath(product),
-    rules: getAlchemyTypeRules(product?.productType)
+    folderPath: buildAlchemyFolderPath(product)
   });
 }
 
@@ -226,6 +216,8 @@ export function createAlchemyItemData(product, folderIdByPath = new Map()) {
   const icon = moduleAssetPath(product?.icon);
   const topDownImage = moduleAssetPath(product?.topDownImage);
   const signature = buildAlchemySignature(product);
+  const activities = buildAlchemyActivities(product);
+  const uses = buildAlchemyConsumableUses(product);
 
   return {
     _id: createStableGearDocumentId(`alchemy-product:${id}`),
@@ -258,7 +250,8 @@ export function createAlchemyItemData(product, folderIdByPath = new Map()) {
         value: resolveAlchemyConsumableSubtype(productType),
         subtype: ""
       },
-      activities: {}
+      ...(uses ? { uses } : {}),
+      activities
     },
     effects: [],
     flags: {
@@ -389,12 +382,17 @@ async function validateAlchemyAssetPaths(paths) {
   }
 }
 
-function documentHasNoAutomation(document) {
+function documentHasExpectedAutomation(document, product) {
   const activities = document?.system?.activities;
-  const activityCount = activities instanceof Map ? activities.size : Object.keys(activities ?? {}).length;
+  const activityIds = activities instanceof Map
+    ? Array.from(activities.keys(), cleanString).filter(Boolean)
+    : Object.keys(activities ?? {});
+  const expectedIds = Object.keys(buildAlchemyActivities(product));
   const effects = document?.effects;
   const effectCount = Array.isArray(effects) ? effects.length : Number(effects?.size ?? 0);
-  return activityCount === 0 && effectCount === 0;
+  return activityIds.length === expectedIds.length
+    && activityIds.every((id) => expectedIds.includes(id))
+    && effectCount === 0;
 }
 
 function embeddedDocumentIds(collection) {
@@ -440,18 +438,63 @@ async function applyTextOnlyAlchemyUpdate(document, data) {
     }
     await document.deleteEmbeddedDocuments("ActiveEffect", effectIds);
   }
+  const desiredActivityIds = new Set(Object.keys(data?.system?.activities ?? {}));
   for (const activityId of embeddedDocumentIds(document?.system?.activities)) {
+    if (desiredActivityIds.has(activityId)) continue;
     data[`system.activities.-=${activityId}`] = null;
   }
   await document.update(data);
 }
 
 export class AlchemyCompendiumService {
-  constructor({ validateAssetPaths = validateAlchemyAssetPaths } = {}) {
+  constructor({ validateAssetPaths = validateAlchemyAssetPaths, logger = console } = {}) {
     if (typeof validateAssetPaths !== "function") {
       throw new TypeError("validateAssetPaths must be a function");
     }
     this.validateAssetPaths = validateAssetPaths;
+    this.logger = logger;
+  }
+
+  async syncOwnedPotionActivities(products = [], { actors = globalThis.game?.actors?.contents ?? [] } = {}) {
+    if (globalThis.game?.system?.id !== DND5E_SYSTEM_ID || !isActiveGmClient(globalThis.game)) return;
+    const byId = new Map(products.filter((product) => product?.productType === "Зелье")
+      .map((product) => [product.id, product]));
+    for (const actor of actors) {
+      if (actor?.type !== "character") continue;
+      const items = Array.isArray(actor.items?.contents) ? actor.items.contents : Array.from(actor.items?.values?.() ?? []);
+      for (const item of items) {
+        const flags = item?.flags?.[MODULE_ID] ?? {};
+        const product = byId.get(flags.alchemyProductId);
+        if (item?.type !== "consumable" || flags.managed !== true || flags.sourceType !== "alchemyProduct"
+          || !product || flags.sourceNumber !== product.sourceNumber || flags.productType !== "Зелье") continue;
+        const catalyst = flags.alchemyCraft?.catalyst;
+        const [id, original] = Object.entries(buildAlchemyActivities(resolveCraftedPotionProduct(product, catalyst)))[0] ?? [];
+        if (!id) continue;
+        const activities = item.system?.activities;
+        if (typeof activities?.get === "function" ? activities.get(id) : activities?.[id]) continue;
+        const uses = item.system?.uses;
+        const unconfigured = !uses || ((!uses.max || Number(uses.max) === 0)
+          && Number(uses.spent ?? 0) === 0 && !(uses.recovery?.length));
+        const standardUses = unconfigured || (Number(uses?.max) === 1 && uses?.autoDestroy === true);
+        const activity = applyCraftedPotionHealing(structuredClone(original), catalyst);
+        if (activity.flags?.[MODULE_ID]?.alchemyReagent && Object.hasOwn(flags, "reagentLevel")) {
+          activity.flags[MODULE_ID].alchemyReagent.reagentLevel = flags.reagentLevel;
+        }
+        if (!standardUses) {
+          activity.consumption.targets[0].type = "material";
+          activity.consumption.targets[0].target = String(item.id ?? item._id);
+          activity.flags[MODULE_ID].alchemyConsumeOwnQuantity = true;
+        }
+        const update = { [`system.activities.${id}`]: activity };
+        if (unconfigured) update["system.uses"] = buildAlchemyConsumableUses(product);
+        try {
+          await item.update(update);
+        }
+        catch (error) {
+          this.logger?.error?.(`${MODULE_ID} | Failed to update owned alchemy item ${item.id ?? item._id}.`, error);
+        }
+      }
+    }
   }
 
   async sync(products = []) {
@@ -484,7 +527,7 @@ export class AlchemyCompendiumService {
       signatureOfEntry: (product) => buildAlchemySignature(product),
       signatureOfDocument: (document) => document.getFlag?.(MODULE_ID, "signature"),
       documentIdOfEntry: (product) => createStableGearDocumentId(`alchemy-product:${product?.id}`),
-      documentMatchesEntry: (document) => documentHasNoAutomation(document),
+      documentMatchesEntry: (document, product) => documentHasExpectedAutomation(document, product),
       prepareFolders: async (entries) => {
         folderIdByPath = await ensureCompendiumFolders(pack, entries.map(buildAlchemyFolderPath));
       },

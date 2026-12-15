@@ -1,4 +1,7 @@
+import { ANTAGONIZE_UUID, prepareAntagonizeCastMigration } from "./antagonize-spell-item.js?v=1.5.59";
 import { MAGIC_ITEMS_COMPENDIUM_LABEL, MAGIC_ITEMS_COMPENDIUM_NAME, MODULE_ID } from "../constants.js";
+import { isItemEquipped } from "../integrations/held-items.js?v=1.5.29";
+import { ITEM_COMPENDIUM_BANNERS } from "./item-compendium-banners.js?v=1.5.95";
 import {
   buildNamedIconLookup,
   ensureCompendiumFolders,
@@ -12,7 +15,9 @@ import {
   buildMagicItemAutomationProjection,
   buildMagicItemIdentityIndex,
   resolveEmbeddedMagicItemIdentity
-} from "./magic-item-embedded-sync.js?v=1.4.291-stale-automation-cleanup";
+} from "./magic-item-embedded-sync.js?v=1.6.50";
+import { SPELL_RING_ID } from "./spell-storing-ring.js?v=1.6.50";
+import { formatMagicAttunement } from "../shared/magic-attunement.js?v=1.5.21";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import {
   buildSlug,
@@ -20,8 +25,10 @@ import {
   inferHeroDollSlotGroupFromSlots,
   mapSlotGroupToHeroDollSlots,
   normalizeHeroDollSlotGroup
-} from "./item-classification.js";
-import { MAGIC_ITEMS } from "../../magicItem.js?v=1.4.302";
+} from "./item-classification.js?v=1.6.29";
+import { MAGIC_ITEMS } from "../../magicItem.js?v=1.5.49";
+import { resolveMagicArmorProfile } from "./magic-armor-profile.js?v=1.5.46";
+import { SPELLCASTING_ITEM_FAMILIES, getSpellcastingItemDefinition } from "./equipment-bonuses.js?v=1.5.30";
 import {
   escapeFoundryHtml as escapeHtml,
   finiteNumber as toNumber
@@ -35,8 +42,8 @@ const EFFECT_MODE_CUSTOM = 0;
 const EFFECT_MODE_ADD = 2;
 const EFFECT_MODE_UPGRADE = 4;
 const DEFAULT_MAGIC_ITEM_ICON = "systems/dnd5e/icons/svg/items/loot.svg";
-const MAGIC_TEMPLATE_VERSION = 9;
-const MAGIC_ITEM_AUTOMATION_VERSION = 4;
+const MAGIC_TEMPLATE_VERSION = 12;
+const MAGIC_ITEM_AUTOMATION_VERSION = 6;
 const NATIVE_INSTRUMENT_SPELL_ACTIVITY_VERSION = 1;
 const spell24 = (name, id, level, options = {}) => ({
   name,
@@ -585,48 +592,20 @@ const CHARGED_MAGIC_ITEM_SPELLS = {
   }
 };
 
-const CPR_MODULE_ID = "chris-premades";
-const CPR_SPELLS_PACK_ID = `${CPR_MODULE_ID}.CPRSpells`;
-
-export async function resolveOptionalCprSpellUuid(game, spellName) {
-  try {
-    if (game?.modules?.get?.(CPR_MODULE_ID)?.active !== true) return "";
-    const pack = game?.packs?.get?.(CPR_SPELLS_PACK_ID);
-    if (!pack || typeof pack.getIndex !== "function") return "";
-    const expectedName = String(spellName ?? "").trim().toLocaleLowerCase("en");
-    if (!expectedName) return "";
-    const expectedIdentifier = expectedName.replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "");
-    const index = await pack.getIndex({
-      fields: [
-        "name",
-        "system.identifier",
-        `flags.${CPR_MODULE_ID}.info.identifier`,
-        `flags.${CPR_MODULE_ID}.info.name`,
-        "flags.babele.originalName"
-      ]
-    });
-    const match = Array.from(index ?? []).find((entry) => {
-      const identifiers = [
-        entry?.system?.identifier,
-        entry?.flags?.[CPR_MODULE_ID]?.info?.identifier
-      ].map((value) => String(value ?? "").trim().toLocaleLowerCase("en"));
-      const names = [
-        entry?.name,
-        entry?.flags?.[CPR_MODULE_ID]?.info?.name,
-        entry?.flags?.babele?.originalName
-      ].map((value) => String(value ?? "").trim().toLocaleLowerCase("en"));
-      return identifiers.includes(expectedIdentifier) || names.includes(expectedName);
-    });
-    const documentId = String(match?._id ?? match?.id ?? "").trim();
-    if (!documentId) return "";
-    return String(match?.uuid ?? "").trim()
-      || `Compendium.${CPR_SPELLS_PACK_ID}.Item.${documentId}`;
-  }
-  catch {
-    return "";
-  }
+async function resolveAntagonizeUuid(game) {
+  const pack = game.packs?.get?.("world.rebreya-spells");
+  const index = await pack?.getIndex?.({ fields: ["flags.rebreya-main.spellId"] });
+  const spell = Array.from(index ?? []).find(entry => entry.flags?.[MODULE_ID]?.spellId === "antagonize-rebreya");
+  return spell ? `Compendium.${pack.collection}.Item.${spell._id}` : ANTAGONIZE_UUID;
 }
 const MAGIC_ITEM_UTILITY_DEFINITIONS = {
+  [SPELL_RING_ID]: {
+    activities: [{
+      key: "store-spell", name: "Вложить заклинание", activation: "special", cost: null,
+      chatFlavor: "Сохраните заклинание в кольце, потратив ячейку.",
+      runtime: { action: "store-spell" }
+    }]
+  },
   "амулет-пьяницы": {
     activities: [{
       key: "drinking-healing",
@@ -1919,15 +1898,16 @@ for (const [family, options] of [
   }
 }
 
-for (const family of [
-  "амулет-благочестия",
-  "барабан-задающего-ритм",
-  "лунный-серп",
-  "универсальный-инструмент",
-  "жезл-хранителя-договора"
-]) {
+for (const family of Object.keys(SPELLCASTING_ITEM_FAMILIES)) {
   for (const bonus of [1, 2, 3]) {
-    PASSIVE_MAGIC_ITEM_CHANGE_DEFINITIONS.delete(`${family}-${bonus}`);
+    PASSIVE_MAGIC_ITEM_CHANGE_DEFINITIONS.set(`${family}-${bonus}`, {
+      suffix: `${family}-spellcasting-${bonus}`,
+      label: "Бонусы заклинаний",
+      partial: true,
+      changes: spellcastingChanges(bonus),
+      description: `+${bonus} к атакам заклинаниями и Сл заклинаний всех классов.`,
+      flags: { [MODULE_ID]: { nativeSpellcastingBonus: true } }
+    });
   }
 }
 
@@ -1954,13 +1934,13 @@ for (const [id, definition] of new Map([
     flags: { [MODULE_ID]: { condition: "no-equipped-armor-or-shield" } }
   }],
   ["охраняющий-доспех-3", flatPassive(
-    "fortifying-hp-10", "Укрепление", "system.attributes.hp.bonuses.overall", "+10", true
+    "fortifying-hp-10", "Укрепление", "system.attributes.hp.tempmax", "+10", true
   )],
   ["укрепляющий-доспех-10", flatPassive(
-    "fortifying-hp-30", "Укрепление", "system.attributes.hp.bonuses.overall", "+30", true
+    "fortifying-hp-30", "Укрепление", "system.attributes.hp.tempmax", "+30", true
   )],
   ["укрепляющий-доспех-20", flatPassive(
-    "fortifying-hp-50", "Укрепление", "system.attributes.hp.bonuses.overall", "+50", true
+    "fortifying-hp-50", "Укрепление", "system.attributes.hp.tempmax", "+50", true
   )],
   ["амулет-здоровья", {
     suffix: "constitution",
@@ -2179,6 +2159,7 @@ const PARTIAL_PASSIVE_MAGIC_ITEM_IDS = new Set([
   "универсальный-инструмент-1"
 ]);
 const PARTIAL_ACTIVITY_MAGIC_ITEM_IDS = new Set([
+  SPELL_RING_ID,
   "амулет-пьяницы",
   "колода-карточного-шулера",
   "бусина-силы",
@@ -2332,6 +2313,7 @@ const PARTIAL_ACTIVITY_MAGIC_ITEM_IDS = new Set([
   "щит-пылающего-дредноута"
 ]);
 const ACTIVITY_AUTOMATION_NOTES = new Map([
+  [SPELL_RING_ID, "Владелец вкладывает свои заклинания. Начальные заклинания и расход материальных компонентов учитываются вручную."],
   ["амулет-пьяницы", "Activity раз в рассвет бросает лечение 4к4 + 4; проверка, что владелец выпил подходящую пинту, остаётся ручной."],
   ["колода-карточного-шулера", "Смертельная сдача автоматизирована как дальнобойная атака заклинанием Ловкостью на 120 футов с уроном 1к8 силовым полем; разбрасывание карт остаётся ручным без подтверждённого spell UUID."],
   ["бусина-силы", "Одноразовая activity автоматизирует спасбросок Ловкости Сл 15 и 5к4 урона силовым полем при провале; заключение, выталкивание и перемещение сферы остаются ручными."],
@@ -2514,7 +2496,7 @@ for (const [itemId, note] of [
   ["корона-несущего-гнев", "Fear со Сл 15 раз в рассвет автоматизирован; трата Кости Хитов для дополнительного психического урона и отсутствие концентрации у минутного заклинания остаются ручными."],
   ["мантия-звезд", "Бонус +1 к спасброскам, шесть невосстанавливаемых в системе звёзд, Magic Missile 5-го уровня и астральные действия автоматизированы; восстановление 1к6 звёзд на закате и фактический планарный переход остаются ручными."],
   ["мантия-мистраля", "Сопротивление холоду, Sleet Storm со Сл 14 и спасбросок ветра с уроном 1к6 автоматизированы; prone, ограничение раз за ход и особые преимущества владельца внутри метели остаются ручными."],
-  ["мантия-плута", "Добавочные 60 футов тёмного зрения и бонусная телепортация на 30 футов без проверки освещения автоматизированы; Antagonize раз в рассвет добавляется из активного CPR, а преимущество первой рукопашной атаки остаётся ручным."],
+  ["мантия-плута", "Добавочные 60 футов тёмного зрения и бонусная телепортация на 30 футов без проверки освещения автоматизированы; Враждебность со Сл 15 доступна раз в рассвет из компендиума заклинаний Ребреи, а преимущество первой рукопашной атаки остаётся ручным."],
   ["морозный-клинок", "Сопротивление огню автоматизировано; дополнительный урон 1к6 холодом только этим оружием, температурный свет и тушение немагического огня раз в час остаются ручными."],
   ["перчатки-воровства", "Безусловный бонус +5 к Ловкости рук автоматизирован; отдельный бонус +5 только к проверкам Ловкости для вскрытия замков остаётся ручным."],
   ["плащ-летучей-мыши", "Преимущество Скрытности и Polymorph раз в рассвет автоматизированы; условия тусклого света, занятые руки, скорость полёта 40 футов и ограничение формы летучей мышью остаются ручными."],
@@ -2820,7 +2802,7 @@ function buildPoisonDaggerSaveActivity(item) {
   }];
 }
 
-function buildMagicItemActivities(item, { cprAntagonizeUuid = "" } = {}) {
+function buildMagicItemActivities(item, { antagonizeUuid = ANTAGONIZE_UUID } = {}) {
   const itemId = String(item?.id ?? "").trim();
   const instrumentSpells = resolveNativeInstrumentSpellDefinition(item);
   const chargedDefinition = CHARGED_MAGIC_ITEM_SPELLS[itemId] ?? null;
@@ -2886,7 +2868,7 @@ function buildMagicItemActivities(item, { cprAntagonizeUuid = "" } = {}) {
       ? buildAttackActivity(item, definition)
       : buildUtilityActivity(item, definition));
   }
-  if (itemId === "мантия-плута" && String(cprAntagonizeUuid).trim()) {
+  if (itemId === "мантия-плута") {
     const activityId = stableHashId(
       `magic-item:${item.id}:external-spell:antagonize`,
       "magic-item-activity"
@@ -2908,7 +2890,7 @@ function buildMagicItemActivities(item, { cprAntagonizeUuid = "" } = {}) {
         level: 3,
         properties: ["vocal", "somatic", "material"],
         spellbook: true,
-        uuid: String(cprAntagonizeUuid).trim()
+        uuid: antagonizeUuid
       },
       flags: { [MODULE_ID]: { magicItemAutomation: true } }
     }]);
@@ -2975,6 +2957,18 @@ function resolveMagicItemAutomationDefinition(item) {
   const chargedDefinition = CHARGED_MAGIC_ITEM_SPELLS[itemId] ?? null;
   const utilityDefinition = MAGIC_ITEM_UTILITY_DEFINITIONS[itemId] ?? null;
   const externalDefinition = EXTERNAL_MAGIC_ITEM_AUTOMATION_DEFINITIONS.get(itemId) ?? null;
+  const spellcasting = getSpellcastingItemDefinition(itemId);
+
+  if (spellcasting) {
+    return {
+      version: MAGIC_ITEM_AUTOMATION_VERSION,
+      kind: chargedDefinition || utilityDefinition ? "passive-and-activities" : "passive",
+      coverage: "partial",
+      ...spellcasting,
+      sharedUses: buildDawnUses(chargedDefinition?.uses ?? utilityDefinition?.uses ?? null),
+      note: `Обычный ActiveEffect даёт +${spellcasting.bonus} к атакам заклинаниями и Сл заклинаний всех классов; equipped/attuned обрабатывает dnd5e. ${spellcasting.manual}`
+    };
+  }
 
   if (externalDefinition) {
     return {
@@ -3202,7 +3196,7 @@ function buildMagicItemAutomationEffects(item) {
       buildPassiveMagicItemEffect({
         id: buildMagicItemEffectId(item, passiveDefinition.suffix),
         name: `${item?.name}: ${passiveDefinition.label}`,
-        description: item?.description,
+        description: passiveDefinition.description ?? item?.description,
         changes: passiveDefinition.changes,
         flags: passiveDefinition.flags ?? {}
       })
@@ -3344,6 +3338,7 @@ function restoresBardicInspiration(item) {
 }
 
 function resolveItemSlotGroup(item, classification) {
+  if (normalizeMatchText(item.itemSlot) === "одежда") return "";
   const explicitSlot = normalizeHeroDollSlotGroup(item.itemSlot ?? "", "");
   if (explicitSlot) {
     return explicitSlot;
@@ -3537,7 +3532,9 @@ export function normalizeMagicItems(rawItems = MAGIC_ITEMS) {
           : normalizeMagicItemType(rawItem.itemType ?? rawItem.ItemType),
         itemSubtype: MAGIC_STAFF_WEAPON_IDS.has(id)
           ? "Боевой посох"
-          : normalizeOptionalMagicText(rawItem.itemSubtype),
+          : id === "эльфийская-кольчуга"
+            ? "Кольчужная рубаха"
+            : normalizeOptionalMagicText(rawItem.itemSubtype),
         itemSlot: normalizeOptionalMagicText(rawItem.itemSlot),
         source: String(rawItem.source ?? rawItem.itemSourse ?? "").trim(),
         rank: clampRank(rawItem.rank),
@@ -3563,7 +3560,8 @@ function buildFolderPath(classification) {
 function buildMagicSignature(item, activityOptions = {}) {
   const classification = classifyMagicItem(item);
   const itemSlot = resolveItemSlotGroup(item, classification);
-  const heroDollSlots = mapSlotGroupToHeroDollSlots(itemSlot, classification.heroDollSlots);
+  const heroDollSlots = normalizeMatchText(item.itemSlot) === "одежда"
+    ? ["clothing"] : mapSlotGroupToHeroDollSlots(itemSlot, classification.heroDollSlots);
   const magicItemActivities = buildMagicItemActivities(item, activityOptions);
   const nativeInstrumentSpellActivities = resolveNativeInstrumentSpellDefinition(item)
     ? magicItemActivities
@@ -3572,6 +3570,7 @@ function buildMagicSignature(item, activityOptions = {}) {
   const magicItemAutomationEffects = buildMagicItemAutomationEffects(item);
   return JSON.stringify({
     templateVersion: MAGIC_TEMPLATE_VERSION,
+    armorProfile: resolveMagicArmorProfile(item, activityOptions.gear),
     id: item.id,
     name: item.name,
     type: item.type,
@@ -3619,6 +3618,7 @@ function getMagicItemIcon(item, _classification, iconLookup = null) {
 
 function buildMetadataRows(item, classification) {
   return [
+    ["Настройка", formatMagicAttunement(item.attunement) || null],
     ["Материалы", item.materials || null],
     ["Торг", item.bargaining || null],
     ["Цена", item.costText || null],
@@ -3711,12 +3711,24 @@ export function buildSystemData(item, classification, descriptionHtml) {
 export function createMagicItemData(item, folderIdByPath, iconLookup = null, activityOptions = {}) {
   const classification = classifyMagicItem(item);
   const itemSlot = resolveItemSlotGroup(item, classification);
-  const heroDollSlots = mapSlotGroupToHeroDollSlots(itemSlot, classification.heroDollSlots);
+  const heroDollSlots = normalizeMatchText(item.itemSlot) === "одежда"
+    ? ["clothing"] : mapSlotGroupToHeroDollSlots(itemSlot, classification.heroDollSlots);
   const rank = clampRank(item.rank);
   const folderPath = buildFolderPath(classification).join("/");
   const descriptionHtml = buildDescriptionHtml(item, classification);
   const magicItemAutomation = resolveMagicItemAutomationDefinition(item);
   const systemData = buildSystemData(item, classification, descriptionHtml);
+  if (getSpellcastingItemDefinition(item.id) || item.id === "меч-мести" || item.id === SPELL_RING_ID) {
+    systemData.attunement = "required";
+  }
+  const armorProfile = classification.documentType === "equipment"
+    ? resolveMagicArmorProfile(item, activityOptions.gear) : null;
+  if (armorProfile) {
+    systemData.type = { value: armorProfile.type, baseItem: armorProfile.baseItem };
+    systemData.armor = { ...armorProfile.armor };
+    systemData.strength = armorProfile.strength;
+    systemData.properties = [...new Set([...systemData.properties, ...armorProfile.properties])];
+  }
   const magicItemActivities = buildMagicItemActivities(item, activityOptions);
 
   const nativeMagicBonus = NATIVE_MAGIC_ITEM_BONUSES.get(String(item?.id ?? "").trim());
@@ -3771,6 +3783,7 @@ export function createMagicItemData(item, folderIdByPath, iconLookup = null, act
         sourceType: "magicItem",
         magicItemId: item.id,
         signature: buildMagicSignature(item, activityOptions),
+        magicArmorProfile: armorProfile,
         rarity: item.rarity,
         itemType: item.itemType,
         itemSubtype: item.itemSubtype,
@@ -3803,6 +3816,7 @@ function getDesiredPackMetadata() {
     label: MAGIC_ITEMS_COMPENDIUM_LABEL,
     type: "Item",
     name: MAGIC_ITEMS_COMPENDIUM_NAME,
+    banner: ITEM_COMPENDIUM_BANNERS[PACK_ID],
     system: game.system.id,
     ownership: {
       PLAYER: "OBSERVER",
@@ -3927,11 +3941,15 @@ async function applyPackAutomationUpdate(document, data, item, iconLookup, activ
       await document.deleteEmbeddedDocuments("ActiveEffect", merge.effectIdsToDelete);
     }
     data.effects = merge.update.effects;
-    if (data.system && merge.update.system?.activities) {
-      data.system.activities = merge.update.system.activities;
-      if (merge.update.system.uses) data.system.uses = merge.update.system.uses;
-      for (const activityId of merge.activityIdsToDelete) {
-        data[`system.activities.-=${activityId}`] = null;
+    const system = data["==system"] ?? data.system;
+    const mergedSystem = merge.update["==system"] ?? merge.update.system;
+    if (system && mergedSystem?.activities) {
+      system.activities = mergedSystem.activities;
+      if (mergedSystem.uses) system.uses = mergedSystem.uses;
+      if (data.system) {
+        for (const activityId of merge.activityIdsToDelete) {
+          data[`system.activities.-=${activityId}`] = null;
+        }
       }
     }
   }
@@ -3964,7 +3982,8 @@ export class MagicItemsCompendiumService {
     isActiveGm = isActiveGmClient,
     promptSpellSlot = null,
     promptAbilityChoice = null,
-    placementPreview = null
+    placementPreview = null,
+    gearProvider = async () => []
   } = {}) {
     this.gameProvider = gameProvider;
     this.consoleProvider = consoleProvider;
@@ -3973,6 +3992,9 @@ export class MagicItemsCompendiumService {
     this.promptSpellSlot = promptSpellSlot;
     this.promptAbilityChoice = promptAbilityChoice;
     this.placementPreview = placementPreview;
+    this.gearProvider = gearProvider;
+    this.gear = [];
+    this._damageObservations = new WeakMap();
   }
 
   registerLongRestSteps(pipeline) {
@@ -4039,24 +4061,58 @@ export class MagicItemsCompendiumService {
     return true;
   }
 
-  applyDnd5eRollHitDie(rolls, context = {}) {
-    const actor = context?.subject ?? context?.actor ?? null;
-    const medallion = collectionValues(actor?.items).find((item) => (
-      magicItemIdOf(item) === "медальон-затягивающихся-ран"
-      && item?.system?.equipped !== false
-      && item?.system?.attuned !== false
-    ));
-    if (!medallion) return true;
-    const rolledHealing = collectionValues(rolls)
-      .reduce((total, roll) => total + Math.max(0, toNumber(roll?.total, 0)), 0);
-    const current = toNumber(actor?.system?.attributes?.hp?.value, 0);
-    const maximum = toNumber(
-      actor?.system?.attributes?.hp?.effectiveMax ?? actor?.system?.attributes?.hp?.max,
-      current
+  captureDnd5ePreApplyDamage(actor, _amount, updates, options) {
+    if (!actor?.uuid || !options || typeof options !== "object" || !updates || typeof updates !== "object") return true;
+    const hp = actor.system?.attributes?.hp;
+    const readUpdate = path => Object.hasOwn(updates, path) ? updates[path]
+      : path.split(".").reduce((value, key) => value?.[key], updates);
+    const before = [hp?.value, hp?.temp].map(Number);
+    const proposed = ["system.attributes.hp.value", "system.attributes.hp.temp"].map((path, index) => {
+      const value = readUpdate(path);
+      return value == null ? before[index] : Number(value);
+    });
+    if (!before.every(Number.isFinite) || !proposed.every(Number.isFinite)) return true;
+    const loss = before.some((value, index) => proposed[index] < value);
+    const gain = before.some((value, index) => proposed[index] > value);
+    const midiAmount = Number(options?.midi?.amount);
+    const isHealing = options?.midi?.amount != null && Number.isFinite(midiAmount) && midiAmount < 0;
+    let entries = this._damageObservations.get(options);
+    if (!entries) { entries = new Map(); this._damageObservations.set(options, entries); }
+    entries.set(actor.uuid, isHealing ? false : loss ? true : gain ? false : null);
+    return true;
+  }
+
+  async applyDnd5eApplyDamage(actor, amount, options = {}) {
+    if (!actor?.uuid || typeof actor.rollSavingThrow !== "function") return true;
+    const entries = options && typeof options === "object" ? this._damageObservations.get(options) : null;
+    const observed = entries?.get(actor.uuid);
+    entries?.delete(actor.uuid);
+    if (observed === false || (observed !== true && !(Number(amount) > 0))) return true;
+    const combats = collectionValues(this.gameProvider()?.combats);
+    const inCombat = combats.some(combat => combat?.started === true
+      && collectionValues(combat.combatants).some(combatant => combatant?.actor?.uuid === actor.uuid));
+    if (!inCombat || !collectionValues(actor.items).some(item => magicItemIdOf(item) === "меч-мести" && item?.system?.attuned === true)) return true;
+    await actor.rollSavingThrow({ ability: "wis", target: 15 }, {}, { data: {
+      flavor: "Меч мести: спасбросок Мудрости Сл 15. При провале атакуйте причинившее урон существо, пока один из вас не упадёт до 0 хитов или до него нельзя будет дотянуться."
+    } });
+    return true;
+  }
+
+  applyDnd5eRollHitDie(_rolls, context = {}) {
+    const actor = context?.subject ?? context?.actor;
+    const hp = actor?.system?.attributes?.hp;
+    const updates = context?.updates?.actor;
+    const key = "system.attributes.hp.value";
+    const prepared = updates?.[key];
+    if (!Number.isFinite(prepared) || !(prepared > hp?.value)) return true;
+
+    const wearsMedallion = collectionValues(actor.items).some(item =>
+      magicItemIdOf(item) === "медальон-затягивающихся-ран" && isItemEquipped(item)
+      && (item.system.attunement !== "required" || item.system.attuned === true)
     );
-    const prepared = toNumber(context?.updates?.actor?.["system.attributes.hp.value"], current);
-    if (rolledHealing > 0 && context?.updates?.actor) {
-      context.updates.actor["system.attributes.hp.value"] = Math.min(maximum, prepared + rolledHealing);
+    if (wearsMedallion) {
+      const maximum = hp.effectiveMax ?? Math.max(0, hp.max + (hp.tempmax ?? 0));
+      if (Number.isFinite(maximum)) updates[key] = Math.min(maximum, prepared + (prepared - hp.value));
     }
     return true;
   }
@@ -4247,8 +4303,10 @@ export class MagicItemsCompendiumService {
     }
 
     const normalizedItems = normalizeMagicItems(items);
+    this.gear = await this.gearProvider();
     const activityOptions = {
-      cprAntagonizeUuid: await resolveOptionalCprSpellUuid(game, "Antagonize")
+      gear: this.gear,
+      antagonizeUuid: await resolveAntagonizeUuid(game)
     };
     const pack = await ensurePack();
     const documents = await getPackDocuments(pack);
@@ -4301,7 +4359,7 @@ export class MagicItemsCompendiumService {
     return this.syncOwnedMagicItems(options);
   }
 
-  async syncOwnedMagicItems({ dryRun = false, reportToConsole = true } = {}) {
+  async syncOwnedMagicItems({ dryRun = false, reportToConsole = true, syncCompendium = true } = {}) {
     const foundryGame = this.gameProvider?.() ?? globalThis.game;
     const report = {
       dryRun: dryRun === true,
@@ -4331,7 +4389,7 @@ export class MagicItemsCompendiumService {
       return report;
     }
 
-    const syncedPack = await this.sync();
+    const syncedPack = syncCompendium ? await this.sync() : null;
     const pack = foundryGame.packs?.get?.(PACK_ID) ?? syncedPack;
     if (!pack) {
       throw new Error(`Magic items compendium '${PACK_ID}' is unavailable after sync.`);
@@ -4354,7 +4412,7 @@ export class MagicItemsCompendiumService {
     for (const actor of actors) {
       const actorId = String(actor?.id ?? actor?._id ?? "");
       const actorName = String(actor?.name ?? "");
-      if (actor?.type !== "character") {
+      if (!["character", "npc"].includes(actor?.type)) {
         report.skipped.push({ actorId, actorName, itemId: "", itemName: "", reason: "unsupported-actor-type" });
         continue;
       }
@@ -4398,7 +4456,9 @@ export class MagicItemsCompendiumService {
           report.unresolved.push({ ...row, reason: "automation-projection-not-found" });
           continue;
         }
-        const merge = buildEmbeddedMagicItemPatch(item, projection, resolution);
+        const catalogItem = MAGIC_ITEMS.find(row => row.id === resolution.magicItemId);
+        const armorProfile = resolveMagicArmorProfile({ ...catalogItem, flags: item.flags }, this.gear);
+        const merge = buildEmbeddedMagicItemPatch(item, projection, { ...resolution, armorProfile });
         if (merge.status === "unresolved") {
           report.unresolved.push({ ...row, reason: merge.reason });
           continue;
@@ -4421,6 +4481,7 @@ export class MagicItemsCompendiumService {
         }
         updates.push({
           item,
+          magicItemId: resolution.magicItemId,
           update: merge.update,
           effectIdsToDelete: merge.effectIdsToDelete
         });
@@ -4438,6 +4499,9 @@ export class MagicItemsCompendiumService {
         const plannedRow = plannedRows[index];
         const plan = updates[index];
         try {
+          if (plan.magicItemId === "мантия-плута") {
+            await prepareAntagonizeCastMigration(actor, plan.item, plan.update);
+          }
           if (plan.effectIdsToDelete.length > 0) {
             await plan.item.deleteEmbeddedDocuments("ActiveEffect", plan.effectIdsToDelete);
           }
@@ -4466,6 +4530,19 @@ export class MagicItemsCompendiumService {
       this.consoleProvider?.()?.table?.(tableRows);
     }
     return report;
+  }
+
+  getCraftCatalog() {
+    this.craftCatalog ??= normalizeMagicItems().map((item) => {
+      const spell = /^свиток-заклинания-([1-9])-го-уровня$/u.exec(item.id);
+      const cantrip = item.id === "свиток-заклинания-заговора";
+      return {
+        ...item, sourceType:"magicItem", rarity:normalizeRarity(item.rarity),
+        equipmentType:/свиток/iu.test(item.itemType + " " + item.name) ? "Свиток" : item.itemType,
+        ...(spell || cantrip ? {spellLevel:cantrip ? 0 : Number(spell[1])} : {})
+      };
+    });
+    return this.craftCatalog;
   }
 
   async getMagicItemDocument(magicItemId, fallbackName = "") {

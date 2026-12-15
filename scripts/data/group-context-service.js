@@ -1,5 +1,5 @@
 import { MODULE_ID, REBREYA_GROUP_FLAGS } from "../constants.js";
-import { GroupStateRepository } from "../infrastructure/foundry/group-state-repository.js";
+import { GroupStateRepository } from "../infrastructure/foundry/group-state-repository.js?v=1.5.90";
 
 export const GROUP_CONTEXT_ERRORS = Object.freeze({
   GROUP_NOT_FOUND: "Группа Rebreya не найдена.",
@@ -248,6 +248,7 @@ export function buildDefaultGroupState(groupActorId, { now = Date.now() } = {}) 
     craftState: {},
     travelState: {},
     memberStateByActorId: {},
+    supplyCoverage: { coverFoodExpenses: false, coverWaterExpenses: false },
     transportState: {
       activeTransportId: ""
     },
@@ -279,6 +280,13 @@ export function normalizeGroupTransportState(value = {}) {
   };
 }
 
+export function normalizeGroupSupplyCoverage(value = {}) {
+  const source = asObject(value);
+  return Object.fromEntries(["coverFoodExpenses", "coverWaterExpenses"]
+    .filter((key) => typeof source[key] === "boolean")
+    .map((key) => [key, source[key]]));
+}
+
 export function normalizeGroupState(groupActorId, value = {}) {
   const source = asObject(value);
   const downtimeState = asObject(source.downtimeState);
@@ -300,6 +308,7 @@ export function normalizeGroupState(groupActorId, value = {}) {
     craftState: clone(asObject(source.craftState)),
     travelState: clone(asObject(source.travelState)),
     memberStateByActorId: normalizeMemberStateByActorId(source.memberStateByActorId),
+    supplyCoverage: normalizeGroupSupplyCoverage(source.supplyCoverage),
     transportState: normalizeGroupTransportState(source.transportState),
     questState: normalizeQuestState(source.questState),
     downtimeState: {
@@ -413,8 +422,71 @@ export class GroupContextService {
     return this.#groupStateRepository.read();
   }
 
+  async syncInventoryOwnership(groupActorId = null, { guard = null } = {}) {
+    const game = globalThis.game;
+    if (!game?.user?.isGM || game.users?.activeGM?.id !== game.user.id) return [];
+    const users = Array.from(game.users?.values?.() ?? game.users?.contents ?? []);
+    const registry = this.getRegistry();
+    const changed = [];
+    for (const id of groupActorId ? [groupActorId] : Object.keys(registry.groupsById)) {
+      const actor = game.actors?.get?.(id);
+      if (!registry.groupsById[id] || !isManagedPartyGroup(actor)) continue;
+      const previous = actor.getFlag(MODULE_ID, "inventoryOwnerGrants") ?? {};
+      const grants = { ...previous }, ownership = { ...actor.ownership };
+      const participants = new Set(users.filter(user => !user.isGM && getGroupMemberActors(actor).some(member =>
+        member.type === "character" && (typeof member.testUserPermission === "function"
+          ? member.testUserPermission(user, "OWNER")
+          : Number(member.ownership?.[user.id] ?? member.ownership?.default ?? 0) >= 3))) .map(user => user.id));
+      for (const [userId, oldLevel] of Object.entries(grants)) {
+        if (participants.has(userId)) continue;
+        if (ownership[userId] === 3) {
+          if (oldLevel === null) delete ownership[userId]; else ownership[userId] = oldLevel;
+        }
+        delete grants[userId];
+      }
+      for (const userId of participants) {
+        if (Number(ownership[userId] ?? ownership.default ?? 0) >= 3) continue;
+        if (!Object.hasOwn(grants, userId)) grants[userId] = ownership[userId] ?? null;
+        ownership[userId] = 3;
+      }
+      if (JSON.stringify(ownership) === JSON.stringify(actor.ownership) && JSON.stringify(grants) === JSON.stringify(previous)) continue;
+      guard?.();
+      await actor.update({ "==ownership": ownership, [`flags.${MODULE_ID}.==inventoryOwnerGrants`]: grants });
+      changed.push(id);
+    }
+    return changed;
+  }
+
   mutateGroupState(groupActorId, mutator, options) {
     return this.#groupStateRepository.mutateGroupState(groupActorId, mutator, options);
+  }
+
+  mutateCalendarState(groupActorId, updateClock) {
+    if (typeof this.#groupStateRepository.mutateCalendarState === "function") {
+      return this.#groupStateRepository.mutateCalendarState(groupActorId, updateClock);
+    }
+    return this.mutateGroupState(groupActorId, group => {
+      const calendar = asObject(group.calendar);
+      const next = updateClock(calendar);
+      group.calendar = { ...calendar, ...next };
+      return next;
+    });
+  }
+
+  async initializeSupplyCoverage(legacyCoverage = {}) {
+    const fields = ["coverFoodExpenses", "coverWaterExpenses"];
+    const needsInitialization = (state) => fields.some((key) => typeof state.supplyCoverage?.[key] !== "boolean");
+    if (!Object.values(this.getRegistry().groupsById).some(needsInitialization)) return 0;
+    return this.#groupStateRepository.mutateRegistry((registry) => {
+      let initialized = 0;
+      for (const state of Object.values(registry.groupsById)) {
+        if (!needsInitialization(state)) continue;
+        state.supplyCoverage = normalizeGroupSupplyCoverage(state.supplyCoverage);
+        for (const key of fields) state.supplyCoverage[key] ??= legacyCoverage[key] === true;
+        initialized += 1;
+      }
+      return initialized;
+    });
   }
 
   getManagedGroupActors({ includeUnregistered = false } = {}) {
@@ -444,6 +516,7 @@ export class GroupContextService {
         registry.activeGroupActorId = groupActor.id;
       }
     });
+    await this.syncInventoryOwnership(groupActor.id, { guard });
     return this.resolveForGroup(groupActor.id);
   }
 
@@ -465,6 +538,7 @@ export class GroupContextService {
         ? normalizeGroupState(groupActor.id, registry.groupsById[groupActor.id])
         : buildDefaultGroupState(groupActor.id);
     });
+    await this.syncInventoryOwnership(groupActor.id, { guard });
     return this.resolveForGroup(groupActor.id);
   }
 
@@ -501,17 +575,21 @@ export class GroupContextService {
     });
   }
 
-  resolveForGroup(groupActorId) {
+  canManageGroupForUser(groupActorId, user) {
     const groupActor = this.#requireGroupActor(groupActorId);
-    const registry = this.getRegistry();
-    const groupState = normalizeGroupState(groupActor.id, registry.groupsById[groupActor.id] ?? {});
+    if (!user) return false;
+    return Boolean(user.isGM) || getGroupMemberActors(groupActor).some(actor => actor?.type === "character"
+      && (actor.testUserPermission?.(user, "OWNER") ?? Number(actor.ownership?.[user.id] ?? actor.ownership?.default ?? 0) >= 3));
+  }
+
+  resolveReferenceForGroup(groupActorId) {
+    const groupActor = this.#requireGroupActor(groupActorId);
     const members = getGroupMemberActors(groupActor);
     const memberActorIds = getGroupMemberActorIds(groupActor);
 
     return {
       groupActor,
       groupId: groupActor.id,
-      groupState,
       members,
       memberActorIds,
       canManage: Boolean(globalThis.game?.user?.isGM)
@@ -519,20 +597,51 @@ export class GroupContextService {
     };
   }
 
+  resolveForGroup(groupActorId) {
+    const reference = this.resolveReferenceForGroup(groupActorId);
+    const registry = this.getRegistry();
+    return {
+      ...reference,
+      groupState: normalizeGroupState(reference.groupId, registry.groupsById[reference.groupId] ?? {})
+    };
+  }
+
+  resolveReferenceForCurrentUser() {
+    return this.resolveReferenceForGroup(this.#resolveCurrentGroupActorId());
+  }
+
   resolveForCurrentUser() {
+    return this.resolveForGroup(this.#resolveCurrentGroupActorId());
+  }
+
+  getCalendarContext({ groupActorId = "" } = {}) {
+    const id = cleanId(groupActorId);
+    const reference = id ? this.resolveReferenceForGroup(id) : this.resolveReferenceForCurrentUser();
+    let calendarState = this.#groupStateRepository.readCalendarState?.(reference.groupId);
+    if (!calendarState) {
+      const calendar = asObject(this.getRegistry().groupsById[reference.groupId]?.calendar);
+      calendarState = {};
+      for (const key of ["version", "isoDate", "timeOfDaySeconds"]) {
+        if (calendar[key] !== undefined) calendarState[key] = clone(calendar[key]);
+      }
+    }
+    return { ...reference, calendarState };
+  }
+
+  #resolveCurrentGroupActorId() {
     const user = globalThis.game?.user;
+    const index = this.#groupStateRepository.readGroupIndex?.();
+    const registry = index ?? this.getRegistry();
 
     if (user?.isGM) {
-      const registry = this.getRegistry();
       if (!registry.activeGroupActorId) {
         throw new Error(GROUP_CONTEXT_ERRORS.GM_NO_ACTIVE_GROUP);
       }
 
-      return this.resolveForGroup(registry.activeGroupActorId);
+      return registry.activeGroupActorId;
     }
 
-    const registry = this.getRegistry();
-    const registeredGroupActors = Object.keys(registry.groupsById)
+    const registeredGroupActors = (index?.groupActorIds ?? Object.keys(registry.groupsById))
       .map((groupActorId) => getActorById(groupActorId))
       .filter((actor) => actor?.type === "group");
     const groupActor = resolvePlayerGroupActor(registeredGroupActors, {
@@ -544,7 +653,7 @@ export class GroupContextService {
       throw new Error(GROUP_CONTEXT_ERRORS.PLAYER_NO_GROUP);
     }
 
-    return this.resolveForGroup(groupActor.id);
+    return groupActor.id;
   }
 
   #requireGroupActor(groupActorId) {

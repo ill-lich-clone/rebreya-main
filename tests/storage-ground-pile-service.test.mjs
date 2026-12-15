@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { MODULE_ID } from "../scripts/constants.js";
+import { withInventoryItemQuantity, readInventoryItemQuantity } from "../scripts/data/inventory-material-quantity.js";
 import { StorageGroundPileService } from "../scripts/data/storage-ground-pile-service.js";
 import { readStorageState } from "../scripts/data/storage-service.js";
+import { buildStorageContainerRow } from "../scripts/data/storage-container-snapshot.js";
 
 function applyPatch(target, patch) {
   for (const [path, value] of Object.entries(patch)) {
@@ -14,13 +16,50 @@ function applyPatch(target, patch) {
   }
 }
 
+test("narrative map placement saves one chosen instance and duplicate mutation never rerolls it", async () => {
+  const { prepareStorageNarrativeRows } = await import("../scripts/data/storage-narrative-rows.js");
+  const { normalizeLootgenNarrativeCatalog } = await import("../scripts/data/lootgen-narrative-catalog.js");
+  const catalog = normalizeLootgenNarrativeCatalog({ schemaVersion: 1, variants: [{ variantId: "book-map", gearId: "book", sourceName: "Книга", title: "Летопись", description: "История города.", rank: 1 }] });
+  let draws = 0;
+  const { service, tokens } = createHarness({ prepareRows: rows => prepareStorageNarrativeRows(rows, catalog, { random: () => { draws++; return 0; } }) });
+  const source = { rowId: "book", quantity: 1, name: "Книга", sourceType: "gear", sourceId: "book",
+    itemData: { name: "Книга", type: "loot", system: { quantity: 1, description: { value: "generic" } }, flags: { [MODULE_ID]: { gearId: "book" } } } };
+  const before = structuredClone(source);
+  const request = { row: source, quantity: 1, sceneId: "scene", x: 200, y: 300, mutationId: "book-drop" };
+  await service.transferToScene(request);
+  assert.equal(readStorageState(tokens[0]).manualRows[0].itemData.name, "Летопись");
+  const duplicate = await service.transferToScene(request);
+  assert.equal(duplicate.duplicate, true); assert.equal(draws, 1);
+  await service.transferToScene({ ...request, mutationId: "second-book" });
+  assert.equal(readStorageState(tokens[0]).manualRows.length, 2);
+  assert.equal(draws, 2); assert.deepEqual(source, before);
+});
+
+test("ground pile splits and merges fractional material units with native integer ItemData", async () => {
+  const { service, tokens } = createHarness();
+  const itemData = withInventoryItemQuantity({ name: "Adamant", type: "loot", flags: { [MODULE_ID]: {
+    sourceType: "material", sourceId: "adamant", materialId: "adamant"
+  } }, system: { quantity: 1, weight: { value: 10, units: "lb" }, price: { value: 500, denomination: "gp" } } }, 0.05);
+  const row = { rowId: "scrap", sourceType: "material", sourceId: "adamant", name: "Adamant", quantity: 0.05, itemData };
+  for (const [mutationId, quantity] of [["scrap-a", 0.02], ["scrap-b", 0.03]]) {
+    await service.transferToScene({ row, quantity, sceneId: "scene", x: 300, y: 400, mutationId });
+  }
+  const rows = readStorageState(tokens[0]).manualRows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].quantity, 0.05);
+  assert.equal(readInventoryItemQuantity(rows[0].itemData), 0.05);
+  assert.equal(rows[0].itemData.system.quantity, 1);
+  assert.equal(rows[0].itemData.system.weight.value, 0.5);
+  assert.equal(rows[0].itemData.system.price.value, 25);
+});
+
 function deferred() {
   let resolve;
   const promise = new Promise((next) => { resolve = next; });
   return { promise, resolve };
 }
 
-function createHarness({ activeGm = true, beforeCreate, beforeUpdate, afterDelete, idFactory } = {}) {
+function createHarness({ activeGm = true, beforeCreate, beforeUpdate, afterDelete, idFactory, prepareRows } = {}) {
   const pileActor = {
     id: "pile-actor",
     flags: {
@@ -75,7 +114,8 @@ function createHarness({ activeGm = true, beforeCreate, beforeUpdate, afterDelet
   const service = new StorageGroundPileService({
     gameProvider: () => game,
     isActiveGm: () => activeGm,
-    idFactory: idFactory ?? (() => `pile-row-${++nextId}`)
+    idFactory: idFactory ?? (() => `pile-row-${++nextId}`),
+    prepareRows
   });
   return { service, scene, tokens, pileActor, game };
 }
@@ -90,6 +130,94 @@ const sword = {
   quantity: 5,
   itemData: { name: "Меч", system: { quantity: 5 } }
 };
+
+test("manual coin footprint survives refresh, merge, restart and legacy metadata", async () => {
+  for (const legacy of [false, true]) {
+    const h = createHarness();
+    await h.service.transferSnapshotToScene({ rows: [], coins: { pp: 100 }, sceneId: "scene", x: 300, y: 400, mutationId: `custom-${legacy}` });
+    const token = h.tokens[0];
+    if (legacy) delete token.flags[MODULE_ID].groundPile.autoLayout;
+    Object.assign(token, { width: 2, height: 3, x: 125, y: 275 });
+    await h.service.refreshAfterStorageMutation(token, { ...readStorageState(token), manualCoins: { pp: 50 } });
+    assert.deepEqual([token.width, token.height, token.x, token.y], [2, 3, 125, 275]);
+    await h.service.transferSnapshotToScene({ rows: [], coins: { gp: 1000 }, sceneId: "scene", x: 225, y: 375, mutationId: `custom-merge-${legacy}` });
+    assert.equal(h.tokens.length, 1);
+    assert.deepEqual([token.width, token.height, token.x, token.y], [2, 3, 125, 275]);
+    assert.deepEqual(readStorageState(token).manualCoins, { pp: 50, gp: 1000, sp: 0, cp: 0 });
+    const restarted = new StorageGroundPileService({ gameProvider: () => h.game, isActiveGm: () => true });
+    await restarted.refreshAfterStorageMutation(token, readStorageState(token));
+    assert.deepEqual([token.width, token.height, token.x, token.y], [2, 3, 125, 275]);
+    Object.assign(token, { width: 0.5, height: 0.5 });
+    await restarted.refreshAfterStorageMutation(token, { ...readStorageState(token), manualRows: [structuredClone(sword)], manualCoins: {} });
+    assert.deepEqual([token.width, token.height, token.x, token.y], [0.5, 0.5, 125, 275]);
+  }
+});
+
+test("custom texture scale and footprint are independent through category changes", async () => {
+  const h = createHarness();
+  await h.service.transferSnapshotToScene({ rows: [], coins: { pp: 100 }, sceneId: "scene", x: 300, y: 400, mutationId: "scale-only" });
+  const token = h.tokens[0];
+  Object.assign(token.texture, { scaleX: 2, scaleY: 1.25 });
+  await h.service.refreshAfterStorageMutation(token, { ...readStorageState(token), manualRows: [structuredClone(sword)], manualCoins: {} });
+  assert.deepEqual([token.width, token.height, token.x, token.y], [1, 1, 250, 350]);
+  assert.deepEqual([token.texture.scaleX, token.texture.scaleY], [2, 1.25]);
+  await h.service.refreshAfterStorageMutation(token, readStorageState(token));
+  assert.deepEqual([token.texture.scaleX, token.texture.scaleY], [2, 1.25]);
+
+  const f = createHarness();
+  await f.service.transferToScene({ row: longsword, quantity: 1, sceneId: "scene", x: 300, y: 400, mutationId: "footprint-only" });
+  Object.assign(f.tokens[0], { width: 0.25, height: 0.4 });
+  await f.service.refreshAfterStorageMutation(f.tokens[0], { ...readStorageState(f.tokens[0]), manualRows: [structuredClone(sword)] });
+  assert.deepEqual([f.tokens[0].width, f.tokens[0].height], [0.25, 0.4]);
+  assert.deepEqual([f.tokens[0].texture.scaleX, f.tokens[0].texture.scaleY], [1, 1]);
+});
+
+test("untouched category transitions resize automatically despite near-equal layout values", async () => {
+  const h = createHarness();
+  await h.service.transferToScene({ row: sword, quantity: 1, sceneId: "scene", x: 300, y: 400, mutationId: "automatic" });
+  const token = h.tokens[0];
+  token.width += 1e-7;
+  await h.service.refreshAfterStorageMutation(token, { ...readStorageState(token), manualRows: [{ ...structuredClone(sword), quantity: 2 }] });
+  assert.deepEqual([token.width, token.height], [1, 1]);
+  await h.service.refreshAfterStorageMutation(token, { ...readStorageState(token), manualRows: [{ ...structuredClone(sword), quantity: 1 }] });
+  assert.deepEqual([token.width, token.height], [0.5, 0.5]);
+  assert.ok(Math.abs(token.x + 25 - 300) < 1e-5);
+  assert.equal(token.y + 25, 400);
+});
+
+test("startup repair preserves custom legacy geometry and invalid metadata falls back safely", async () => {
+  const h = createHarness();
+  await h.service.transferSnapshotToScene({ rows: [], coins: { pp: 100 }, sceneId: "scene", x: 300, y: 400, mutationId: "legacy-repair-size" });
+  const token = h.tokens[0];
+  token.flags[MODULE_ID].groundPile.autoLayout = { width: -1, height: null, scaleX: "bad", scaleY: 0 };
+  Object.assign(token, { width: 2, height: 3, x: 125, y: 275 });
+  Object.assign(token.texture, { src: "icons/commodities/currency/coins-assorted-mix-platinum.webp", scaleX: 2, scaleY: 1.25 });
+  await h.service.repairLegacyCoinRows();
+  assert.deepEqual([token.width, token.height, token.x, token.y], [2, 3, 125, 275]);
+  assert.deepEqual([token.texture.scaleX, token.texture.scaleY], [2, 1.25]);
+  assert.equal(readStorageState(token).manualCoins.pp, 100);
+  assert.equal(token.texture.src, `modules/${MODULE_ID}/assets/top-down/items/coins/pp-pile.webp`);
+});
+
+test("startup seeds legacy sizing before production persist-then-refresh ordering", async () => {
+  for (const manuallySized of [false, true]) {
+    const h = createHarness();
+    await h.service.transferSnapshotToScene({ rows: [], coins: { pp: 100 }, sceneId: "scene", x: 300, y: 400, mutationId: `seed-${manuallySized}` });
+    const token = h.tokens[0];
+    delete token.flags[MODULE_ID].groundPile.autoLayout;
+    if (manuallySized) Object.assign(token, { width: 1, height: 1 });
+    token.texture.src = "custom-legacy-coin.webp";
+    await h.service.repairLegacyCoinRows();
+    assert.equal(token.texture.src, "custom-legacy-coin.webp");
+    token.flags[MODULE_ID].storage = { ...readStorageState(token), manualRows: [structuredClone(sword)], manualCoins: {} };
+    await h.service.refreshAfterStorageMutation(token, readStorageState(token));
+    assert.deepEqual([token.width, token.height], [1, 1]);
+    token.flags[MODULE_ID].storage = { ...readStorageState(token), manualRows: [], manualCoins: { pp: 50 } };
+    await h.service.refreshAfterStorageMutation(token, readStorageState(token));
+    assert.deepEqual([token.width, token.height], manuallySized ? [1, 1] : [0.5, 0.5]);
+    assert.equal(readStorageState(token).manualCoins.pp, 50);
+  }
+});
 
 const axe = {
   ...structuredClone(sword),
@@ -172,6 +300,8 @@ const monsterHoof = managedCanonicalRow({
   name: "Копыто чудовища",
   typeLabel: "Материал"
 });
+monsterHoof.itemData.system.weight = { value: 1, units: "lb" };
+monsterHoof.itemData.system.price = { value: 1, denomination: "gp" };
 
 const plateArmor = managedCanonicalRow({
   sourceType: "gear",
@@ -250,12 +380,12 @@ test("canvas transfer creates an unlinked independent ground pile token", async 
   assert.equal(tokens[0].actorLink, false);
   assert.equal(tokens[0].disposition, 0);
   assert.deepEqual(tokens[0].sight, { enabled: false, range: 60 });
-  assert.equal(tokens[0].width, 0.5);
-  assert.equal(tokens[0].height, 0.5);
-  assert.equal(tokens[0].x, 275);
-  assert.equal(tokens[0].y, 375);
-  assert.equal(tokens[0].name, "Меч (2)");
-  assert.equal(tokens[0].texture.src, "icons/sword.webp");
+  assert.equal(tokens[0].width, 1);
+  assert.equal(tokens[0].height, 1);
+  assert.equal(tokens[0].x, 250);
+  assert.equal(tokens[0].y, 350);
+  assert.equal(tokens[0].name, "Куча оружия");
+  assert.equal(tokens[0].texture.src, `modules/${MODULE_ID}/assets/storage/piles/weapons.png`);
   assert.equal(tokens[0].flags[MODULE_ID].groundPile.enabled, true);
   assert.equal(tokens[0].flags[MODULE_ID].groundPile.coinPile, false);
   assert.equal(readStorageState(tokens[0]).manualRows[0].quantity, 2);
@@ -644,13 +774,16 @@ test("a player who drops an item owns the created synthetic pile actor", async (
 
 test("dropping on a pile stacks identical items and appends different items", async () => {
   const { service, tokens } = createHarness();
-  await service.transferToScene({ row: sword, quantity: 2, sceneId: "scene", x: 300, y: 400, mutationId: "one" });
-  await service.transferToScene({ row: sword, quantity: 3, sceneId: "scene", x: 320, y: 420, mutationId: "two" });
+  const generated = (index, quantity) => ({ ...structuredClone(sword), rowIndex: index, totalValue: 10 * quantity,
+    descriptor: { version: 2, instanceKey: `roll-${index}`, quantity, upgrades: [], container: null },
+    composition: { version: 2, instanceKey: `roll-${index}`, upgrades: [] } });
+  await service.transferToScene({ row: generated(0, 2), quantity: 2, sceneId: "scene", x: 300, y: 400, mutationId: "one" });
+  await service.transferToScene({ row: generated(1, 3), quantity: 3, sceneId: "scene", x: 320, y: 420, mutationId: "two" });
 
   assert.equal(tokens.length, 1);
   assert.equal(readStorageState(tokens[0]).manualRows.length, 1);
   assert.equal(readStorageState(tokens[0]).manualRows[0].quantity, 5);
-  assert.equal(tokens[0].name, "Меч (5)");
+  assert.equal(tokens[0].name, "Куча оружия");
 
   await service.transferToScene({
     row: { ...sword, sourceId: "axe", name: "Топор", img: "icons/axe.webp" },
@@ -663,6 +796,25 @@ test("dropping on a pile stacks identical items and appends different items", as
   assert.equal(readStorageState(tokens[0]).manualRows.length, 2);
   assert.equal(tokens[0].name, "Куча оружия");
   assert.match(tokens[0].texture.src, /weapons\.png$/u);
+});
+
+test("ground piles keep differently damaged and upgraded items separate", async () => {
+  const h = createHarness();
+  const original = structuredClone(sword);
+  original.quantity = original.itemData.system.quantity = 1;
+  original.itemData.flags = { [MODULE_ID]: { durability: { state: "intact", hp: { value: 10, max: 10 } } } };
+  await h.service.transferToScene({ row: original, quantity: 1, sceneId: "scene", x: 300, y: 400, mutationId: "intact" });
+  const damaged = structuredClone(original);
+  damaged.itemData.flags[MODULE_ID].durability.hp.value = 4;
+  await h.service.transferToScene({ row: damaged, quantity: 1, sceneId: "scene", x: 300, y: 400, mutationId: "damaged" });
+  const upgraded = structuredClone(original);
+  upgraded.itemData.flags[MODULE_ID].runtimeItemGraph = { nodes: [{ _id: "host" }, { _id: "upgrade" }] };
+  await h.service.transferToScene({ row: upgraded, quantity: 1, sceneId: "scene", x: 300, y: 400, mutationId: "upgraded" });
+  const rows = readStorageState(h.tokens[0]).manualRows;
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.map(row => row.quantity), [1, 1, 1]);
+  assert.deepEqual(rows.map(row => row.itemData.flags[MODULE_ID].durability.hp.value), [10, 4, 10]);
+  assert.equal(rows[2].itemData.flags[MODULE_ID].runtimeItemGraph.nodes.length, 2);
 });
 
 test("Journal scene rows remain reference-only, quantity one, and never stack", async () => {
@@ -1339,6 +1491,7 @@ test("active GM idempotently migrates legacy Coin Item rows into manualCoins and
   legacyState.manualRows = [structuredClone(platinumCoinItemRow)];
   legacyState.manualCoins = { pp: 0, gp: 100, sp: 0, cp: 0 };
   token.flags[MODULE_ID].storage = legacyState;
+  delete token.flags[MODULE_ID].groundPile.autoLayout;
   token.width = 1;
   token.height = 1;
   token.x = 250;
@@ -1380,4 +1533,32 @@ test("legacy coin texture repair migrates stock and old module icons while prese
   tokens[0].texture.src = "custom-coin.webp";
   await service.repairLegacyCoinRows();
   assert.equal(tokens[0].texture.src, "custom-coin.webp");
+});
+
+test("startup repair unfolds a synthetic coin container without duplicating either denomination", async () => {
+  const { service, tokens } = createHarness();
+  const wrapper = buildStorageContainerRow({
+    containerId: "old-coin-token", storageKind: "pile", name: "Платиновая монета",
+    state: { state: "opened", manualCoins: { pp: 100 } },
+    presentation: { tokenData: { texture: { src: `modules/${MODULE_ID}/assets/top-down/items/coins/pp-pile.webp` } } }
+  });
+  await service.transferSnapshotToScene({ rows: [wrapper], coins: { gp: 1000 }, sceneId: "scene", x: 300, y: 400, mutationId: "legacy-coin-container" });
+  await service.repairLegacyCoinRows();
+  assert.deepEqual(readStorageState(tokens[0]).manualCoins, { pp: 100, gp: 1000, sp: 0, cp: 0 });
+  assert.equal(readStorageState(tokens[0]).manualRows.length, 0);
+  assert.equal(tokens[0].name, "Куча монет");
+  assert.equal(tokens[0].texture.src, `modules/${MODULE_ID}/assets/storage/piles/coins.png`);
+  assert.equal((await service.repairLegacyCoinRows()).repairedTokens, 0);
+});
+
+test("startup repair restores category art for old module weapon stacks and keeps custom art", async () => {
+  const { service, tokens } = createHarness();
+  await service.transferToScene({ row: { ...longsword, quantity: 2 }, quantity: 2, sceneId: "scene", x: 300, y: 400, mutationId: "old-stack" });
+  tokens[0].texture.src = `modules/${MODULE_ID}/assets/top-down/items/gear/dlinnyy-mech.webp`;
+  assert.equal((await service.repairLegacyCoinRows()).repairedTokens, 1);
+  assert.equal(tokens[0].texture.src, `modules/${MODULE_ID}/assets/storage/piles/weapons.png`);
+  assert.equal((await service.repairLegacyCoinRows()).repairedTokens, 0);
+  tokens[0].texture.src = "custom-weapons.webp";
+  await service.repairLegacyCoinRows();
+  assert.equal(tokens[0].texture.src, "custom-weapons.webp");
 });

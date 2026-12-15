@@ -12,6 +12,95 @@ import {
   normalizeGroupRegistry,
   resolvePlayerGroupActor
 } from "../scripts/data/group-context-service.js";
+
+test("group calendar contexts use fresh references without reading archives", () => {
+  const groupA = createGroup("group-a"), groupB = createGroup("group-b");
+  const blocked = () => { throw new Error("Calendar context must not traverse archives"); };
+  const calendarA = { version: 1, isoDate: "1200-01-10", timeOfDaySeconds: 49025 };
+  Object.defineProperty(calendarA, "transitionJournal", { enumerable: true, get: blocked });
+  const stateA = { calendar: calendarA };
+  Object.defineProperty(stateA, "downtimeState", { enumerable: true, get: blocked });
+  const registry = { activeGroupActorId: "group-a", groupsById: {
+    "group-a": stateA, "group-b": { calendar: { isoDate: "1200-02-01", timeOfDaySeconds: 3600 } }
+  } };
+  const fixture = installGameFixture({ actors: [groupA, groupB], registry });
+  try {
+    const service = new GroupContextService();
+    const reference = service.resolveReferenceForCurrentUser();
+    assert.equal(reference.groupActor, groupA);
+    assert.equal(reference.groupId, "group-a");
+    assert.equal(Object.hasOwn(reference, "groupState"), false);
+    assert.deepEqual(service.getCalendarContext().calendarState, { version: 1, isoDate: "1200-01-10", timeOfDaySeconds: 49025 });
+    registry.activeGroupActorId = "group-b";
+    assert.equal(service.getCalendarContext().groupId, "group-b");
+    assert.equal(service.getCalendarContext().calendarState.timeOfDaySeconds, 3600);
+    assert.equal(service.getCalendarContext({ groupActorId: "group-a" }).groupId, "group-a");
+    assert.equal(service.resolveReferenceForGroup("group-a").groupActor, groupA);
+  } finally { fixture.restore(); }
+});
+
+test("group references preserve player registration, ownership, and actor errors", () => {
+  const owned = createCharacter("character-a", { ownerUserId: "player-1" });
+  const group = createGroup("group-a", [{ actor: owned }]);
+  const other = createGroup("group-b", [{ actor: createCharacter("character-b", { ownerUserId: "player-2" }) }]);
+  const registry = { groupsById: { " group-a ": {} } };
+  const fixture = installGameFixture({ actors: [group, other, owned], registry, user: { id: "player-1", isGM: false } });
+  try {
+    const service = new GroupContextService();
+    const reference = service.resolveReferenceForCurrentUser();
+    assert.equal(reference.groupId, "group-a");
+    assert.deepEqual(reference.memberActorIds, ["character-a"]);
+    assert.equal(reference.canManage, true);
+    assert.throws(() => service.resolveReferenceForGroup("missing"), error => error.message === GROUP_CONTEXT_ERRORS.GROUP_NOT_FOUND);
+    assert.throws(() => service.resolveReferenceForGroup("character-a"), error => error.message === GROUP_CONTEXT_ERRORS.INVALID_GROUP_ACTOR);
+    registry.groupsById = {};
+    assert.throws(() => service.resolveReferenceForCurrentUser(), error => error.message === GROUP_CONTEXT_ERRORS.PLAYER_NO_GROUP);
+    globalThis.game.user = { id: "gm", isGM: true };
+    assert.throws(() => service.resolveReferenceForCurrentUser(), error => error.message === GROUP_CONTEXT_ERRORS.GM_NO_ACTIVE_GROUP);
+    assert.equal(service.resolveReferenceForGroup("group-a").groupId, "group-a");
+  } finally { fixture.restore(); }
+});
+
+test("calendar contexts retain compatibility with a read-only legacy repository", () => {
+  const group = createGroup("group-a");
+  const fixture = installGameFixture({ actors: [group] });
+  try {
+    const service = new GroupContextService({ groupStateRepository: { read: () => ({
+      activeGroupActorId: "group-a", groupsById: { "group-a": { calendar: { isoDate: "1200-01-10", timeOfDaySeconds: 49025 } } }
+    }) } });
+    assert.equal(service.getCalendarContext().groupId, "group-a");
+    assert.deepEqual(service.getCalendarContext().calendarState, { isoDate: "1200-01-10", timeOfDaySeconds: 49025 });
+    assert.equal(service.resolveForCurrentUser().groupState.calendar.isoDate, "1200-01-10");
+  } finally { fixture.restore(); }
+});
+
+test("group supply coverage migration preserves explicit false and is repeatable", async () => {
+  let writes = 0;
+  const fixture = installGameFixture({
+    registry: { activeGroupActorId: "a", groupsById: {
+      a: { traderState: { retained: true } },
+      b: { supplyCoverage: { coverFoodExpenses: false, coverWaterExpenses: true } }
+    } },
+    onSetSetting: () => { writes += 1; }
+  });
+  try {
+    const service = createActiveGroupContextService();
+    assert.equal(await service.initializeSupplyCoverage({ coverFoodExpenses: true, coverWaterExpenses: false }), 1);
+    assert.deepEqual(service.getRegistry().groupsById.a.supplyCoverage,
+      { coverFoodExpenses: true, coverWaterExpenses: false });
+    assert.deepEqual(service.getRegistry().groupsById.b.supplyCoverage,
+      { coverFoodExpenses: false, coverWaterExpenses: true });
+    assert.deepEqual(service.getRegistry().groupsById.a.traderState, { retained: true });
+    assert.equal(await service.initializeSupplyCoverage({ coverFoodExpenses: false, coverWaterExpenses: true }), 0);
+    assert.equal(writes, 1);
+    assert.deepEqual(buildDefaultGroupState("new").supplyCoverage,
+      { coverFoodExpenses: false, coverWaterExpenses: false });
+    assert.deepEqual(normalizeGroupState("old", {}).supplyCoverage, {});
+    assert.deepEqual(normalizeGroupState("partial", { supplyCoverage: { coverFoodExpenses: false } }).supplyCoverage,
+      { coverFoodExpenses: false });
+  }
+  finally { fixture.restore(); }
+});
 import { DowntimeService } from "../scripts/data/downtime-service.js";
 
 function nullProtoRecord(entries = []) {
@@ -155,6 +244,17 @@ function assertGroupContextShape(context, group, { initializedAt, memberActorIds
   assert.equal(typeof context.canManage, "boolean");
 }
 
+test("group access uses explicit requesting player even on a GM execution client", () => {
+  const member=createCharacter("healer",{ownerUserId:"player-1"}), group=createGroup("group",[{actor:member}]);
+  const fixture=installGameFixture({actors:[member,group],user:{id:"gm",isGM:true}});
+  try {
+    const service=createActiveGroupContextService();
+    assert.equal(service.canManageGroupForUser("group",{id:"player-1"}),true);
+    assert.equal(service.canManageGroupForUser("group",{id:"outsider"}),false);
+    assert.equal(service.canManageGroupForUser("group",{id:"gm",isGM:true}),true);
+  } finally {fixture.restore();}
+});
+
 test("normalizeGroupRegistry preserves active group and per-group state", () => {
   const registry = normalizeGroupRegistry({
     version: 1,
@@ -196,6 +296,7 @@ test("normalizeGroupRegistry preserves active group and per-group state", () => 
     craftState: { queue: ["item-a"] },
     travelState: {},
     memberStateByActorId: {},
+    supplyCoverage: {},
     transportState: { activeTransportId: "" },
     questState: {
       unlocksByQuestId: {},
@@ -560,6 +661,7 @@ test("buildDefaultGroupState creates file-backed empty runtime state without leg
     craftState: {},
     travelState: {},
     memberStateByActorId: {},
+    supplyCoverage: { coverFoodExpenses: false, coverWaterExpenses: false },
     transportState: { activeTransportId: "" },
     questState: {
       unlocksByQuestId: {},

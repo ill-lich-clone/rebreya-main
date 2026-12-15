@@ -118,7 +118,7 @@ export class CraftsmanConstructCompendiumService {
     this.options = options;
   }
 
-  async sync() {
+  async sync({ syncWorldActor = true } = {}) {
     const game = this.options.gameProvider?.() ?? globalThis.game;
     const active = this.options.isActiveGmClient?.(game) ?? game?.user?.isGM === true;
     if (!active || game?.system?.id !== "dnd5e") {
@@ -134,8 +134,15 @@ export class CraftsmanConstructCompendiumService {
       sourceIdFlag: "sourceId",
       buildData: () => buildCraftsmanConstructActorData()
     });
-    const worldActor = await this.#syncWorldActor(game);
+    const worldActor = syncWorldActor ? await this.#syncWorldActor(game) : null;
     return { skipped: false, pack, worldActor };
+  }
+
+  async syncWorldActor() {
+    const game = this.options.gameProvider?.() ?? globalThis.game;
+    const active = this.options.isActiveGmClient?.(game) ?? game?.user?.isGM === true;
+    if (active && game?.system?.id === "dnd5e") return this.#syncWorldActor(game);
+    return null;
   }
 
   async #ensurePack(game) {

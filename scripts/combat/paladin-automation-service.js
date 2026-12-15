@@ -1,4 +1,6 @@
 import { MODULE_ID } from "../constants.js";
+import { nativeEffectUpdate } from "../shared/active-effect-changes.js?v=1.6.3";
+import { whirlwindEffectTargets } from "./whirlwind-attack.js?v=1.5.70";
 
 const SOCKET_CHANNEL = `module.${MODULE_ID}`;
 const SOCKET_EVENT_CHARACTER_CLASS_AUTOMATION = "character-class-automation";
@@ -318,7 +320,7 @@ function resolveActorFromTarget(target) {
 }
 
 function targetActorsFromWorkflow(workflow) {
-  const targets = [
+  const targets = whirlwindEffectTargets(workflow) ?? [
     ...collectionValues(workflow?.hitTargets),
     ...collectionValues(workflow?.hitTargetsEC)
   ];
@@ -597,10 +599,6 @@ function actorAutomationKey(actor, fallback = "actor") {
   return cleanText(actor?.uuid ?? actor?.id ?? actor?.name, fallback);
 }
 
-function activeEffectAddMode() {
-  return globalThis.CONST?.ACTIVE_EFFECT_MODES?.ADD ?? 2;
-}
-
 function actorFromItem(item) {
   return item?.parent ?? item?.actor ?? item?.document?.parent ?? null;
 }
@@ -726,6 +724,16 @@ export class PaladinAutomationService {
 
   async initialize() {
     return true;
+  }
+
+  registerMagistrateEffectIndex(hooks = globalThis.Hooks) {
+    if (this._magistrateIndexEnabled || typeof hooks?.on !== "function") return;
+    this._magistrateIndexEnabled = true;
+    const invalidate = () => { this._magistrateWorldTargets = null; };
+    for (const event of ["createActiveEffect", "updateActiveEffect", "deleteActiveEffect", "createActor", "deleteActor"]) hooks.on(event, invalidate);
+    hooks.on("updateActor", (_actor, changes) => {
+      if (Object.hasOwn(changes ?? {}, "effects")) invalidate();
+    });
   }
 
   registerLongRestSteps(pipeline) {
@@ -1120,7 +1128,13 @@ export class PaladinAutomationService {
         actors.add(combatant.actor);
       }
     }
-    for (const actor of collectionValues(game.actors)) {
+    if (!this._magistrateIndexEnabled || !this._magistrateWorldTargets || this._magistrateWorldCollection !== game.actors) {
+      this._magistrateWorldCollection = game.actors;
+      this._magistrateWorldTargets = collectionValues(game.actors).filter(actor => actor instanceof Actor && collectionValues(actor.effects).some(effect =>
+        effectFlag(effect, "paladinAutomation.kind") === "magistrateEffect"
+        && effectFlag(effect, "paladinAutomation.duration") === "sourceNextTurn"));
+    }
+    for (const actor of this._magistrateWorldTargets) {
       if (actor instanceof Actor) {
         actors.add(actor);
       }
@@ -1400,6 +1414,15 @@ export class PaladinAutomationService {
       };
     }
 
+    if (typeof target?.rollSavingThrow === "function") {
+      const rolls = await target.rollSavingThrow(
+        { ability, target: dc, rolls: [{ options: { disadvantage } }] },
+        { configure: false }, { data: { flavor } }
+      );
+      const total = rolls?.[0]?.total;
+      return { success: !Number.isFinite(total) || total >= dc, total: total ?? 0, dc };
+    }
+
     if (typeof target?.rollAbilitySave !== "function") {
       return { success: true, total: 0, dc };
     }
@@ -1450,7 +1473,7 @@ export class PaladinAutomationService {
     }
 
     if (this.#canUpdate(target) && typeof target.createEmbeddedDocuments === "function") {
-      await target.createEmbeddedDocuments("ActiveEffect", [data]);
+      await target.createEmbeddedDocuments("ActiveEffect", [nativeEffectUpdate(data)]);
       return true;
     }
 
@@ -1462,8 +1485,8 @@ export class PaladinAutomationService {
     const changes = effect === "detentionSlow"
       ? MOVEMENT_KEYS.map((movement) => ({
         key: `system.attributes.movement.${movement}`,
-        mode: activeEffectAddMode(),
-        value: "-10",
+        type: "add",
+        value: -10,
         priority: 20
       }))
       : [];
@@ -1472,8 +1495,7 @@ export class PaladinAutomationService {
       name,
       type: "base",
       img: MAGISTRATE_EFFECT_ICONS[effect] ?? "icons/svg/aura.svg",
-      system: {},
-      changes,
+      system: { changes },
       disabled: false,
       origin: cleanText(sourceActor?.uuid) || null,
       transfer: false,
@@ -1838,7 +1860,7 @@ export class PaladinAutomationService {
       return false;
     }
 
-    await target.createEmbeddedDocuments("ActiveEffect", [data]);
+    await target.createEmbeddedDocuments("ActiveEffect", [nativeEffectUpdate(data)]);
     return true;
   }
 
@@ -1851,8 +1873,7 @@ export class PaladinAutomationService {
       name: JURISDICTION_EFFECT_LABELS[effect] ?? cleanText(item?.name, "Державная юрисдикция"),
       type: "base",
       img: JURISDICTION_EFFECT_ICONS[effect] ?? "icons/svg/aura.svg",
-      system: {},
-      changes: this.#jurisdictionEffectChanges(effect),
+      system: { changes: this.#jurisdictionEffectChanges(effect) },
       disabled: false,
       origin: cleanText(sourceActor?.uuid) || null,
       transfer: false,
@@ -1893,14 +1914,14 @@ export class PaladinAutomationService {
     return [
       {
         key: "system.attributes.ac.bonus",
-        mode: activeEffectAddMode(),
-        value: "-2",
+        type: "add",
+        value: -2,
         priority: 20
       },
       {
         key: "system.abilities.dex.bonuses.save",
-        mode: activeEffectAddMode(),
-        value: "-2",
+        type: "add",
+        value: -2,
         priority: 20
       }
     ];

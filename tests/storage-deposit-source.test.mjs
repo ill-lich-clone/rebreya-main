@@ -97,6 +97,44 @@ function createStorageToken() {
   };
 }
 
+for (const [coins, available, denomination] of [
+  [{ pp: 100 }, 100, "pp"], [{ pp: 100, gp: 1000 }, 1, null]
+]) {
+  test(`ground currency source stays currency (${denomination ?? "mixed"}) and restores exact balances`, async () => {
+    const token = createStorageToken();
+    const storageService = new StorageService();
+    token.flags[MODULE_ID] = { groundPile: { enabled: true, coinPile: true } };
+    await storageService.configure(token, { storageKind: "pile", state: "opened", manualCoins: coins });
+    const resolve = () => resolveStorageDepositSource({ kind: "storage-token", tokenUuid: token.uuid }, {
+      resolveToken: async () => token, storageService
+    });
+    const source = await resolve();
+    assert.equal(source.row, null);
+    assert.equal(source.available, available);
+    assert.equal(source.denomination, denomination);
+    assert.deepEqual(source.coins, { pp: 100, gp: denomination ? 0 : 1000, sp: 0, cp: 0 });
+    const receipt = await source.consume(denomination ? 50 : 1);
+    assert.equal(readStorageState(token).coinsClaimed, !denomination);
+    if (denomination) assert.equal(readStorageState(token).manualCoins.pp, 50);
+    await source.restore(receipt);
+    assert.equal(readStorageState(token).manualCoins.pp, 100);
+    assert.equal(readStorageState(token).coinsClaimed, false);
+    await storageService.claim(token, { kind: "coins" });
+    await assert.rejects(resolve(), /монет|пуст/u);
+  });
+}
+
+test("a real chest holding only coins remains a physical container source", async () => {
+  const token = createStorageToken();
+  const storageService = new StorageService();
+  await storageService.configure(token, { storageKind: "chest", state: "opened", manualCoins: { pp: 100 } });
+  const source = await resolveStorageDepositSource({ kind: "storage-token", tokenUuid: token.uuid }, {
+    resolveToken: async () => token, storageService
+  });
+  assert.equal(source.row.rowKind, "container");
+  assert.equal(source.available, 1);
+});
+
 test("currency-backed rows resolve as physical sources and consume only the requested coins", async () => {
   const token = createStorageToken();
   token.flags[MODULE_ID] = { storage: { state: "opened", manualCoins: { cp: 8, gp: 1 } } };
@@ -252,12 +290,27 @@ test("world and compendium item deposits copy without mutating their source", as
       createRowId: () => "copy-row"
     });
     assert.equal(source.mode, "copy");
+    assert.equal(source.row.itemData.flags?.[MODULE_ID]?.itemSourceUuid, item.uuid);
     assert.equal(source.canUserMove({ id: "anyone" }), true);
     const receipt = await source.consume(1);
     assert.deepEqual(receipt, { kind: "copy" });
     await source.restore(receipt);
     assert.equal(item.system.quantity >= 1, true);
   }
+});
+
+test("display source metadata leaves storage stack keys and other source flags intact", async () => {
+  const { item } = createEmbeddedItem({ sourceId: "" });
+  item.flags = { custom: { note: "keep" } };
+  const resolve = () => resolveStorageDepositSource({ kind: "item", itemUuid: item.uuid }, { fromUuid: async () => item, createRowId: () => "row" });
+  const before = await resolve();
+  item.flags[MODULE_ID] = { itemSourceUuid: "Item.original" };
+  const after = await resolve();
+  assert.equal(before.row.stackKey, after.row.stackKey);
+  assert.equal(after.row.itemData.flags[MODULE_ID].itemSourceUuid, "Item.original");
+  assert.deepEqual(after.row.itemData.flags.custom, { note: "keep" });
+  item.flags.custom.note = "different";
+  assert.notEqual((await resolve()).row.stackKey, before.row.stackKey);
 });
 
 test("Lootgen template Items cannot enter ordinary storage rows", async () => {

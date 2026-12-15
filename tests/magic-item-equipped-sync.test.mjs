@@ -8,6 +8,44 @@ function moduleFlags(overrides = {}) {
   return { [MODULE_ID]: { ...overrides } };
 }
 
+test("spell ring sync requires attunement without replacing stored spells or manual utility", () => {
+  const magicItemId = "кольцо-хранения-заклинаний";
+  const flags = moduleFlags({ magicItemId });
+  const stored = { _id: "saved", type: "cast", spell: { uuid: "Actor.a.Item.s" },
+    flags: moduleFlags({ storedSpell: true }), uses: { spent: 1 } };
+  const manual = { _id: "custom", name: "Осмотреть", type: "utility" };
+  const charge = { _id: "charge", type: "utility", flags: moduleFlags({ magicItemAutomation: true,
+    magicItemRuntime: { action: "store-spell" } }) };
+  const item = { _id: "r", type: "equipment", flags, effects: [],
+    system: { quantity: 1, activities: { saved: stored, custom: manual } } };
+  const projection = embeddedSync.buildMagicItemAutomationProjection({ flags, type: "equipment",
+    system: { attunement: "required", activities: { charge } } });
+  const apply = () => embeddedSync.buildEmbeddedMagicItemPatch(item, projection, { status: "resolved", magicItemId });
+  const result = apply();
+  assert.equal(result.update.system.attunement, "required");
+  assert.deepEqual(result.update.system.activities, { saved: stored, custom: manual, charge });
+  assert.deepEqual(result.activityIdsToDelete, []);
+  item.flags = result.update.flags;
+  Object.assign(item.system, result.update.system);
+  assert.equal(apply().status, "unchanged");
+});
+
+
+test("legacy Necklace of Fireballs changes type in place and preserves owned item fields", () => {
+  const id = "ожерелье-огненных-шаров";
+  const flags = moduleFlags({ magicItemId: id, foundryType: "consumable", foundrySubtype: "potion" });
+  const item = { _id: "owned-necklace", type: "consumable", flags, effects: [],
+    system: { type: { value: "potion" }, quantity: 2, equipped: true, description: { value: "Мои бусины" }, uses: { max: "6", spent: 2 } } };
+  const projection = embeddedSync.buildMagicItemAutomationProjection({
+    type: "equipment", system: { type: { value: "wondrous" } }, flags: moduleFlags({ magicItemId: id })
+  });
+  const result = embeddedSync.buildEmbeddedMagicItemPatch(item, projection, { status: "resolved", magicItemId: id });
+  assert.equal(result.update._id, item._id);
+  assert.equal(result.update.type, "equipment");
+  assert.deepEqual(result.update["==system"], { ...item.system, type: { value: "wondrous" }, activities: {} });
+  assert.equal(result.update.flags[MODULE_ID].foundrySubtype, "wondrous");
+});
+
 function managedEffect({ id = "managed-effect-01", value = "+1", managed = true } = {}) {
   return {
     _id: id,
@@ -302,6 +340,7 @@ test("compendium projection detaches only managed automation documents", () => {
   assert.deepEqual(projection, {
     magicItemId: "печатка-гильдии-ракдоса",
     signature: "signature-1",
+    catalogAttunement: "",
     automationDefinition: { version: 1, kind: "activities" },
     effects: [managedEffect()],
     activities: { "managed-activity": managedActivity() },
@@ -461,6 +500,50 @@ test("embedded merge lets manual effect keys override managed automation and bec
   const manualOverride = embeddedSync.buildEmbeddedMagicItemPatch(conflictItem, projection, resolution);
   assert.equal(manualOverride.status, "updated");
   assert.deepEqual(manualOverride.update.effects, conflictItem.effects);
+});
+
+test("v14 native and legacy changes preserve manual precedence and only replace covered mechanics", t => {
+  const savedConfig=globalThis.CONFIG;
+  globalThis.CONFIG={...savedConfig,ActiveEffect:{documentClass:{SHIM_FIELDS:{
+    "system.bonuses.abilities.save":{key:"system.rolls.ability.save.bonus"}
+  }}}};
+  t.after(()=>{if(savedConfig===undefined)delete globalThis.CONFIG;else globalThis.CONFIG=savedConfig;});
+  const manual={_id:"manual",system:{changes:[{_id:"custom",key:"system.rolls.ability.save.bonus",type:"add",value:"@prof",phase:"final"}]},flags:{}};
+  const extra={_id:"bonus",key:"system.attributes.ac.bonus",type:"add",value:"+2",priority:20,phase:"initial"};
+  const managed=managedEffect();
+  const native={...managed,system:{changes:[{...extra,key:"system.bonuses.abilities.save"},extra]}};
+  delete native.changes;
+  const resolution={status:"resolved",magicItemId:"камень-удачи",reason:"stable-id"};
+  const item={_id:"owned",system:{activities:{}},effects:[manual],flags:moduleFlags({magicItemId:resolution.magicItemId})};
+  const projection={magicItemId:resolution.magicItemId,signature:"v14",activities:{},effects:[native]};
+  const patch=embeddedSync.buildEmbeddedMagicItemPatch(item,projection,resolution);
+  assert.deepEqual(patch.update.effects,[manual,{...native,system:{changes:[extra]}}]);
+  assert.deepEqual(embeddedSync.buildEmbeddedMagicItemPatch({...item,...patch.update},projection,resolution),{status:"unchanged"});
+  const covered=embeddedSync.buildEmbeddedMagicItemPatch({...item,effects:[manual,native]}, {...projection,effects:[managed]},resolution);
+  assert.deepEqual(covered.update.effects,[manual]);
+  assert.deepEqual(covered.effectIdsToDelete,[managed._id]);
+});
+
+test("a prepared v14 ability ring stays unchanged after Foundry materializes its source fields",t=>{
+  const oldGame=globalThis.game,oldConfig=globalThis.CONFIG;
+  globalThis.game={release:{generation:14}};
+  const normalize=raw=>{
+    const data=structuredClone(raw);data.start=null;data.duration={value:null,units:"seconds"};
+    data.system.changes=data.changes.map(({key,mode,value,priority},i)=>({_id:"generated"+i,key,type:mode===2?"add":"upgrade",value,priority,phase:"initial"}));
+    delete data.changes;return data;
+  };
+  globalThis.CONFIG={...oldConfig,ActiveEffect:{documentClass:{cleanData:normalize}}};
+  t.after(()=>{globalThis.game=oldGame;globalThis.CONFIG=oldConfig;});
+  const magicItemId="кольцо-характеристики-обычное",projection={magicItemId,signature:"ring",automationDefinition:{kind:"abilityRing",bonus:2,maxAbilityScore:12},effects:[],activities:{},uses:null};
+  const item={_id:"ring",system:{activities:{}},effects:[],flags:moduleFlags({magicItemId})};
+  const resolution={status:"resolved",magicItemId,reason:"stable-id",choice:{ability:"wis",appliedBonus:2}};
+  const first=embeddedSync.buildEmbeddedMagicItemPatch(item,projection,resolution).update;
+  const effect=first.effects[0].system?.changes ? first.effects[0] : normalize(first.effects[0]);
+  effect.system.changes[0]._id="native-change-id";effect._stats={lastModifiedBy:"gm",modifiedTime:1234};
+  const existing={...item,...first,effects:[effect]};
+  assert.deepEqual(embeddedSync.buildEmbeddedMagicItemPatch(existing,projection,resolution),{status:"unchanged"});
+  const changed=embeddedSync.buildEmbeddedMagicItemPatch(existing,projection,{...resolution,choice:{ability:"cha",appliedBonus:2}});
+  assert.deepEqual(changed.update.effects[0].system.changes.map(row=>row.key),["system.abilities.cha.value","system.abilities.cha.max"]);
 });
 
 test("embedded merge removes a managed duplicate while retaining uncovered managed changes", () => {
@@ -973,9 +1056,9 @@ test("owned sync isolates embedded Item updates so dnd5e cached-spell cleanup ca
     consoleProvider: () => ({ table() {}, warn() {} }),
     isActiveGm: () => true
   });
-  service.sync = async () => pack;
+  service.sync = async () => assert.fail("owned repairs must not publish the pack");
 
-  const report = await service.syncOwnedMagicItems();
+  const report = await service.syncOwnedMagicItems({ syncCompendium: false });
 
   assert.deepEqual(report.errors, []);
   assert.deepEqual(actor.writes.map(({ updates }) => updates[0]._id), ["night-owned", "luck-owned"]);
@@ -1041,7 +1124,7 @@ test("owned sync plans detached rows, isolates writes, continues after item erro
     "dryRun", "actorsScanned", "itemsScanned", "updated", "unchanged",
     "unresolved", "unresolvedChoices", "skipped", "errors"
   ]);
-  assert.equal(preview.actorsScanned, 2);
+  assert.equal(preview.actorsScanned, 3);
   assert.equal(preview.itemsScanned, 4);
   assert.equal(preview.updated.length, 3);
   assert.equal(preview.skipped.some((row) => row.itemId === "deferred-owned" && row.reason === "deferred-current-iteration"), true);
@@ -1176,4 +1259,45 @@ test("owned sync explicitly deletes stale managed ids while preserving unmanaged
   assert.equal(update.system.activities["current-activity"].uses.spent, 2);
   assert.equal(update.system.activities["custom-activity"].name, "Custom action");
   assert.equal(update.effects.some(({ _id }) => _id === "custom-effect"), true);
+});
+
+test("owned sync projects and refreshes catalog attunement without overwriting the owner description or flags", () => {
+  const source = { flags: moduleFlags({ magicItemId: "лира-строительства", signature: "v1", attunement: "волшебником <мастером>" }), effects: [], system: {} };
+  const projection = embeddedSync.buildMagicItemAutomationProjection(source);
+  assert.equal(projection.catalogAttunement, "волшебником <мастером>");
+  const item = { _id: "owned", type: "equipment", system: { description: { value: "<p>Личные заметки</p>" }, activities: {} }, effects: [], flags: moduleFlags({ attunement: "своё значение", magicItemId: "лира-строительства" }) };
+  const resolution = { status: "resolved", magicItemId: "лира-строительства", identityPatch: {} };
+  const patch = embeddedSync.buildEmbeddedMagicItemPatch(item, projection, resolution);
+  assert.equal(patch.update.flags[MODULE_ID].catalogAttunement, "волшебником <мастером>");
+  assert.equal(patch.update.flags[MODULE_ID].attunement, "своё значение");
+  assert.equal(Object.hasOwn(patch.update.system, "description"), false);
+  const applied = { ...item, system: { ...item.system, ...patch.update.system }, flags: patch.update.flags, effects: patch.update.effects };
+  assert.equal(embeddedSync.buildEmbeddedMagicItemPatch(applied, projection, resolution).status, "unchanged");
+  const cleared = embeddedSync.buildEmbeddedMagicItemPatch(applied, { ...projection, catalogAttunement: "" }, resolution);
+  assert.equal(cleared.update.flags[MODULE_ID].catalogAttunement, "");
+});
+
+test("legacy Elven Chain receives the correct shirt profile without losing custom armor fields", () => {
+  const item = { _id: "elven", type: "equipment", name: "Эльфийская кольчуга", effects: [],
+    system: { type: { value: "heavy", baseItem: "chainmail" }, armor: { value: 16, dex: 0, magicalBonus: 1, custom: "keep" }, strength: 13, properties: ["mgc"], activities: {} },
+    flags: moduleFlags({ sourceType: "magicItem", magicItemId: "эльфийская-кольчуга", foundryBaseItem: "chainmail", itemSubtype: "Кольчуга" }) };
+  const profile = { gearId: "shirt", type: "medium", baseItem: "chainshirt", armor: { value: 13, dex: 2 }, strength: 0, properties: [] };
+  const projection = { magicItemId: "эльфийская-кольчуга", signature: "new", effects: [], activities: {}, armorProfile: profile };
+  const resolution = { status: "resolved", magicItemId: "эльфийская-кольчуга", identityPatch: {} };
+  const patch = embeddedSync.buildEmbeddedMagicItemPatch(item, projection, resolution);
+  assert.equal(patch.update.system.type.value, "medium"); assert.equal(patch.update.system.type.baseItem, "chainshirt");
+  assert.deepEqual(patch.update.system.armor, { value: 13, dex: 2, magicalBonus: 1, custom: "keep" });
+  assert.equal(patch.update.system.strength, 0);
+  assert.equal(patch.update.flags[MODULE_ID].foundryBaseItem, "chainshirt");
+  assert.equal(patch.update.flags[MODULE_ID].itemSubtype, "Кольчужная рубаха");
+  const applied = { ...item, system: { ...item.system, ...patch.update.system }, flags: patch.update.flags, effects: patch.update.effects };
+  assert.equal(embeddedSync.buildEmbeddedMagicItemPatch(applied, projection, resolution).status, "unchanged");
+  const chosen = structuredClone(item); chosen.flags[MODULE_ID].magicEquipmentGearId = "mail";
+  const chosenPatch = embeddedSync.buildEmbeddedMagicItemPatch(chosen, projection, resolution);
+  assert.equal(Object.hasOwn(chosenPatch.update.system, "armor"), false);
+  const customized = structuredClone(item); customized.system.armor.value = 17;
+  const customPatch = embeddedSync.buildEmbeddedMagicItemPatch(customized, projection, resolution);
+  assert.equal(Object.hasOwn(customPatch.update.system, "armor"), false);
+  const customStrength = structuredClone(item); customStrength.system.strength = 18;
+  assert.equal(Object.hasOwn(embeddedSync.buildEmbeddedMagicItemPatch(customStrength, projection, resolution).update.system, "armor"), false);
 });

@@ -115,7 +115,10 @@ const GEAR_FIELD_ALIASES = {
   weapon: ["weapon", "weaponData", "dnd5eWeapon"],
   armor: ["armor", "armorData", "dnd5eArmor"],
   implant: ["implant", "implantData", "rebreyaImplant"],
-  upgrade: ["upgrade", "upgradeData", "rebreyaUpgrade"]
+  upgrade: ["upgrade", "upgradeData", "rebreyaUpgrade"],
+  ammunition: ["ammunition"],
+  explosive: ["explosive"],
+  attachment: ["attachment"]
 };
 
 function isObject(value) {
@@ -623,6 +626,9 @@ function normalizeMaterials(rawMaterials, goodAliasMap, goods) {
     registerAlias(aliasMap, material.name, material.id);
   }
 
+  for (const [index, material] of materials.entries()) {
+    registerAlias(aliasMap, getValue(rawItems[index], MATERIAL_FIELD_ALIASES.id), material.id);
+  }
   return { materials, aliasMap };
 }
 
@@ -635,10 +641,14 @@ function normalizeGear(rawGear, materialAliasMap, materials) {
     const name = cleanString(getValue(record, GEAR_FIELD_ALIASES.name, `Item ${index + 1}`));
     const explicitId = cleanString(getValue(record, GEAR_FIELD_ALIASES.id));
     const predominantMaterialName = cleanString(getValue(record, GEAR_FIELD_ALIASES.predominantMaterial));
+    const upgrade = clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.upgrade));
+    const upgradeMaterialId = resolveAlias(materialAliasMap, upgrade?.sourceMaterialId)
+      ?? resolveAlias(materialAliasMap, upgrade?.sourceMaterialName);
+    if (upgradeMaterialId) upgrade.sourceMaterialId = upgradeMaterialId;
     const predominantMaterialId = resolveAlias(
       materialAliasMap,
-      getValue(record, GEAR_FIELD_ALIASES.predominantMaterialId, predominantMaterialName)
-    );
+      getValue(record, GEAR_FIELD_ALIASES.predominantMaterialId)
+    ) ?? resolveAlias(materialAliasMap, predominantMaterialName) ?? upgradeMaterialId;
 
     return {
       id: ensureUniqueId(explicitId || name, usedIds),
@@ -661,6 +671,7 @@ function normalizeGear(rawGear, materialAliasMap, materials) {
         ? (materialsById.get(predominantMaterialId)?.name ?? predominantMaterialName)
         : predominantMaterialName,
       linkedTool: cleanString(getValue(record, GEAR_FIELD_ALIASES.linkedTool)),
+      ...(record.craftToolFamily ? { craftToolFamily: cleanString(record.craftToolFamily) } : {}),
       value: cleanString(getValue(record, GEAR_FIELD_ALIASES.value)),
       multipleAppearance: cleanString(getValue(record, GEAR_FIELD_ALIASES.multipleAppearance, "1")) || "1",
       foundryType: cleanString(getValue(record, GEAR_FIELD_ALIASES.foundryType)),
@@ -674,7 +685,10 @@ function normalizeGear(rawGear, materialAliasMap, materials) {
       weapon: clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.weapon)),
       armor: normalizeArmorData(getValue(record, GEAR_FIELD_ALIASES.armor)),
       implant: clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.implant)),
-      upgrade: clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.upgrade)),
+      upgrade,
+      ammunition: clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.ammunition)),
+      explosive: clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.explosive)),
+      attachment: clonePlainObject(getValue(record, GEAR_FIELD_ALIASES.attachment)),
       source: cleanString(record?.source ?? "gear-workbook")
     };
   });

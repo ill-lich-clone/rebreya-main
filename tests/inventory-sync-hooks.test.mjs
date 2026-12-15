@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { withInventoryItemQuantity, readInventoryItemQuantity } from "../scripts/data/inventory-material-quantity.js";
 
 import {
   buildPartyInventoryItemDragData,
@@ -11,6 +12,38 @@ import {
 } from "../scripts/data/inventory-service.js";
 
 const SOCKET_CHANNEL = "module.rebreya-main";
+
+test("native material merge rescales weight and price before accepted-transfer reconciliation", async () => {
+  const previous = { game: globalThis.game, fromUuid: globalThis.fromUuid, fromUuidSync: globalThis.fromUuidSync };
+  const base = { name: "Adamant", type: "loot", flags: { "rebreya-main": { sourceType: "material", sourceId: "adamant", materialId: "adamant" } }, system: { quantity: 1, weight: { value: 10, units: "lb" }, price: { value: 500, denomination: "gp" } } };
+  const source = { ...withInventoryItemQuantity(base, 0.05), id: "source", uuid: "Actor.group.Item.source", parent: { type: "group" }, toObject() { return structuredClone({ name: this.name, type: this.type, flags: this.flags, system: this.system }); } };
+  const target = { ...structuredClone(base), id: "target", uuid: "Actor.hero.Item.target", parent: { type: "character" }, toObject: source.toObject };
+  const hooks = {};
+  let receipt;
+  const api = { inventoryService: { async handleAcceptedPartyInventoryItem(_item, transfer) { receipt = transfer.targetReceipt; return { handled: true, actorId: "group", targetActorId: "hero" }; } }, refreshInventoryViews: async () => {} };
+  globalThis.game = { user: { id: "gm", isGM: true }, users: { activeGM: { id: "gm", active: true } } };
+  globalThis.fromUuidSync = () => source;
+  globalThis.fromUuid = async () => null;
+  try {
+    registerInventorySyncHooks(api, { Hooks: { on(name, callback) { hooks[name] = callback; } }, force: true });
+    buildPartyInventoryItemDragData(source.uuid, source);
+    const changes = { "system.quantity": 2 };
+    hooks.preUpdateItem(target, changes, {}, "gm");
+    for (const [path, value] of Object.entries(changes)) {
+      const parts = path.split("."); let cursor = target;
+      for (const part of parts.slice(0, -1)) cursor = (cursor[part] ??= {});
+      cursor[parts.at(-1)] = structuredClone(value);
+    }
+    assert.equal(target.system.quantity, 2);
+    assert.equal(readInventoryItemQuantity(target.toObject()), 1.05);
+    assert.equal(target.system.quantity * target.system.weight.value, 10.5);
+    assert.equal(target.system.quantity * target.system.price.value, 525);
+    await handleAcceptedPartyInventoryItem(target, { eventType: "updateItem", changes }, "gm", api);
+    assert.equal(receipt.beforeQuantity, 1);
+    assert.equal(receipt.delta, 0.05);
+    assert.equal(receipt.beforeQuantityState.weight.value, 10);
+  } finally { Object.assign(globalThis, previous); }
+});
 
 test("container mechanics updates refresh the exact owning actor scope", async () => {
   const listeners = {};
@@ -29,10 +62,74 @@ test("container mechanics updates refresh the exact owning actor scope", async (
   assert.equal(calls.length, 12);
 });
 
+test("HP relies on Foundry and item hooks request a sheet refresh only for silent writes", async () => {
+  const hooks = {};
+  const scopes = [];
+  registerInventorySyncHooks({ async refreshInventoryViews(scope) { scopes.push(scope); } }, {
+    Hooks: { on(name, callback) { hooks[name] = callback; } }, debounceMs: 0, force: true
+  });
+  const hero = { id: "hero", type: "character" };
+  const ally = { id: "ally", type: "character" };
+  const tokenActor = { id: "hero", uuid: "Scene.scene.Token.token.Actor.hero", type: "character" };
+  hooks.updateActor(hero, { system: { attributes: { hp: { value: 6 } } }, _stats: { modifiedTime: 1 } }, {});
+  hooks.updateActor(hero, { "system.attributes.hp.temp": 2 }, {});
+  await flushAsyncHooks();
+  assert.deepEqual(scopes, []);
+
+  hooks.updateItem({ id: "wand", parent: hero }, { "system.uses.spent": 1 }, {});
+  hooks.updateItem({ id: "pack", parent: hero }, { "system.container": "chest" }, {});
+  hooks.updateItem({ id: "sword", parent: ally }, { "system.container": "bag" }, { render: false });
+  hooks.updateItem({ id: "amulet", parent: tokenActor }, { "system.uses.spent": 1 }, { render: false });
+  await flushAsyncHooks();
+  assert.deepEqual(scopes, [{ actorIds: ["hero", "ally"], actorUuids: [tokenActor.uuid],
+    sheetActorIds: ["ally"], sheetActorUuids: [tokenActor.uuid] }]);
+
+  hooks.updateActor(hero, { "system.attributes.hp.value": 7, "system.attributes.encumbrance": {} }, { render: false });
+  await flushAsyncHooks();
+  assert.deepEqual(scopes.at(-1).sheetActorIds, ["hero"]);
+});
+
 async function flushAsyncHooks() {
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
+
+test("managed party sheet drop consumes native creation synchronously and selects one exact scoped transfer", async () => {
+  const previous = { game: globalThis.game, foundry: globalThis.foundry, fromUuidSync: globalThis.fromUuidSync, ui: globalThis.ui };
+  const hooks = {}, calls = [];
+  const gm = { id: "gm", isGM: true, active: true };
+  globalThis.game = { user: gm, users: { activeGM: gm } };
+  globalThis.ui = { notifications: { error(message) { assert.fail(message); } } };
+  let answer = 2, prompts = 0;
+  globalThis.foundry = { applications: { api: { DialogV2: { prompt: async () => { prompts++; return answer; } } } } };
+  const source = createTransferItem({ id: "stock", uuid: "Actor.group.Item.stock", quantity: 5, parentType: "group" });
+  source.parent.id = "group"; source.parent.flags = { "rebreya-main": { managedPartyGroup: true } };
+  source.parent.getFlag = (_scope, key) => key === "managedPartyGroup";
+  globalThis.fromUuidSync = uuid => uuid === source.uuid ? source : null;
+  const api = { takeInventoryItemToCharacter: async (...args) => calls.push(args) };
+  try {
+    registerInventorySyncHooks(api, { Hooks: { on: (name, callback) => hooks[name] = callback }, force: true });
+    const drag = buildPartyInventoryItemDragData(source.uuid, source);
+    const target = { id: "hero", type: "character", isOwner: true };
+    assert.equal(typeof hooks.dropActorSheetData, "function");
+    assert.equal(hooks.dropActorSheetData(target, {}, drag), false);
+    assert.equal(hooks.dropActorSheetData(target, {}, drag), false);
+    await flushAsyncHooks();
+    assert.equal(prompts, 1); assert.equal(calls.length, 1);
+    assert.equal(calls[0][0], "stock");
+    assert.deepEqual({ ...calls[0][1], mutationId: "stable" }, { actorId: "hero", groupActorId: "group", quantity: 2, expectedSourceQuantity: 5, mutationId: "stable" });
+    answer = null; const cancelled = buildPartyInventoryItemDragData(source.uuid, source);
+    assert.equal(hooks.dropActorSheetData(target, {}, cancelled), false); await flushAsyncHooks(); assert.equal(calls.length, 1);
+    assert.equal(hooks.dropActorSheetData(target, {}, { type: "Item", uuid: "Item.catalog" }), undefined);
+    source.system.quantity = 1;
+    const single = buildPartyInventoryItemDragData(source.uuid, source);
+    assert.equal(hooks.dropActorSheetData(target, {}, single), false); await flushAsyncHooks();
+    assert.equal(prompts, 2); assert.equal(calls.length, 2); assert.equal(calls[1][1].quantity, 1);
+    source.system.quantity = 1.5; answer = 0.5;
+    assert.equal(hooks.dropActorSheetData(target, {}, buildPartyInventoryItemDragData(source.uuid, source)), false);
+    await flushAsyncHooks(); assert.equal(calls[2][1].quantity, 0.5); assert.equal(calls[2][1].expectedSourceQuantity, 1.5);
+  } finally { Object.assign(globalThis, previous); }
+});
 
 function createTransferItem({
   id,
@@ -322,6 +419,8 @@ test("inventory sync hooks coalesce affected Actor ids through the existing hook
   assert.deepEqual(Object.keys(hooks.listeners).sort(), [
     "createItem",
     "deleteItem",
+    "dropActorSheetData",
+    "preUpdateItem",
     "updateActor",
     "updateItem"
   ]);
@@ -331,7 +430,7 @@ test("inventory sync hooks coalesce affected Actor ids through the existing hook
   hooks.listeners.updateItem[0]({ id: "item-b", parent: { id: "group-b", type: "group" } }, {}, {}, "gm");
   await flushAsyncHooks();
 
-  assert.deepEqual(calls, [{ actorIds: ["group-a", "group-b"] }]);
+  assert.deepEqual(calls, [{ actorIds: ["group-a", "group-b"], sheetActorIds: [], sheetActorUuids: [] }]);
 });
 
 test("createItem defers legacy durability until delayed GM source depletion is observable", async () => {

@@ -414,6 +414,20 @@ test("fury-small ignores larger ally targets", async () => {
   assert.equal(target.damageApplications.length, 0);
 });
 
+test("fury-small does not prompt or add damage when its uses are exhausted", async () => {
+  const feature = makeFuryFeature();
+  feature.system.uses.spent = 2;
+  const source = new TestActor({ id: "exhausted", size: "sm", disposition: 1, items: [feature] });
+  const target = new TestActor({ id: "large-target", size: "med", disposition: -1 });
+  let prompts = 0;
+  setConfirmHandler(async () => { prompts += 1; return false; });
+  const config = { rolls: [] };
+  await new RaceAutomationService({}).applyMidiPreDamageRoll(workflow({ source, target }), null, config);
+  assert.equal(prompts, 0);
+  assert.equal(feature.system.uses.spent, 2);
+  assert.deepEqual(config.rolls, []);
+});
+
 test("fury-small appends its damage to the triggering damage roll like Divine Smite", async () => {
   const feature = makeFuryFeature();
   const source = new TestActor({ id: "source", size: "sm", disposition: 1, items: [feature] });
@@ -440,6 +454,22 @@ test("fury-small appends its damage to the triggering damage roll like Divine Sm
     }
   }]);
   assert.equal(target.damageApplications.length, 0);
+});
+
+test("whirlwind racial bonus ignores an unselected eligible enemy", async () => {
+  const source = new TestActor({ id: "whirl-source", size: "sm", disposition: 1, items: [makeFuryFeature()] });
+  const enemy = new TestActor({ id: "whirl-enemy", size: "med", disposition: -1 });
+  const ally = new TestActor({ id: "whirl-ally", size: "med", disposition: 1 });
+  const wf = workflow({ source, target: enemy });
+  wf.activity.flags = { "rebreya-main": { whirlwindAttack: { version: 1 } } };
+  wf.activity.item = { type: "weapon", system: { properties: ["lchWhirl"] } };
+  enemy.token.document.uuid = "Token.enemy";
+  ally.token.document.uuid = "Token.ally";
+  wf.hitTargets = new Set([enemy.token, ally.token]);
+  wf.rebreyaWhirlwind = { selectedTargetUuid: "Token.ally" };
+  let prompts = 0; setConfirmHandler(async () => { prompts++; return true; });
+  await new RaceAutomationService({}).applyMidiPreDamageRoll(wf, wf.activity, { rolls: [] });
+  assert.equal(prompts, 0);
 });
 
 test("an owned race stores and transfers only the selected ability penalty", async () => {
@@ -774,4 +804,15 @@ test("repair migrates a saved legacy tribe into the owned race advancement value
   const advancement = race.system.advancement.find((entry) => entry.type === "GiantTribe");
   assert.equal(advancement.value.size, "frost");
   assert.equal(feature.effects.contents[0].changes[0].key, "system.traits.dr.value");
+});
+test("v14 Giant Tribe repair does not delete and recreate the existing normalized effect", async()=>{
+  const item=makeGiantTribeFeature({selected:"frost"}), actor=new TestActor({id:"half-giant",items:[item]});
+  const service=new RaceAutomationService({});
+  await service.repairActor(actor);
+  const [effect]=item.effects.contents;
+  effect.system={...effect.system,changes:effect.changes.map(c=>({key:c.key,type:["custom","multiply","add","downgrade","upgrade","override"][c.mode],
+    value:c.value,priority:c.priority,phase:"initial",replacement:"",conditions:"{}",_id:"change1"}))};
+  delete effect.changes;
+  assert.equal(await service.repairActor(actor),false);
+  assert.equal(item.effects.contents[0],effect);
 });

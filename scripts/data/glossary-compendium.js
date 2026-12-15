@@ -2,7 +2,7 @@ import {
   GLOSSARY_COMPENDIUM_LABEL,
   GLOSSARY_COMPENDIUM_NAME,
   MODULE_ID
-} from "../constants.js?v=1.4.317";
+} from "../constants.js";
 import {
   ensureCompendiumFolders,
   ensurePackSidebarFolder

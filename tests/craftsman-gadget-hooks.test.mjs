@@ -175,10 +175,13 @@ test("live module composition root constructs and registers Craftsman gadget aut
   assert.match(source, /this\.craftsmanGadgetService = new CraftsmanGadgetService\(this,/u);
   assert.match(source, /this\.craftsmanConstructorService = new CraftsmanConstructorService\(/u);
   assert.match(source, /this\.craftsmanConstructorService = new CraftsmanConstructorService\(\{[\s\S]*?isActiveGmClient: \(\) => isActiveGmClient\(globalThis\.game\)[\s\S]*?\}\);/u);
-  const constructPackSync = source.indexOf("await this.craftsmanConstructCompendium.sync()");
-  const classPackSync = source.indexOf("await this.classesCompendium.sync()", constructPackSync);
+  const groupSource = await readFile(new URL("../scripts/data/compendium-sync-groups.js", import.meta.url), "utf8");
+  const constructPackSync = groupSource.indexOf('id: "craftsman-construct"');
+  const classPackSync = groupSource.indexOf('id: "classes"');
   assert.ok(constructPackSync >= 0);
   assert.ok(classPackSync > constructPackSync);
+  assert.match(source, /"craftsman-construct": \(\) => this\.craftsmanConstructCompendium\.sync\(\{ syncWorldActor: false \}\)/u);
+  assert.match(source, /classes: \(\) => this\.classesCompendium\.sync\(\)/u);
   assert.match(source, /registerCraftsmanGadgetHooks\(moduleApi\)/u);
 });
 
@@ -233,4 +236,19 @@ test("Craftsman and managed summon lifecycles coexist on one native hook bus", a
   assert.equal(runtime.pendingClaimCount, 0);
   assert.equal(craftsmanPostSummons, 2);
   assert.ok(token.flags["rebreya-main"].summonLink);
+});
+
+test("dnd5e 6 tags persisted smoke Region data and indexes native Region events without compatibility double dispatch", () => {
+  const {Hooks,listeners} = hookHarness();
+  const calls=[];
+  registerCraftsmanGadgetHooks({
+    craftsmanGadgetService:{applyDnd5ePreCreateActivityTemplate:(_activity,data)=>{data.tag=true;return true;}},
+    craftsmanGadgetZoneService:{registerTemplate:d=>calls.push(d),unregisterTemplate:d=>calls.push(d)}
+  },{Hooks,game:{release:{generation:14}}});
+  const shapes=[{},{}];
+  assert.equal(listeners.get("dnd5e.createMeasuredTemplate")({},shapes),true);
+  assert.ok(shapes.every(shape=>shape.tag));
+  for(const event of ["createRegion","updateRegion","deleteRegion"])listeners.get(event)(shapes[0]);
+  assert.deepEqual(calls,[shapes[0],shapes[0],shapes[0]]);
+  assert.equal(listeners.has("createMeasuredTemplate"),false);
 });

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { withInventoryItemQuantity, readInventoryItemQuantity } from "../scripts/data/inventory-material-quantity.js";
 
 import {
   STORAGE_UPDATED_HOOK,
@@ -15,6 +16,136 @@ import {
 import { buildStorageContainerRow } from "../scripts/data/storage-container-snapshot.js";
 import { createEmptyStorageTriggerState } from "../scripts/data/storage-trigger-service.js";
 import { normalizeLootgenForm } from "../scripts/data/lootgen-generator.js";
+
+test("narrative legacy storage repairs once and its saved instance survives a claim", async () => {
+  const { prepareStorageNarrativeRows } = await import("../scripts/data/storage-narrative-rows.js");
+  const { normalizeLootgenNarrativeCatalog } = await import("../scripts/data/lootgen-narrative-catalog.js");
+  const catalog = normalizeLootgenNarrativeCatalog({ schemaVersion: 1, variants: [{ variantId: "book-test", gearId: "book", sourceName: "Книга", title: "Летопись", description: "История города.", rank: 1 }] });
+  let draws = 0;
+  const token = createStorageToken("legacy-book");
+  token.flags["rebreya-main"] = { storage: buildStorageTokenState({ state: "opened", manualRows: [{ rowId: "book", name: "Книга", quantity: 1,
+    itemData: { name: "Книга", type: "loot", system: { quantity: 1, description: { value: "generic" } }, flags: { "rebreya-main": { gearId: "book" } } }
+  }] }) };
+  let writes = 0;
+  const update = token.update.bind(token);
+  token.update = async patch => { writes++; return update(patch); };
+  const service = new StorageService({ prepareRows: (rows, options) => prepareStorageNarrativeRows(rows, catalog, { ...options, random: () => { draws++; return 0; } }) });
+  const opened = await service.open(token);
+  assert.equal(opened.rows[0].itemData.name, "Летопись");
+  assert.match(opened.rows[0].itemData.system.description.value, /История города/u);
+  const firstWrites = writes;
+  await service.open(token);
+  assert.equal(writes, firstWrites); assert.equal(draws, 1);
+  const claim = await service.claim(token, { rowId: "book", quantity: 1, mutationId: "same-book" });
+  assert.equal(claim.row.itemData.flags["rebreya-main"].narrativeVariantId, "book-test");
+  assert.equal(claim.row.itemData.name, "Летопись"); assert.equal(draws, 1);
+  const fresh = createStorageToken("already-personalised");
+  const selectedRows = prepareStorageNarrativeRows([{ rowId: "selected", quantity: 1, name: "Книга", itemData: {
+    name: "Книга", type: "loot", system: { quantity: 1 }, flags: { "rebreya-main": { gearId: "book" } }
+  } }], catalog, { random: () => 0 });
+  fresh.flags["rebreya-main"] = { storage: buildStorageTokenState({ state: "opened", manualRows: selectedRows }) };
+  fresh.update = async () => assert.fail("unchanged chosen instance must not write world state");
+  const unchanged = new StorageService({ prepareRows: (rows, options) => prepareStorageNarrativeRows(rows, catalog, { ...options, random: () => assert.fail("unchanged instance reroll") }) });
+  await unchanged.open(fresh);
+});
+
+test("storage material partial claim keeps native pieces and a persistent idempotent receipt", async () => {
+  const service = new StorageService();
+  const token = createStorageToken("fractional");
+  await service.configure(token, { state: "opened" });
+  const itemData = withInventoryItemQuantity({ name: "Adamant", type: "loot", system: { quantity: 1, weight: { value: 10, units: "lb" }, price: { value: 500, denomination: "gp" } }, flags: { "rebreya-main": { sourceType: "material", sourceId: "adamant", materialId: "adamant" } } }, 0.05);
+  await service.depositRow(token, { rowId: "scrap", quantity: 0.05, itemData });
+  const result = await service.claim(token, { rowId: "scrap", quantity: 0.02, mutationId: "part" });
+  const retry = await service.claim(token, { rowId: "scrap", quantity: 0.02, mutationId: "part" });
+  assert.equal(result.quantity, 0.02);
+  assert.equal(readInventoryItemQuantity(result.row.itemData), 0.02);
+  assert.equal(readStorageState(token).manualRows[0].quantity, 0.03);
+  assert.equal(readInventoryItemQuantity(readStorageState(token).manualRows[0].itemData), 0.03);
+  assert.equal(retry.changed, true);
+  assert.equal(retry.row, null);
+});
+
+test("depositing currency preserves claimed balances and rejects overflow without Item rows", async () => {
+  const token = createStorageToken("currency-deposit");
+  const service = new StorageService();
+  await service.configure(token, { state: "opened", manualCoins: { gp: 1000 } });
+  await service.depositCoins(token, { pp: 100 });
+  assert.deepEqual(readStorageState(token).manualCoins, { pp: 100, gp: 1000, sp: 0, cp: 0 });
+  assert.equal(readStorageState(token).manualRows.length, 0);
+  const before = readStorageState(token);
+  await assert.rejects(service.depositCoins(token, { pp: Number.MAX_SAFE_INTEGER }), /safe|безопас/u);
+  assert.deepEqual(readStorageState(token), before);
+  await service.claim(token, { kind: "coins" });
+  await service.depositCoins(token, { sp: 3 });
+  assert.deepEqual(readStorageState(token).manualCoins, { pp: 0, gp: 0, sp: 3, cp: 0 });
+});
+
+function syntheticCoinWrapper(overrides = {}) {
+  return buildStorageContainerRow({
+    containerId: "legacy-platinum-wrapper", storageKind: "pile", name: "Платиновая монета",
+    state: { state: "opened", manualCoins: { pp: 100 } },
+    presentation: { tokenData: { texture: { src: "modules/rebreya-main/assets/top-down/items/coins/pp-pile.webp" } } },
+    ...overrides
+  }, { rowId: "wrapper-row" });
+}
+
+test("currency deposit and wrapper repair reject combined manual/generated overflow atomically", async () => {
+  const service = new StorageService();
+  for (const wrapper of [false, true]) {
+    const token = createStorageToken(`combined-overflow-${wrapper}`);
+    await service.configure(token, { state: "opened", generatedCoins: { pp: Number.MAX_SAFE_INTEGER },
+      manualRows: wrapper ? [syntheticCoinWrapper()] : [] });
+    const before = readStorageState(token);
+    await assert.rejects(wrapper ? service.open(token) : service.depositCoins(token, { pp: 1 }), /safe|безопас/u);
+    assert.deepEqual(readStorageState(token), before);
+  }
+});
+
+test("opening a synthetic pp100 wrapper merges into root gp1000 exactly once", async () => {
+  const token = createStorageToken("wrapper-storage");
+  const service = new StorageService();
+  await service.configure(token, { state: "opened", manualCoins: { gp: 1000 }, manualRows: [syntheticCoinWrapper()] });
+  const first = await service.open(token);
+  assert.deepEqual(first.coins, { pp: 100, gp: 1000, sp: 0, cp: 0 });
+  assert.equal(first.rows.length, 0);
+  assert.deepEqual((await service.open(token)).coins, first.coins);
+});
+
+test("synthetic coin repair never returns claimed currency or overflows balances", async () => {
+  const service = new StorageService();
+  for (const claimed of ["wrapper", "nested", "root"]) {
+    const token = createStorageToken(`claimed-${claimed}`);
+    const wrapper = syntheticCoinWrapper({ state: { state: "opened", manualCoins: { pp: 100 }, coinsClaimed: claimed === "nested" } });
+    await service.configure(token, { state: "opened", manualRows: [wrapper], manualCoins: { gp: 1000 },
+      claimedRowIds: claimed === "wrapper" ? ["wrapper-row"] : [], coinsClaimed: claimed === "root" });
+    const result = await service.open(token);
+    assert.equal(result.coins.pp, claimed === "wrapper" || claimed === "nested" ? 0 : 100);
+    assert.equal(result.state.coinsClaimed, claimed === "root" ? false : result.state.coinsClaimed);
+    if (claimed === "root") assert.equal(result.coins.gp, 0);
+  }
+  const token = createStorageToken("overflow-wrapper");
+  await service.configure(token, { state: "opened", manualRows: [syntheticCoinWrapper()], manualCoins: { pp: Number.MAX_SAFE_INTEGER } });
+  const before = readStorageState(token);
+  await assert.rejects(service.open(token), /safe|безопас/u);
+  assert.deepEqual(readStorageState(token), before);
+});
+
+for (const [name, overrides] of [
+  ["real purse", { storageKind: "bag" }],
+  ["physical host", { presentation: { itemIdentity: { sourceType: "gear", sourceId: "koshelek" } } }],
+  ["custom texture", { presentation: { tokenData: { texture: { src: "custom-coins.webp" } } } }],
+  ["unopened", { state: { state: "unopened", manualCoins: { pp: 100 } } }],
+  ["ordinary contents", { state: { state: "opened", manualCoins: { pp: 100 }, manualRows: [{ rowId: "sword", name: "Меч", quantity: 1 }] } }],
+  ["reservation", { state: { state: "opened", manualCoins: { pp: 100 }, bulkClaimMutations: [{ mutationKey: "pending", fingerprint: "reserved", status: "pending" }] } }]
+  , ["trigger execution", { state: { state: "opened", manualCoins: { pp: 100 }, triggers: { ...createEmptyStorageTriggerState(), executionState: { onceGlobal: {}, oncePerCharacter: {}, runs: { historical: { phase: "running" } } } } } }]
+]) test(`coin repair preserves ${name}`, async () => {
+  const token = createStorageToken(`preserve-${name}`);
+  const service = new StorageService();
+  await service.configure(token, { state: "opened", manualRows: [syntheticCoinWrapper(overrides)] });
+  const before = readStorageState(token);
+  await service.open(token);
+  assert.deepEqual(readStorageState(token), before);
+});
 
 test("opening a chest folds unclaimed coin Items into currency exactly once", async () => {
   const token = createStorageToken("coin-chest");
@@ -163,6 +294,12 @@ function createStorageToken(id, name = "Сундук") {
   };
 }
 
+function createTemplatedStorageToken(id, name) {
+  const token = createStorageToken(id, name);
+  token.flags["rebreya-main"] = { storage: { template: { name: "Тестовый набор", form: { itemCount: 1 } } } };
+  return token;
+}
+
 function makeDeadNpcStorageToken(id, actorId = "dead-npc") {
   const token = createStorageToken(id, "Павшее существо");
   token.uuid = `Scene.scene.Token.${id}`;
@@ -273,7 +410,7 @@ test("opening once merges manual rows and a generated result", async () => {
       };
     }
   });
-  const token = createStorageToken("chest");
+  const token = createTemplatedStorageToken("chest");
 
   await service.configure(token, { manualRows: [{ rowId: "manual" }], mixGeneratedLoot: true });
   const first = await service.open(token, {});
@@ -312,7 +449,26 @@ test("storage mixed-loot mode defaults false and manual first-open skips generat
   assert.deepEqual(readStorageState(token).generatedRows, []);
 });
 
-test("mixed manual coins generate once and no-manual storage keeps default generation", async () => {
+test("empty storage without a template opens once with only 500–1500 value in coins", async () => {
+  for (const [sample, value] of [[0, 500], [0.5, 1000], [0.999999, 1500]]) {
+    let rolls = 0;
+    const service = new StorageService({
+      random: () => { rolls += 1; return sample; },
+      generate: async () => { throw new Error("Default storage must not call the item generator"); }
+    });
+    const token = createStorageToken(`coins-${value}`);
+    const first = await service.open(token);
+    const second = await service.open(token);
+    assert.deepEqual(first.rows, []);
+    assert.equal(first.coins.pp * 1000 + first.coins.gp * 100 + first.coins.sp * 10 + first.coins.cp, value);
+    assert.deepEqual(second.coins, first.coins);
+    assert.equal(first.generatedNow, true);
+    assert.equal(second.generatedNow, false);
+    assert.equal(rolls, 1);
+  }
+});
+
+test("mixed manual coins use their template and unconfigured storage keeps the coin fallback", async () => {
   const forms = [];
   const service = new StorageService({
     generate: async (form) => {
@@ -320,7 +476,7 @@ test("mixed manual coins generate once and no-manual storage keeps default gener
       return { rows: [{ rowId: "generated" }], coins: { gp: 2 } };
     }
   });
-  const mixed = createStorageToken("mixed-coins");
+  const mixed = createTemplatedStorageToken("mixed-coins");
   await service.configure(mixed, { manualCoins: { sp: 3 }, mixGeneratedLoot: true });
   const mixedResult = await service.open(mixed);
   await service.open(mixed);
@@ -330,9 +486,10 @@ test("mixed manual coins generate once and no-manual storage keeps default gener
 
   const defaultStorage = createStorageToken("default-generation");
   const defaultResult = await service.open(defaultStorage);
-  assert.equal(forms.length, 2);
+  assert.equal(forms.length, 1);
   assert.equal(defaultResult.generatedNow, true);
-  assert.equal(defaultResult.rows[0].rowId, "generated");
+  assert.deepEqual(defaultResult.rows, []);
+  assert.ok(defaultResult.coins.gp >= 5 && defaultResult.coins.gp <= 15);
 });
 
 test("storage actor marker and empty display name use Rebreya-owned flags", () => {
@@ -355,7 +512,7 @@ test("opening, final claim, and reset select the matching storage texture", asyn
   const service = new StorageService({
     generate: async () => ({ rows: [{ rowId: "generated" }], coins: {} })
   });
-  const token = createStorageToken("visual-chest");
+  const token = createTemplatedStorageToken("visual-chest");
 
   await service.configure(token, { textures, displayMode: "unopened" });
   assert.equal(token.texture.src, "closed.webp");
@@ -392,7 +549,7 @@ test("a partial claim preserves a GM's manual texture without changing loot stat
       coins: {}
     })
   });
-  const token = createStorageToken("manual-visual");
+  const token = createTemplatedStorageToken("manual-visual");
   await service.configure(token, {
     textures: { unopened: "closed.webp", opened: "open.webp", empty: "empty.webp" }
   });
@@ -423,7 +580,7 @@ test("quantity claims decrement a row before claiming its final units", async ()
       coins: {}
     })
   });
-  const token = createStorageToken("quantity-claim");
+  const token = createTemplatedStorageToken("quantity-claim");
   await service.open(token);
 
   const first = await service.claim(token, {
@@ -459,7 +616,7 @@ test("quantity claims reject invalid or excessive amounts without changing stora
       coins: {}
     })
   });
-  const token = createStorageToken("invalid-quantity-claim");
+  const token = createTemplatedStorageToken("invalid-quantity-claim");
   await service.open(token);
 
   await assert.rejects(
@@ -592,6 +749,37 @@ test("corpse claims preserve the marker and never restore partially or fully cla
   assert.equal(materializations, 1);
 });
 
+test("opening an existing corpse repairs only its remaining misclassified magic loot", async () => {
+  const { CorpseStorageMaterializer } = await import("../scripts/data/corpse-storage-materializer.js");
+  const materializer = new CorpseStorageMaterializer({ inventoryService: { buildLootgenItemData() { throw Error("not called"); } },
+    durabilityService: { getOrBuildBrokenDurability() {} } });
+  const token = makeDeadNpcStorageToken("troll-token", "troll");
+  const oldRow = (id, quantity = 1) => ({ rowId: `corpse-v1:${id}:kinzhal`, sourceType: "gear", sourceId: "kinzhal",
+    name: "Кинжал", quantity, itemData: { name: "Кинжал", type: "weapon", system: { quantity } } });
+  const available = oldRow("magic", 2), claimed = oldRow("claimed"), unrelated = oldRow("ordinary");
+  const trophy = { rowId: "harvest:troll:1", name: "Сердце тролля", quantity: 1 };
+  token.actor.items = ["magic", "claimed"].map(id => ({ id, name: "Кинжал верного удара", type: "weapon",
+    system: { properties: ["mgc"], quantity: 3 } }));
+  token.flags["rebreya-main"] = { storage: buildStorageTokenState({ state: "opened",
+    corpseMaterialization: corpseResult("troll").corpseMaterialization,
+    generatedRows: [available, claimed, unrelated, trophy], claimedRowIds: [claimed.rowId],
+    rowClaimMutations: [{ mutationId: "taken-one", rowId: available.rowId, quantity: 1 }], corpseHarvestReceipt: "harvest-troll" }) };
+  const service = new StorageService({ repairCorpseRows: (doc, state) => materializer.repairRows(doc, state) });
+  const result = await service.open(token);
+  const [repaired, ...unchanged] = result.rows;
+  assert.equal(repaired.name, "Кинжал верного удара");
+  assert.equal(repaired.rowId, available.rowId);
+  assert.equal(repaired.itemData.system.quantity, 2);
+  assert.deepEqual(unchanged, [claimed, unrelated, trophy]);
+  assert.deepEqual(result.state.claimedRowIds, [claimed.rowId]);
+  assert.equal(result.state.rowClaimMutations[0].mutationId, "taken-one");
+  assert.equal(result.state.corpseHarvestReceipt, "harvest-troll");
+  assert.deepEqual((await service.open(token)).rows, result.rows);
+  const taken = await service.claim(token, { kind: "row", rowId: repaired.rowId, quantity: 2 });
+  assert.equal(taken.row.itemData.name, repaired.name);
+  assert.deepEqual((await service.open(token)).state.claimedRowIds, [claimed.rowId, repaired.rowId]);
+});
+
 test("two dead tokens sharing one Actor keep independent corpse materialization state", async () => {
   let materializations = 0;
   const service = new StorageService({
@@ -652,7 +840,7 @@ test("generated callback failure does not roll back opened storage", async () =>
 
 test("GM quantity editing updates generated row and embedded item quantity", async () => {
   const service = new StorageService({ generate: async () => ({ rows: [{ rowId: "row", quantity: 1, itemData: { system: { quantity: 1 } } }], coins: {} }) });
-  const token = createStorageToken("editable");
+  const token = createTemplatedStorageToken("editable");
   await service.open(token);
 
   const next = await service.updateRowQuantity(token, "row", 4);
@@ -661,7 +849,7 @@ test("GM quantity editing updates generated row and embedded item quantity", asy
   assert.equal(next.generatedRows[0].itemData.system.quantity, 4);
 });
 
-test("Journal reference rows cannot be claimed or quantity-edited", async () => {
+test("Journal reference rows can be claimed whole but cannot be quantity-edited", async () => {
   const service = new StorageService();
   const token = createStorageToken("journal-guards");
   await service.configure(token, {
@@ -679,21 +867,29 @@ test("Journal reference rows cannot be claimed or quantity-edited", async () => 
   });
 
   await assert.rejects(
-    service.claim(token, { kind: "row", rowId: "journal-row", quantity: 1 }),
-    /журнал.*нельзя забрать/iu
-  );
-  await assert.rejects(
     service.updateRowQuantity(token, "journal-row", 2),
     /журнал/iu
   );
   assert.deepEqual(readStorageState(token).claimedRowIds, []);
   assert.equal(readStorageState(token).manualRows[0].quantity, 1);
   assert.equal("itemData" in readStorageState(token).manualRows[0], false);
+  const claimed = await service.claim(token, { kind: "row", rowId: "journal-row", quantity: 1 });
+  assert.equal(claimed.changed, true);
+  assert.deepEqual(readStorageState(token).claimedRowIds, ["journal-row"]);
+});
+
+test("Journal reference remains deletable from storage", async () => {
+  const service = new StorageService();
+  const token = createStorageToken("journal-delete");
+  await service.configure(token, { state: "opened", manualRows: [{ rowKind: "journal", rowId: "note", sourceId: "JournalEntry.notes", sourceType: "journal", name: "Заметки", quantity: 1 }] });
+  const state = await service.deleteRow(token, "note");
+  assert.deepEqual(state.manualRows, []);
+  assert.equal(state.state, "empty");
 });
 
 test("deleting the final generated row empties storage", async () => {
   const service = new StorageService({ generate: async () => ({ rows: [{ rowId: "row" }], coins: {} }) });
-  const token = createStorageToken("deletable");
+  const token = createTemplatedStorageToken("deletable");
   await service.open(token);
 
   const next = await service.deleteRow(token, "row");
@@ -717,7 +913,7 @@ test("row durability updates only the selected item data and emits storageUpdate
         coins: {}
       })
     });
-    const token = createStorageToken("durable-row");
+    const token = createTemplatedStorageToken("durable-row");
     token.uuid = "Scene.scene.Token.durable-row";
     await service.open(token);
     calls.length = 0;
@@ -956,6 +1152,94 @@ test("depositing an equivalent item merges its stack and leaves claimed rows unt
   assert.equal(state.manualRows[0].quantity, 9);
   assert.equal(state.manualRows[1].quantity, 5);
   assert.equal(state.manualRows[1].itemData.system.quantity, 5);
+});
+
+test("storage stacks equivalent generated items despite roll identity and quantity metadata", async () => {
+  const service = new StorageService();
+  const token = createStorageToken("generated-stack");
+  const row = (index, quantity) => ({ rowId: `row-${index}`, rowIndex: index, itemId: `doc-${index}`, itemUuid: `Item.doc-${index}`,
+    stackKey: "gear:arrow", sourceId: "arrow", name: "Стрела", quantity, totalValue: 10 * quantity,
+    descriptor: { version: 2, instanceKey: `roll-${index}`, quantity, upgrades: [], container: null },
+    composition: { version: 2, instanceKey: `roll-${index}`, upgrades: [] },
+    itemData: { _id: `doc-${index}`, name: "Стрела", system: { quantity },
+      flags: { "rebreya-main": { lootgenChat: { lootId: `loot-${index}`, rowId: `row-${index}`, rowIndex: index } } } }
+  });
+  await service.configure(token, { state: "opened", manualRows: [row(0, 1)] });
+  const result = await service.depositRow(token, row(1, 2));
+  assert.equal(result.merged, true);
+  const rows = readStorageState(token).manualRows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].quantity, 3);
+  assert.equal(rows[0].itemData.system.quantity, 3);
+});
+
+test("storage display provenance merges legacy rows and retains existing target source", async () => {
+  for (const targetSource of [null, "Item.original-target"]) {
+    const service = new StorageService();
+    const token = createStorageToken(`source-stack-${targetSource ? "existing" : "legacy"}`);
+    const row = { rowId: "existing", stackKey: "same-source", name: "Стрела", quantity: 3, itemData: { name: "Стрела", type: "consumable", system: { quantity: 3 } } };
+    if (targetSource) row.itemData.flags = { "rebreya-main": { itemSourceUuid: targetSource } };
+    await service.configure(token, { state: "opened", manualRows: [row] });
+    const incoming = structuredClone(row);
+    incoming.rowId = "incoming"; incoming.quantity = 2; incoming.itemData.system.quantity = 2;
+    incoming.itemData.flags = { "rebreya-main": { itemSourceUuid: "Item.incoming-source" } };
+    const result = await service.depositRow(token, incoming);
+    assert.equal(result.merged, true);
+    const rows = readStorageState(token).manualRows;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].quantity, 5);
+    assert.equal(rows[0].itemData.system.quantity, 5);
+    assert.equal(rows[0].itemData.flags?.["rebreya-main"]?.itemSourceUuid, targetSource || undefined);
+  }
+});
+
+test("storage deposits preserve distinct durability, charges and upgrades from the same source", async (t) => {
+  const original = {
+    rowId: "first", stackKey: "gear:sword", sourceId: "sword", name: "Меч", quantity: 1,
+    itemData: { name: "Меч", type: "weapon", system: { quantity: 1, uses: { spent: 0, max: 3 } },
+      flags: { "rebreya-main": { durability: { state: "intact", hp: { value: 10, max: 10 } } } } }
+  };
+  for (const [name, change] of [
+    ["broken", row => { row.itemData.flags["rebreya-main"].durability.state = "broken"; }],
+    ["damaged", row => { row.itemData.flags["rebreya-main"].durability.hp.value = 4; }],
+    ["spent charges", row => { row.itemData.system.uses.spent = 2; }],
+    ["upgrade", row => { row.itemData.flags["rebreya-main"].runtimeItemGraph = { nodes: [{ _id: "host" }, { _id: "upgrade" }] }; }]
+  ]) await t.test(name, async () => {
+    const service = new StorageService();
+    const token = createStorageToken(name);
+    await service.configure(token, { state: "opened", manualRows: [original] });
+    const incoming = structuredClone(original);
+    incoming.rowId = "second";
+    change(incoming);
+    await service.depositRow(token, incoming, { quantity: 1 });
+    const rows = readStorageState(token).manualRows;
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows.map(row => row.quantity), [1, 1]);
+    assert.deepEqual(rows[1].itemData, incoming.itemData);
+  });
+});
+
+test("gameplay deposits leave first-open generation pending in root and nested storage", async () => {
+  const calls = [];
+  const service = new StorageService({ generate: async form => {
+    calls.push(form.itemCount);
+    return { rows: [{ rowId: "generated", name: "Самоцвет", quantity: 1 }], coins: { gp: 2 } };
+  } });
+  for (const nested of [false, true]) {
+    const token = createStorageToken(`first-open-${nested}`);
+    const initial = { state: "unopened", mixGeneratedLoot: true, template: { name: "Сокровище", form: { itemCount: 3 } } };
+    const path = nested ? ["bag-row"] : [];
+    await service.configure(token, nested
+      ? { state: "opened", manualRows: [buildStorageContainerRow({ containerId: "bag", name: "Сумка", state: initial }, { rowId: "bag-row" })] }
+      : initial);
+    await service.depositRow(token, { rowId: "torch", name: "Факел", quantity: 1 }, { quantity: 1, path });
+    assert.equal(readStorageStateAtPath(token, path).state, "unopened");
+    const result = await service.open(token, { path });
+    assert.deepEqual(result.rows.map(row => row.rowId), ["torch", "generated"]);
+    assert.equal(result.coins.gp, 2);
+    await service.open(token, { path });
+  }
+  assert.deepEqual(calls, [3, 3]);
 });
 
 test("storage deposits reject invalid quantities without changing state", async () => {
@@ -1233,6 +1517,7 @@ test("corpse materialization is root-only and nested containers keep their norma
     name: "Сумка",
     state: {
       baseName: "Сумка",
+      template: { name: "Набор сумки", form: { itemCount: 1 } },
       state: "unopened",
       manualRows: [],
       generatedRows: []

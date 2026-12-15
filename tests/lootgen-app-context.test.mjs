@@ -18,6 +18,7 @@ globalThis.foundry = {
     }
   },
   utils: {
+    randomID: () => "test-id",
     escapeHTML: value=>String(value),
     deepClone: (value) => structuredClone(value),
     getProperty: () => undefined,
@@ -29,7 +30,6 @@ globalThis.game = {
   user: { isGM: true },
   packs: { get: () => null }
 };
-globalThis.randomID = () => "test-id";
 
 const {
   LootgenApp,
@@ -58,6 +58,7 @@ test("lootgen mundane candidates carry authored package formulas", () => {
     typeLabel: "Снаряжение",
     stackable: true,
     breakable: false,
+    lootTheme: { themes: ["scholar", "arcane"], role: "writing" },
     narrativeVariants: []
   });
 });
@@ -200,9 +201,25 @@ test("Lootgen template editing loads and saves the exact Item UUID", async () =>
   assert.equal(saved[0].itemUuid, template.uuid);
 });
 
+test("editing a copied compendium template continues saving the returned world Item", async () => {
+  const saved = [];
+  const app = new LootgenApp({
+    saveLootgenTemplate: async payload => {
+      saved.push(payload);
+      return { id: "copy", uuid: "Item.copy", name: payload.name, form: payload.form };
+    }
+  }, { templateUuid: "Compendium.world.templates.Item.original" });
+  await app.saveTemplateFromName("Копия");
+  await app.saveTemplateFromName("Изменённая копия");
+  assert.equal(saved[0].itemUuid, "Compendium.world.templates.Item.original");
+  assert.equal(saved[1].itemUuid, "Item.copy");
+  assert.equal(app.selectedTemplateId, "copy");
+});
+
 test("lootgen take-all delegates one batch instead of looping over row grants", () => {
   const source = readFileSync(new URL("../scripts/ui/lootgen-app.js", import.meta.url), "utf8");
-  const body = source.match(/async #takeAllToInventory\(\) \{(?<body>[\s\S]*?)\n  \}\n\n  async #sendResultToChat/u)?.groups?.body ?? "";
+  const body = source.match(/async #takeAllToInventory\(\) \{(?<body>[\s\S]*?)\r?\n  \}\r?\n\r?\n  async #sendResultToChat/u)?.groups?.body;
+  assert.ok(body, "missing take-all implementation");
 
   assert.match(body, /addLootgenRowsToInventory\(/u);
   assert.doesNotMatch(body, /addLootgenRowToInventory\(/u);
@@ -213,6 +230,7 @@ test("lootgen window delegates selection to the shared source catalog",async()=>
   let seen;
   const app=new LootgenApp({lootgenSourceCatalog:{generate:async(form,options)=>{seen={form,options};return {rows:[],coins:{totalCopper:0},spentValue:0,budgetValue:form.budgetValue,totalItems:0,generatedAt:"test",hasResult:false};}}});
   const result=await app.generateFromForm({budgetValue:777,includeGear:false,includeMagicItems:true});
+  assert.equal(seen.options.batchId, "test-id");
   assert.equal(seen.form.budgetValue,777);assert.equal(seen.form.includeGear,false);assert.equal(seen.form.includeMagicItems,true);assert.equal(result.budgetValue,777);
 });
 
@@ -298,4 +316,10 @@ test("claimed external coins do not become internal container coins when a windo
   const app=new LootgenApp({getLootgenGeneratedResult:()=>({messageId:"message",state})},{sharedResult:{resultVersion:2,lootId:"coins"}});
   const context=await app._prepareContext();
   assert.equal(context.generated.internalCurrencyValue,200);assert.equal(context.generated.coins.totalCopper,0);
+});
+
+test("only manager controls have a settings scroller, separate from generate and clear", () => {
+  const html = readFileSync(new URL("../templates/lootgen-app.hbs", import.meta.url),"utf8");
+  const manager = html.split("{{#if canManage}}")[1].split("</aside>")[0];
+  assert.match(manager,/rm-app-section-heading[\s\S]*lootgen-new-window[\s\S]*rm-lootgen-scroll[\s\S]*lootgen-delete-template[\s\S]*rm-lootgen-settings[\s\S]*<footer[\s\S]*lootgen-generate[\s\S]*lootgen-clear[\s\S]*lootgen-save-template/);
 });

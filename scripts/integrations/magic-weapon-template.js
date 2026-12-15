@@ -1,6 +1,6 @@
 import { MODULE_ID } from "../constants.js";
-import { buildGearIconLookup, createDnd5eItemData } from "../data/gear-compendium.js?v=1.4.327";
-import { classifyGearEntry } from "../data/item-classification.js";
+import { buildGearIconLookup, createDnd5eItemData } from "../data/gear-compendium.js?v=1.6.29";
+import { classifyGearEntry } from "../data/item-classification.js?v=1.6.29";
 
 let magicWeaponTemplateHookRegistered = false;
 const pendingMagicWeaponTemplateItemKeys = new Set();
@@ -157,7 +157,7 @@ function getOwnedActor(item) {
 }
 
 function isCharacterOwnedItem(item) {
-  return getOwnedActor(item)?.type === "character";
+  return ["character", "npc"].includes(getOwnedActor(item)?.type);
 }
 
 function normalizeUsers(users) {
@@ -951,6 +951,7 @@ function getPromptableMagicArmorContext(
   }
 
   const source = getMagicItemTemplateSource(item);
+  if (source.magicItemId === "эльфийская-кольчуга") return null;
   const armorBonus = parseMagicArmorBonus(item);
   if (armorBonus) {
     return {
@@ -1717,6 +1718,39 @@ export async function handleActorRenderMagicWeapons(
   return false;
 }
 
+async function handleCreatedMagicEquipmentItem(item, options, userId, moduleApi) {
+  return await handleCreatedMagicWeaponItem(item, options, userId, moduleApi)
+    || await handleCreatedMagicArmorItem(item, options, userId, moduleApi)
+    || await handleCreatedMagicAmmunitionItem(item, options, userId, moduleApi)
+    || await handleCreatedMagicToolItem(item, options, userId, moduleApi);
+}
+
+function reportMagicEquipmentTemplateError(error) {
+  console.error(`${MODULE_ID} | Failed to apply magic equipment template.`, error);
+  globalThis.ui?.notifications?.error?.(error?.message || "Не удалось применить шаблон магического предмета.");
+}
+
+export async function promptPurchasedMagicEquipment(receipt, moduleApi) {
+  const user = globalThis.game?.user;
+  const resolveUuid = globalThis.fromUuid ?? globalThis.foundry?.utils?.fromUuid;
+  if (receipt?.status !== "committed" || !Array.isArray(receipt.createdItemUuids)
+      || !user?.id || typeof resolveUuid !== "function") {
+    return;
+  }
+
+  for (const uuid of new Set(receipt.createdItemUuids)) {
+    try {
+      const item = await resolveUuid(uuid);
+      const actor = getOwnedActor(item);
+      if (actor?.id !== receipt.actorId || !userOwnsActor(actor, user)) continue;
+      await handleCreatedMagicEquipmentItem(item, {}, user.id, moduleApi);
+    }
+    catch (error) {
+      reportMagicEquipmentTemplateError(error);
+    }
+  }
+}
+
 export function registerMagicWeaponTemplateHook(moduleApi, { Hooks = globalThis.Hooks } = {}) {
   if (magicWeaponTemplateHookRegistered || typeof Hooks?.on !== "function") {
     return false;
@@ -1724,24 +1758,7 @@ export function registerMagicWeaponTemplateHook(moduleApi, { Hooks = globalThis.
 
   magicWeaponTemplateHookRegistered = true;
   Hooks.on("createItem", (item, options, userId) => {
-    (async () => {
-      if (await handleCreatedMagicWeaponItem(item, options, userId, moduleApi)) {
-        return true;
-      }
-
-      if (await handleCreatedMagicArmorItem(item, options, userId, moduleApi)) {
-        return true;
-      }
-
-      if (await handleCreatedMagicAmmunitionItem(item, options, userId, moduleApi)) {
-        return true;
-      }
-
-      return handleCreatedMagicToolItem(item, options, userId, moduleApi);
-    })().catch((error) => {
-      console.error(`${MODULE_ID} | Failed to apply magic equipment template.`, error);
-      globalThis.ui?.notifications?.error?.(error.message || "Не удалось применить шаблон магического предмета.");
-    });
+    handleCreatedMagicEquipmentItem(item, options, userId, moduleApi).catch(reportMagicEquipmentTemplateError);
   });
 
   const repairActorSheetMagicWeapons = (app) => {
@@ -1757,6 +1774,9 @@ export function registerMagicWeaponTemplateHook(moduleApi, { Hooks = globalThis.
     "renderActorSheet5eCharacter2",
     "renderActorSheet5eCharacter",
     "renderCharacterActorSheet",
+    "renderNPCActorSheet",
+    "renderActorSheet5eNPC",
+    "renderActorSheet5eNPC2",
   ]) {
     Hooks.on(hookName, repairActorSheetMagicWeapons);
   }

@@ -1,4 +1,6 @@
+import { activeEffectChanges, comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js?v=1.6.3";
 import { MODULE_ID } from "../constants.js";
+import { canManageActor } from "../infrastructure/foundry/actor-authority.js?v=1.6.52";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 import {
   LEGACY_REBREYA_FRIGHTENED_STATUS_ID,
@@ -21,9 +23,86 @@ const LEGACY_RESTRAINED_STATUS_ID = "rebreya-restrained";
 const FRIGHTENED_STATUS_ID = REBREYA_FRIGHTENED_STATUS_ID;
 const NAUSEATED_STATUS_ID = "rebreya-nauseated";
 const STATUS_COUNTER_MODULE_ID = "statuscounter";
+const DECAYING_DAMAGE_STATUS_ID = "rebreya-decaying-damage";
+const DECAYING_DAMAGE_STACK_FLAG = "decayingDamageStackCount";
+export const DECAYING_DAMAGE_COUNTER_TYPE = "rebreya-decaying-damage";
+const DECAYING_DAMAGE_META_VERSION = 2;
+const DECAYING_DAMAGE_OVERTIME_KEY = "flags.midi-qol.OverTime.rebreyaDecayingDamage";
+export const DECAYING_DAMAGE_OVERTIME_LABEL = "Rebreya: Затихающий урон";
 const DAE_SPECIAL_DURATION_TURN_START_SOURCE = "turnStartSource";
 const DAE_SPECIAL_DURATION_TURN_END_SOURCE = "turnEndSource";
 const TWISTED_STATUS_ID = "rebreya-twisted";
+
+export function createDecayingDamageCounterClass(StatusCounter) {
+  return class DecayingDamageCounter extends StatusCounter {
+    constructor(parent, data = {}) {
+      super(parent, data);
+      this.type = DECAYING_DAMAGE_COUNTER_TYPE;
+      // StatusCounter 3.1 exposes an inherited getter instead of a writable field.
+      Object.defineProperty(this, "dataSource", {
+        configurable: true, value: `flags.${MODULE_ID}.${DECAYING_DAMAGE_STACK_FLAG}`
+      });
+    }
+
+    static get label() {
+      return "Затихающий урон";
+    }
+
+    get visible() {
+      return true;
+    }
+
+    get displayValue() {
+      return normalizeStatusValue(this.parent?.getFlag?.(MODULE_ID, STATUS_VALUE_FLAG), 1);
+    }
+
+    get _sourceValue() {
+      return 1;
+    }
+
+    setValue(value) {
+      const numericValue = Math.floor(toNumber(value, 0));
+      if (numericValue <= 0) {
+        return typeof this._deleteParent === "function"
+          ? this._deleteParent()
+          : this.parent?.delete?.();
+      }
+
+      return this.parent.update({
+        [`flags.${MODULE_ID}.${STATUS_VALUE_FLAG}`]: numericValue,
+        [`flags.${STATUS_COUNTER_MODULE_ID}.value`]: numericValue,
+        [`flags.${STATUS_COUNTER_MODULE_ID}.visible`]: true,
+        [`flags.${MODULE_ID}.${DECAYING_DAMAGE_STACK_FLAG}`]: 1
+      });
+    }
+
+    increment() {
+      return this.setValue(this.displayValue + 1);
+    }
+
+    decrement() {
+      return this.setValue(this.displayValue - 1);
+    }
+
+    set(value) {
+      return this.setValue(value);
+    }
+  };
+}
+
+export function registerDecayingDamageCounterType() {
+  const api = globalThis.game?.modules?.get?.(STATUS_COUNTER_MODULE_ID)?.api;
+  if (typeof api?.StatusCounter !== "function" || typeof api?.addCounterType !== "function") {
+    return false;
+  }
+
+  api.addCounterType(
+    DECAYING_DAMAGE_COUNTER_TYPE,
+    createDecayingDamageCounterClass(api.StatusCounter),
+    [DECAYING_DAMAGE_STATUS_ID]
+  );
+  return true;
+}
 
 function documentUuid(document) {
   return String(document?.document?.uuid ?? document?.uuid ?? "").trim();
@@ -310,6 +389,89 @@ function activeEffectAddMode() {
   return globalThis.CONST?.ACTIVE_EFFECT_MODES?.ADD ?? 2;
 }
 
+function activeEffectCustomMode() {
+  return globalThis.CONST?.ACTIVE_EFFECT_MODES?.CUSTOM ?? 0;
+}
+
+function knownDamageTypes() {
+  const damageTypes = globalThis.CONFIG?.DND5E?.damageTypes;
+  if (damageTypes instanceof Map) return new Set(damageTypes.keys());
+  if (damageTypes instanceof Set) return new Set(damageTypes);
+  if (damageTypes && typeof damageTypes === "object") return new Set(Object.keys(damageTypes));
+  return new Set();
+}
+
+function damageTypeChoices() {
+  const damageTypes = globalThis.CONFIG?.DND5E?.damageTypes;
+  const localize = (label) => globalThis.game?.i18n?.localize?.(String(label)) ?? String(label);
+  if (damageTypes instanceof Map) {
+    return Array.from(damageTypes, ([id, definition]) => ({
+      id: String(id),
+      label: localize(definition?.label ?? definition ?? id)
+    }));
+  }
+  if (!damageTypes || typeof damageTypes !== "object") return [];
+  return Object.entries(damageTypes).map(([id, definition]) => ({
+    id,
+    label: localize(definition?.label ?? definition ?? id)
+  }));
+}
+
+function damageTypeLabel(damageType) {
+  const normalizedType = String(damageType ?? "").trim();
+  return damageTypeChoices().find((choice) => choice.id === normalizedType)?.label ?? normalizedType;
+}
+
+function normalizeDecayingDamageMeta(meta = {}) {
+  const step = Math.max(1, Math.floor(toNumber(meta?.step, 1)));
+  const damageType = String(meta?.damageType ?? "").trim();
+  if (!damageType) {
+    throw new Error("Для затихающего урона необходимо выбрать тип урона.");
+  }
+  const availableTypes = knownDamageTypes();
+  if (availableTypes.size > 0 && !availableTypes.has(damageType)) {
+    throw new Error(`Неподдерживаемый тип урона: ${damageType}.`);
+  }
+  return {
+    ...cloneData(meta ?? {}),
+    version: DECAYING_DAMAGE_META_VERSION,
+    step,
+    damageType
+  };
+}
+
+function decayingDamageWorkflowLabel(effectId = "") {
+  const normalizedEffectId = String(effectId ?? "").trim();
+  return normalizedEffectId
+    ? `${DECAYING_DAMAGE_OVERTIME_LABEL} [${normalizedEffectId}]`
+    : DECAYING_DAMAGE_OVERTIME_LABEL;
+}
+
+function decayingDamageEffectIdFromWorkflow(workflow) {
+  const itemName = String(workflow?.item?.name ?? "");
+  const prefix = `${DECAYING_DAMAGE_OVERTIME_LABEL} [`;
+  if (!itemName.startsWith(prefix) || !itemName.endsWith("]")) return "";
+  return itemName.slice(prefix.length, -1).trim();
+}
+
+export function buildDecayingDamageChange(value, meta = {}, { effectId = "" } = {}) {
+  const amount = normalizeStatusValue(value, 1);
+  const normalizedMeta = normalizeDecayingDamageMeta(meta);
+  return {
+    key: DECAYING_DAMAGE_OVERTIME_KEY,
+    mode: activeEffectCustomMode(),
+    value: [
+      "turn=end",
+      `damageRoll=${amount}`,
+      `damageType=${normalizedMeta.damageType}`,
+      "fastForwardDamage=true",
+      "allowIncapacitated=true",
+      `label="${decayingDamageWorkflowLabel(effectId)}"`
+    ].join(","),
+    priority: 20
+  };
+}
+
 export function buildNauseatedChanges(value) {
   const penalty = normalizeStatusValue(value, 1);
   return NAUSEATED_PENALTY_KEYS.map((key) => ({
@@ -397,8 +559,10 @@ export function buildDiscreetSpeedChanges(value) {
 }
 
 function getActorMovementValue(actor, movementKey) {
-  const sourceValue = getProperty(actor, `_source.system.attributes.movement.${movementKey}`);
-  const preparedValue = getProperty(actor, `system.attributes.movement.${movementKey}`);
+  const sourceValue = getProperty(actor, `_source.system.attributes.movement.speeds.${movementKey}`)
+    ?? getProperty(actor, `_source.system.attributes.movement.${movementKey}`);
+  const preparedValue = getProperty(actor, `system.attributes.movement.speeds.${movementKey}`)
+    ?? getProperty(actor, `system.attributes.movement.${movementKey}`);
   const numericValue = Number(sourceValue ?? preparedValue ?? 0);
   return Number.isFinite(numericValue) ? Math.max(0, numericValue) : 0;
 }
@@ -470,7 +634,7 @@ function buildFrightenedChanges(value, context = {}) {
 }
 
 function getEffectChanges(effect) {
-  return Array.isArray(effect?.changes) ? effect.changes : [];
+  return activeEffectChanges(effect);
 }
 
 function cloneEffectChange(change) {
@@ -635,9 +799,11 @@ function filterMeaningfulEffectUpdates(effects = [], updates = []) {
         return false;
       }
 
-      return !areEquivalentPatchedEffectValues(readPatchedEffectValue(effect, key), value);
+      if (key === "changes") return !areEquivalentPatchedEffectValues(comparableEffectChanges(effect), comparableEffectChanges(update));
+      const current = key === "icon" ? effect.img ?? effect.icon : readPatchedEffectValue(effect, key);
+      return !areEquivalentPatchedEffectValues(current, value);
     });
-  });
+  }).map(update => nativeEffectUpdate(update, effectById.get(String(update._id))));
 }
 
 function resolveManagedStatusIdFromEffect(effect, fallback = "") {
@@ -741,6 +907,16 @@ function readManagedStatusValue(effect, statusId, context = {}) {
     return null;
   }
 
+  if (statusId === DECAYING_DAMAGE_STATUS_ID) {
+    const moduleValue = getEffectStatusValue(effect, MODULE_ID, STATUS_VALUE_FLAG);
+    if (Number.isFinite(Number(moduleValue)) && Number(moduleValue) > 0) {
+      return normalizeStatusValue(moduleValue, 1);
+    }
+
+    const nameValue = String(effect?.name ?? "").match(/(\d+)\s*\(-\d+\)/u)?.[1];
+    return nameValue ? normalizeStatusValue(nameValue, 1) : null;
+  }
+
   const counterValue = getEffectStatusValue(effect, STATUS_COUNTER_MODULE_ID, "value");
   if (Number.isFinite(Number(counterValue)) && Number(counterValue) > 0) {
     return normalizeStatusValue(counterValue, 1);
@@ -754,7 +930,7 @@ function readManagedStatusValue(effect, statusId, context = {}) {
   return parseGenericStatusValueFromName(effect?.name);
 }
 
-function buildCanonicalManagedStatusChanges(effect, statusId, value, { actor = null, isStrongest = true } = {}) {
+function buildCanonicalManagedStatusChanges(effect, statusId, value, { actor = null, isStrongest = true, meta = {} } = {}) {
   if (statusId === FRIGHTENED_STATUS_ID) {
     return buildSyncedFrightenedChanges(effect, value, { isStrongest });
   }
@@ -769,7 +945,7 @@ function buildCanonicalManagedStatusChanges(effect, statusId, value, { actor = n
       : buildDiscreetSpeedChanges(value);
   }
 
-  return buildDynamicStatusChanges(statusId, value) ?? [];
+  return buildDynamicStatusChanges(statusId, value, meta, effect) ?? [];
 }
 
 function buildCanonicalManagedStatusName(statusId, value, context = {}) {
@@ -779,6 +955,12 @@ function buildCanonicalManagedStatusName(statusId, value, context = {}) {
 
   if (statusId === REBREYA_DISCREET_STATUS_ID) {
     return value === null ? plainDiscreetStatusName() : discreetStatusName(value);
+  }
+
+  if (statusId === DECAYING_DAMAGE_STATUS_ID) {
+    const step = Math.max(1, Math.floor(toNumber(context.meta?.step, 1)));
+    const typeLabel = damageTypeLabel(context.meta?.damageType);
+    return `Затихающий урон ${normalizeStatusValue(value, 1)}(-${step})${typeLabel ? ` — ${typeLabel}` : ""}`;
   }
 
   return genericStatusName(statusId, value);
@@ -792,15 +974,16 @@ function buildCanonicalManagedStatusUpdate(effect, statusId, { actor = null, sou
 
   const isActiveFrightenedStatus = statusId !== FRIGHTENED_STATUS_ID || isStrongest;
   const value = readManagedStatusValue(effect, statusId, { actor, sourceActor });
+  const meta = getEffectStatusValue(effect, MODULE_ID, STATUS_META_FLAG) ?? {};
   const patch = {
     _id: effectId,
-    name: buildCanonicalManagedStatusName(statusId, value, { actor, sourceActor }),
+    name: buildCanonicalManagedStatusName(statusId, value, { actor, sourceActor, meta }),
     img: statusIcon(statusId),
     icon: statusIcon(statusId),
     statuses: statusId === FRIGHTENED_STATUS_ID
       ? buildSyncedFrightenedStatuses(effect, { isStrongest })
       : [statusId],
-    changes: buildCanonicalManagedStatusChanges(effect, statusId, value, { actor, isStrongest }),
+    changes: buildCanonicalManagedStatusChanges(effect, statusId, value, { actor, isStrongest, meta }),
     "flags.core.statusId": isActiveFrightenedStatus ? statusId : null,
     [`flags.${MODULE_ID}.${STATUS_ID_FLAG}`]: statusId
   };
@@ -809,14 +992,20 @@ function buildCanonicalManagedStatusUpdate(effect, statusId, { actor = null, sou
     patch.disabled = !isStrongest;
   }
 
-  const meta = getEffectStatusValue(effect, MODULE_ID, STATUS_META_FLAG);
-  if (meta !== undefined) {
+  if (getEffectStatusValue(effect, MODULE_ID, STATUS_META_FLAG) !== undefined) {
     patch[`flags.${MODULE_ID}.${STATUS_META_FLAG}`] = cloneData(meta ?? {});
   }
 
   if (statusSupportsValue(statusId)) {
     patch[`flags.${MODULE_ID}.${STATUS_VALUE_FLAG}`] = value ?? null;
-    if (value !== null && value !== undefined && isActiveFrightenedStatus) {
+    if (statusId === DECAYING_DAMAGE_STATUS_ID) {
+      patch[`flags.${STATUS_COUNTER_MODULE_ID}.value`] = value;
+      patch[`flags.${STATUS_COUNTER_MODULE_ID}.visible`] = true;
+      patch[`flags.${STATUS_COUNTER_MODULE_ID}.config.type`] = DECAYING_DAMAGE_COUNTER_TYPE;
+      patch[`flags.${STATUS_COUNTER_MODULE_ID}.config.dataSource`] = `flags.${MODULE_ID}.${DECAYING_DAMAGE_STACK_FLAG}`;
+      patch[`flags.${MODULE_ID}.${DECAYING_DAMAGE_STACK_FLAG}`] = 1;
+    }
+    else if (value !== null && value !== undefined && isActiveFrightenedStatus) {
       patch[`flags.${STATUS_COUNTER_MODULE_ID}.value`] = value;
       patch[`flags.${STATUS_COUNTER_MODULE_ID}.visible`] = true;
     }
@@ -964,7 +1153,7 @@ function buildStaticStatusChanges(statusId) {
     : null;
 }
 
-function buildDynamicStatusChanges(statusId, value) {
+function buildDynamicStatusChanges(statusId, value, meta = {}, effect = null) {
   if (statusId === FRIGHTENED_STATUS_ID) {
     return buildFrightenedChanges(value);
   }
@@ -973,10 +1162,31 @@ function buildDynamicStatusChanges(statusId, value) {
     return buildNauseatedChanges(value);
   }
 
+  if (statusId === DECAYING_DAMAGE_STATUS_ID) {
+    const preservedChanges = getEffectChanges(effect)
+      .filter((change) => String(change?.key ?? "") !== DECAYING_DAMAGE_OVERTIME_KEY)
+      .map(cloneData);
+    try {
+      return [...preservedChanges, buildDecayingDamageChange(value, meta, {
+        effectId: getEffectDocumentId(effect)
+      })];
+    }
+    catch {
+      return preservedChanges;
+    }
+  }
+
   return buildStaticStatusChanges(statusId);
 }
 
 export function registerCombatStatusConfig() {
+  if (!registerDecayingDamageCounterType() && typeof globalThis.Hooks?.once === "function") {
+    Hooks.once("setup", () => {
+      if (!registerDecayingDamageCounterType()) {
+        console.error(`${MODULE_ID} | StatusCounter API unavailable during setup; decaying damage counter type was not registered.`);
+      }
+    });
+  }
   const coreStatusEffects = Array.isArray(CONFIG?.statusEffects) ? CONFIG.statusEffects : null;
   const dnd5eStatusEffects =
     CONFIG?.DND5E?.statusEffects && typeof CONFIG.DND5E.statusEffects === "object"
@@ -1036,12 +1246,12 @@ export function registerCombatStatusConfig() {
 export class CombatStatusService {
   constructor(moduleApi) {
     this.moduleApi = moduleApi;
-    this._internalActorUpdates = new Set();
     this._discreetSyncActorIds = new Set();
     this._frightenedSyncActorIds = new Set();
     this._managedEffectCanonicalizationIds = new Set();
     this._pendingManagedStatusCreates = new Set();
-    this._turnLocks = new Set();
+    this._processedDecayingDamageWorkflows = new WeakSet();
+    this._decayingDamageQueues = new WeakMap();
   }
 
   async initialize() {
@@ -1327,6 +1537,76 @@ export class CombatStatusService {
     });
   }
 
+  async #promptDecayingDamage(currentStatus = null) {
+    const currentMeta = currentStatus?.meta ?? {};
+    const choices = damageTypeChoices();
+    const currentDamageType = String(currentMeta.damageType ?? "").trim();
+    const selectedDamageType = choices.some((choice) => choice.id === currentDamageType)
+      ? currentDamageType
+      : choices[0]?.id ?? "";
+    return new Promise((resolve) => {
+      let settled = false;
+      const dialog = new Dialog({
+        title: "Затихающий урон",
+        content: `
+          <form class="rm-purchase-dialog rm-decaying-damage-dialog">
+            <div class="rm-field">
+              <label for="rm-decaying-damage-value">Начальный урон</label>
+              <input id="rm-decaying-damage-value" type="number" min="1" step="1"
+                value="${foundry.utils.escapeHTML(String(normalizeStatusValue(currentStatus?.value, 1)))}"
+                data-field="status-value">
+            </div>
+            <div class="rm-field">
+              <label for="rm-decaying-damage-step">Уменьшение за ход</label>
+              <input id="rm-decaying-damage-step" type="number" min="1" step="1"
+                value="${foundry.utils.escapeHTML(String(Math.max(1, Math.floor(toNumber(currentMeta.step, 1)))))}"
+                data-field="decaying-damage-step">
+            </div>
+            <div class="rm-field">
+              <label for="rm-decaying-damage-type">Тип урона</label>
+              <select id="rm-decaying-damage-type" data-field="decaying-damage-type" required>
+                ${choices.map((choice) => `<option value="${foundry.utils.escapeHTML(choice.id)}"${choice.id === selectedDamageType ? " selected" : ""}>${foundry.utils.escapeHTML(choice.label)}</option>`).join("")}
+              </select>
+            </div>
+          </form>
+        `,
+        buttons: {
+          confirm: {
+            label: "Применить",
+            callback: (html) => {
+              const root = getDialogRoot(html);
+              const amount = normalizeStatusValue(root?.querySelector("[data-field='status-value']")?.value, 1);
+              const step = normalizeStatusValue(root?.querySelector("[data-field='decaying-damage-step']")?.value, 1);
+              const damageType = String(root?.querySelector("[data-field='decaying-damage-type']")?.value ?? "").trim();
+              if (!damageType) {
+                globalThis.ui?.notifications?.warn?.("Выберите тип затихающего урона.");
+                settled = true;
+                resolve(undefined);
+                return;
+              }
+              settled = true;
+              resolve({ amount, meta: normalizeDecayingDamageMeta({ step, damageType }) });
+            }
+          },
+          cancel: {
+            label: "Отмена",
+            callback: () => {
+              settled = true;
+              resolve(undefined);
+            }
+          }
+        },
+        default: "confirm",
+        close: () => {
+          if (!settled) resolve(undefined);
+        }
+      }, {
+        classes: ["rebreya-main", "rebreya-trader-dialog"]
+      });
+      dialog.render(true);
+    });
+  }
+
   async #promptStatusDuration(statusName, sourceActor) {
     return new Promise((resolve) => {
       let settled = false;
@@ -1421,6 +1701,24 @@ export class CombatStatusService {
 
     const currentEffect = this.#findStatusEffect(actor, statusId);
     const currentStatus = this.getStatus(actor, statusId);
+    if (statusId === DECAYING_DAMAGE_STATUS_ID) {
+      if (event.type === "contextmenu") {
+        this.#stopHudEvent(event);
+        if (currentStatus?.active) await this.clearStatus(actor, statusId);
+        return;
+      }
+      if (event.type !== "click" || event.button !== 0) return;
+      this.#stopHudEvent(event);
+      const configuration = await this.#promptDecayingDamage(currentStatus);
+      if (!configuration) return;
+      await this.setStatus(actor, statusId, {
+        active: true,
+        value: configuration.amount,
+        meta: configuration.meta
+      });
+      return;
+    }
+
     if (event.type === "click" && event.button === 0 && event.ctrlKey === true) {
       if (!globalThis.game?.combat) {
         ui.notifications?.warn?.("Боевые длительности доступны только в активном бою.");
@@ -1583,9 +1881,15 @@ export class CombatStatusService {
     const definition = getRebreyaStatusDefinition(statusId);
     const statusLabel = definition?.label ?? statusId;
     const statusIcon = definition?.icon ?? "icons/svg/aura.svg";
-    const dynamicChanges = buildDynamicStatusChanges(statusId, options.value);
+    const dynamicChanges = buildDynamicStatusChanges(statusId, options.value, options.meta ?? {});
     return {
-      name: statusLabel,
+      name: statusSupportsValue(statusId)
+        ? buildCanonicalManagedStatusName(statusId, options.value, {
+          actor: options.actor ?? null,
+          sourceActor: options.sourceActor ?? null,
+          meta: options.meta ?? {}
+        })
+        : statusLabel,
       img: statusIcon,
       icon: statusIcon,
       statuses: buildEffectStatusesSet(statusId),
@@ -1614,6 +1918,9 @@ export class CombatStatusService {
     const patch = {
       [`flags.${MODULE_ID}.${STATUS_ID_FLAG}`]: statusId
     };
+    const effectiveMeta = Object.hasOwn(options, "meta")
+      ? options.meta
+      : getEffectStatusValue(effect, MODULE_ID, STATUS_META_FLAG) ?? {};
     let statusValue = options.value;
     if (Object.hasOwn(options, "value")) {
       statusValue = statusId === FRIGHTENED_STATUS_ID
@@ -1626,7 +1933,8 @@ export class CombatStatusService {
       if (statusSupportsValue(statusId)) {
         patch.name = buildCanonicalManagedStatusName(statusId, statusValue, {
           actor: options.actor ?? null,
-          sourceActor: options.sourceActor ?? null
+          sourceActor: options.sourceActor ?? null,
+          meta: effectiveMeta
         });
         patch.img = statusIcon(statusId);
         patch.icon = statusIcon(statusId);
@@ -1634,10 +1942,15 @@ export class CombatStatusService {
         patch["flags.core.statusId"] = statusId;
         patch[`flags.${STATUS_COUNTER_MODULE_ID}.value`] = statusValue;
         patch[`flags.${STATUS_COUNTER_MODULE_ID}.visible`] = true;
+        if (statusId === DECAYING_DAMAGE_STATUS_ID) {
+          patch[`flags.${STATUS_COUNTER_MODULE_ID}.config.type`] = DECAYING_DAMAGE_COUNTER_TYPE;
+          patch[`flags.${STATUS_COUNTER_MODULE_ID}.config.dataSource`] = `flags.${MODULE_ID}.${DECAYING_DAMAGE_STACK_FLAG}`;
+          patch[`flags.${MODULE_ID}.${DECAYING_DAMAGE_STACK_FLAG}`] = 1;
+        }
       }
     }
     if (Object.hasOwn(options, "value") || !statusSupportsValue(statusId)) {
-      const dynamicChanges = buildDynamicStatusChanges(statusId, statusValue);
+      const dynamicChanges = buildDynamicStatusChanges(statusId, statusValue, effectiveMeta, effect);
       if (Array.isArray(dynamicChanges)) {
         patch.changes = dynamicChanges;
       }
@@ -1646,7 +1959,7 @@ export class CombatStatusService {
       patch[`flags.${MODULE_ID}.${STATUS_META_FLAG}`] = cloneData(options.meta ?? {});
     }
 
-    await effect.update(patch);
+    await effect.update(nativeEffectUpdate(patch, effect));
   }
 
   async setStatus(actorOrId, statusInput, options = {}) {
@@ -1661,7 +1974,7 @@ export class CombatStatusService {
     }
 
     const active = options.active !== false;
-    const statusOptions = active && statusId === FRIGHTENED_STATUS_ID
+    let statusOptions = active && statusId === FRIGHTENED_STATUS_ID
       ? {
         ...options,
         value: normalizeFrightenedValue(Object.hasOwn(options, "value") ? options.value : null, {
@@ -1670,6 +1983,12 @@ export class CombatStatusService {
         })
       }
       : options;
+    if (active && statusId === DECAYING_DAMAGE_STATUS_ID) {
+      statusOptions = {
+        ...statusOptions,
+        meta: normalizeDecayingDamageMeta(statusOptions.meta)
+      };
+    }
     const overlay = statusOptions.overlay === true;
     const durationRounds = toNumber(statusOptions.durationRounds, DEFAULT_DURATION_ROUNDS);
     if (statusId === REBREYA_DISCREET_STATUS_ID) {
@@ -1730,13 +2049,13 @@ export class CombatStatusService {
 
       if (!effect) {
         const [created] = await this.#withPendingManagedStatusCreate(actor, statusId, () => actor.createEmbeddedDocuments("ActiveEffect", [
-          this.#buildFallbackEffectData(statusId, {
+          nativeEffectUpdate(this.#buildFallbackEffectData(statusId, {
             durationRounds,
             value: Object.hasOwn(statusOptions, "value") ? statusOptions.value : null,
             meta: statusOptions.meta ?? {},
             actor,
             sourceActor: statusOptions.sourceActor ?? null
-          })
+          }))
         ]));
         effect = created ?? null;
       }
@@ -1811,17 +2130,20 @@ export class CombatStatusService {
       ? normalizeFrightenedValue(value, { actor })
       : value;
     const effect = this.#findStatusEffect(actor, statusId);
+    const statusMeta = statusId === DECAYING_DAMAGE_STATUS_ID
+      ? normalizeDecayingDamageMeta(meta ?? getEffectStatusValue(effect, MODULE_ID, STATUS_META_FLAG))
+      : meta;
     if (!effect) {
       return this.setStatus(actor, statusId, {
         active: true,
         value: statusValue,
-        meta
+        meta: statusMeta
       });
     }
 
     await this.#storeStatusMetadata(effect, statusId, {
       value: statusValue,
-      meta,
+      meta: statusMeta,
       actor
     });
     if (statusId === REBREYA_DISCREET_STATUS_ID) {
@@ -1905,10 +2227,10 @@ export class CombatStatusService {
 
   async #createDiscreetStatus(actor, { value = 1, durationRounds = DEFAULT_DURATION_ROUNDS, meta = {} } = {}) {
     const [created] = await this.#withPendingManagedStatusCreate(actor, REBREYA_DISCREET_STATUS_ID, () => actor.createEmbeddedDocuments("ActiveEffect", [
-      buildDiscreetStatusEffectData(value, {
+      nativeEffectUpdate(buildDiscreetStatusEffectData(value, {
         durationRounds,
         meta
-      })
+      }))
     ]));
 
     await this.#syncDiscreetStatusEffects(actor);
@@ -1969,7 +2291,7 @@ export class CombatStatusService {
     }
   }
 
-  async #syncFrightenedStatusEffects(actor, { sourceActor = null, excludeEffectIds = [], skipUpdateEffectIds = [] } = {}) {
+  async #syncFrightenedStatusEffects(actor, { automatic = false, sourceActor = null, excludeEffectIds = [], skipUpdateEffectIds = [] } = {}) {
     if (!(actor instanceof Actor)) {
       return false;
     }
@@ -1980,6 +2302,7 @@ export class CombatStatusService {
 
     const effects = this.#getFrightenedStatusEffects(actor);
     const sourceActorByEffectId = await this.#buildFrightenedSourceActorMap(effects);
+    if (automatic && !canManageActor(actor)) return false;
     const updates = buildFrightenedStatusSyncUpdates(effects, {
       actor,
       sourceActor,
@@ -2053,7 +2376,16 @@ export class CombatStatusService {
     });
   }
 
+  async handleActorOwnershipUpdate(actor) {
+    // An owner can lose permission while awaiting a frightened effect's origin.
+    // A GM's authority does not depend on actor ownership.
+    if (globalThis.game?.user?.isGM || !(actor instanceof Actor) || !canManageActor(actor)) return false;
+    return this.#syncFrightenedStatusEffects(actor, { automatic: true });
+  }
+
   async handleActiveEffectUpdate(effect) {
+    if (!(effect?.parent instanceof Actor) || !canManageActor(effect.parent)) return false;
+
     if (this.#isManagedEffectCanonicalizationInProgress(effect)) {
       return false;
     }
@@ -2072,7 +2404,7 @@ export class CombatStatusService {
     }
 
     if (managedStatusId === FRIGHTENED_STATUS_ID) {
-      return this.#syncFrightenedStatusEffects(effect.parent);
+      return this.#syncFrightenedStatusEffects(effect.parent, { automatic: true });
     }
 
     return this.#canonicalizeManagedStatusEffect(effect, managedStatusId);
@@ -2087,6 +2419,8 @@ export class CombatStatusService {
   }
 
   async handleActiveEffectCreated(effect) {
+    if (!(effect?.parent instanceof Actor) || !canManageActor(effect.parent)) return false;
+
     if (isDaeAutoCreatedStaticStatusEffect(effect, FRIGHTENED_STATUS_ID)) {
       return false;
     }
@@ -2103,7 +2437,9 @@ export class CombatStatusService {
     }
 
     if (managedStatusId === FRIGHTENED_STATUS_ID) {
-      return this.#syncFrightenedStatusEffects(effect.parent, shouldSkipCreatedEffect ? { skipUpdateEffectIds: [createdEffectId] } : {});
+      return this.#syncFrightenedStatusEffects(effect.parent, {
+        automatic: true, skipUpdateEffectIds: shouldSkipCreatedEffect ? [createdEffectId] : []
+      });
     }
 
     if (shouldSkipCreatedEffect) {
@@ -2114,6 +2450,8 @@ export class CombatStatusService {
   }
 
   async handleActiveEffectDeleted(effect) {
+    if (!(effect?.parent instanceof Actor) || !canManageActor(effect.parent)) return false;
+
     if (isDaeAutoCreatedStaticStatusEffect(effect, FRIGHTENED_STATUS_ID)) {
       return false;
     }
@@ -2125,10 +2463,31 @@ export class CombatStatusService {
     }
 
     if (managedStatusId === FRIGHTENED_STATUS_ID) {
-      return this.#syncFrightenedStatusEffects(effect.parent, { excludeEffectIds: [deletedEffectId] });
+      return this.#syncFrightenedStatusEffects(effect.parent, { automatic: true, excludeEffectIds: [deletedEffectId] });
     }
 
     return false;
+  }
+
+  async reduceDecayingDamage(actor, effectId, amount, expectedMeta = null) {
+    let queues = this._decayingDamageQueues.get(actor);
+    if (!queues) this._decayingDamageQueues.set(actor, queues = new Map());
+    const previous = queues.get(effectId) ?? Promise.resolve();
+    const task = previous.catch(() => {}).then(() => this.#reduceDecayingDamageNow(actor, effectId, amount, expectedMeta));
+    queues.set(effectId, task);
+    try { return await task; }
+    finally { if (queues.get(effectId) === task) queues.delete(effectId); }
+  }
+
+  async #reduceDecayingDamageNow(actor, effectId, amount, expectedMeta) {
+    const effect = actor?.effects?.contents?.find(candidate => getEffectDocumentId(candidate) === effectId
+      && resolveManagedStatusIdFromEffect(candidate, "") === DECAYING_DAMAGE_STATUS_ID);
+    if (!effect || !Number.isSafeInteger(amount) || amount <= 0) throw new Error("Эффект затихающего урона недоступен или неверная величина уменьшения.");
+    if (expectedMeta && JSON.stringify([getEffectStatusValue(effect, MODULE_ID, STATUS_VALUE_FLAG), getEffectStatusValue(effect, MODULE_ID, STATUS_META_FLAG) ?? {}, effect._stats?.modifiedTime ?? null]) !== expectedMeta) throw new Error("Эффект затихающего урона изменился; требуется новая проверка.");
+    const value = Math.max(0, Math.floor(toNumber(getEffectStatusValue(effect, MODULE_ID, STATUS_VALUE_FLAG), 0)) - amount);
+    if (!value) await effect.delete();
+    else await this.#storeStatusMetadata(effect, DECAYING_DAMAGE_STATUS_ID, { value, actor });
+    return value;
   }
 
   async applyDecayingDamage(actorOrId, amount, options = {}) {
@@ -2137,31 +2496,17 @@ export class CombatStatusService {
       return this.clearStatus(actorOrId, "decayingDamage");
     }
 
-    const step = Math.max(0, Math.floor(toNumber(options.step, 0)));
-    const meta = {
-      step: step > 0 ? step : safeAmount,
-      damageType: String(options.damageType ?? "").trim(),
-      sourceActorId: String(options.sourceActorId ?? "").trim()
-    };
+    const meta = normalizeDecayingDamageMeta({
+      step: options.step,
+      damageType: options.damageType,
+      sourceActorId: String(options.sourceActorId ?? "").trim(),
+      sourceActorUuid: String(options.sourceActorUuid ?? "").trim()
+    });
     return this.setStatus(actorOrId, "decayingDamage", {
       active: true,
       value: safeAmount,
       meta
     });
-  }
-
-  async #withActorUpdateLock(actor, task) {
-    if (!(actor instanceof Actor)) {
-      return task();
-    }
-
-    this._internalActorUpdates.add(actor.id);
-    try {
-      return await task();
-    }
-    finally {
-      this._internalActorUpdates.delete(actor.id);
-    }
   }
 
   async syncBloodiedForActor(actor, { forceRemove = false } = {}) {
@@ -2184,7 +2529,7 @@ export class CombatStatusService {
     return true;
   }
 
-  async syncBloodiedForAllActors() {
+  async syncBloodiedForAllActors({ onActorChanged = null } = {}) {
     if (!game.user?.isGM) {
       return {
         scanned: 0,
@@ -2198,6 +2543,7 @@ export class CombatStatusService {
       const didChange = await this.syncBloodiedForActor(actor, { forceRemove: true });
       if (didChange) {
         changed += 1;
+        onActorChanged?.(actor);
       }
     }
 
@@ -2250,84 +2596,38 @@ export class CombatStatusService {
     return true;
   }
 
-  async tickDecayingDamage(actorOrId) {
-    const actor = this.#resolveActor(actorOrId);
-    if (!(actor instanceof Actor)) {
-      return null;
+  async handleMidiRollComplete(workflow) {
+    if (!isActiveGmClient(globalThis.game) || !workflow || typeof workflow !== "object") {
+      return false;
+    }
+    const effectId = decayingDamageEffectIdFromWorkflow(workflow);
+    if (workflow.workflowOptions?.isOverTime !== true || !effectId) {
+      return false;
+    }
+    if (this._processedDecayingDamageWorkflows.has(workflow)) {
+      return false;
+    }
+    this._processedDecayingDamageWorkflows.add(workflow);
+
+    const actors = new Set();
+    for (const target of workflow.targets ?? []) {
+      const actor = target?.actor ?? target?.document?.actor ?? null;
+      if (actor instanceof Actor) actors.add(actor);
     }
 
-    const status = this.getStatus(actor, "decayingDamage");
-    if (!status?.active) {
-      return null;
+    let changed = false;
+    for (const actor of actors) {
+      const effect = actor.effects?.contents?.find((candidate) => (
+        getEffectDocumentId(candidate) === effectId
+        && resolveManagedStatusIdFromEffect(candidate, "") === DECAYING_DAMAGE_STATUS_ID
+      )) ?? null;
+      if (!effect) continue;
+      const meta = getEffectStatusValue(effect, MODULE_ID, STATUS_META_FLAG) ?? {};
+      const step = Math.max(1, Math.floor(toNumber(meta.step, 1)));
+      try { await this.reduceDecayingDamage(actor, effectId, step); }
+      catch (error) { if (!isMissingActiveEffectError(error) && actor.effects?.contents?.includes(effect)) throw error; }
+      changed = true;
     }
-
-    const hp = getActorHpSnapshot(actor);
-    const currentValue = Math.max(0, Math.floor(toNumber(status.value, 0)));
-    if (!hp || currentValue <= 0) {
-      await this.clearStatus(actor, "decayingDamage");
-      return {
-        actorId: actor.id,
-        appliedDamage: 0,
-        remaining: 0
-      };
-    }
-
-    const nextHp = Math.max(0, hp.current - currentValue);
-    await this.#withActorUpdateLock(actor, async () => {
-      await actor.update({
-        "system.attributes.hp.value": nextHp
-      });
-    });
-
-    const configuredStep = Math.max(1, Math.floor(toNumber(status.meta?.step, currentValue)));
-    const remaining = Math.max(0, currentValue - configuredStep);
-    if (remaining <= 0) {
-      await this.clearStatus(actor, "decayingDamage");
-    }
-    else {
-      await this.setStatusValue(actor, "decayingDamage", remaining, {
-        ...(status.meta ?? {}),
-        step: configuredStep
-      });
-    }
-
-    return {
-      actorId: actor.id,
-      appliedDamage: currentValue,
-      remaining
-    };
-  }
-
-  async handleCombatTurnChange(combat, updateData = {}) {
-    if (!game.user?.isGM) {
-      return null;
-    }
-
-    if (!(combat instanceof Combat)) {
-      return null;
-    }
-
-    const hasTurnChange = Object.hasOwn(updateData, "round") || Object.hasOwn(updateData, "turn");
-    if (!hasTurnChange) {
-      return null;
-    }
-
-    const combatKey = combat.id;
-    if (this._turnLocks.has(combatKey)) {
-      return null;
-    }
-
-    this._turnLocks.add(combatKey);
-    try {
-      const currentActor = combat.combatant?.actor ?? null;
-      if (!(currentActor instanceof Actor)) {
-        return null;
-      }
-
-      return this.tickDecayingDamage(currentActor);
-    }
-    finally {
-      this._turnLocks.delete(combatKey);
-    }
+    return changed;
   }
 }

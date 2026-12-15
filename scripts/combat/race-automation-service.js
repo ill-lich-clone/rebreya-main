@@ -1,8 +1,10 @@
+import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js?v=1.6.3";
 import { MODULE_ID } from "../constants.js";
+import { whirlwindEffectTargets, isWhirlwindActivity } from "./whirlwind-attack.js?v=1.5.70";
 import {
   buildGiantTribeAdvancement,
   createAutomationActivity
-} from "../data/races-compendium.js?v=1.4.110-giant-tribe-cache-fixes-2";
+} from "../data/races-compendium.js?v=1.4.330";
 
 const SOCKET_CHANNEL = `module.${MODULE_ID}`;
 const SOCKET_EVENT_RACE_AUTOMATION = "race-automation";
@@ -357,12 +359,7 @@ function racePenaltyEffectMatches(effect, desired) {
     img: cleanText(entry?.img),
     disabled: entry?.disabled === true,
     transfer: entry?.transfer === true,
-    changes: normalizeCollection(entry?.changes).map((change) => ({
-      key: cleanText(change?.key),
-      mode: Number(change?.mode ?? 0),
-      value: cleanText(change?.value),
-      priority: Number(change?.priority ?? 0)
-    })),
+    changes: comparableEffectChanges(entry),
     managed: entry?.flags?.[MODULE_ID]?.raceAbilityPenalty ?? null
   });
   return JSON.stringify(normalized(effect)) === JSON.stringify(normalized(desired));
@@ -496,12 +493,7 @@ function effectComparable(effect) {
     img: cleanText(effect?.img),
     disabled: effect?.disabled === true,
     transfer: effect?.transfer === true,
-    changes: normalizeCollection(effect?.changes).map((change) => ({
-      key: cleanText(change?.key),
-      mode: Number(change?.mode ?? 0),
-      value: cleanText(change?.value),
-      priority: Number(change?.priority ?? 0)
-    })),
+    changes: comparableEffectChanges(effect),
     giantTribe: effect?.flags?.[MODULE_ID]?.giantTribe ?? null
   };
 }
@@ -638,6 +630,8 @@ function speakerForActor(actor) {
 }
 
 function targetListFromWorkflow(workflow) {
+  const whirlwind = whirlwindEffectTargets(workflow);
+  if (whirlwind) return whirlwind;
   const targets = Array.from(workflow?.hitTargets ?? workflow?.targets ?? []);
   if (targets.length) {
     return targets;
@@ -960,13 +954,13 @@ export class RaceAutomationService {
     const [primary, ...duplicates] = managed;
     let changed = false;
     if (!primary) {
-      await item.createEmbeddedDocuments("ActiveEffect", [desired], options);
+      await item.createEmbeddedDocuments("ActiveEffect", [nativeEffectUpdate(desired)], options);
       changed = true;
     }
     else if (!racePenaltyEffectMatches(primary, desired)) {
       await item.updateEmbeddedDocuments("ActiveEffect", [{
         _id: primary.id ?? primary._id,
-        ...desired
+        ...nativeEffectUpdate(desired, primary)
       }], options);
       changed = true;
     }
@@ -1038,7 +1032,7 @@ export class RaceAutomationService {
     if (desired.length > 0) {
       await item.createEmbeddedDocuments(
         "ActiveEffect",
-        foundry.utils.deepClone(desired),
+        desired.map(data => nativeEffectUpdate(foundry.utils.deepClone(data))),
         racePenaltyUpdateOptions()
       );
     }
@@ -1089,7 +1083,8 @@ export class RaceAutomationService {
       await this.#applyDamage(actor, payload.formula, payload.damageType, {
         sourceActor,
         sourceItemUuid: payload.sourceItemUuid,
-        label: payload.label
+        label: payload.label,
+        multiplier: payload.halfDamage === true ? 0.5 : 1
       });
       return true;
     }
@@ -1466,7 +1461,8 @@ export class RaceAutomationService {
     await this.#applyDamage(target, "@prof", defaultDamageTypeFromWorkflow(workflow), {
       sourceActor: actor,
       sourceItemUuid: feature.uuid,
-      label: "Зоркий глаз"
+      label: "Зоркий глаз",
+      multiplier: isWhirlwindActivity(workflow.activity) ? 0.5 : 1
     });
     return true;
   }
@@ -1496,6 +1492,9 @@ export class RaceAutomationService {
     }
 
     const feature = this.#findFeature(actor, "fury-small");
+    const uses = feature?.system?.uses;
+    const maxUses = uses ? await this.#evaluateFormula(uses.max, feature.actor) : 0;
+    if (maxUses && toNumber(uses.spent, 0) >= maxUses) return false;
     const confirmed = await this.#confirm(actor, "Ярость мелкого", `Добавить ${actorProficiency(actor) * 2} урона цели большего размера?`);
     if (!confirmed || !(await this.#consumeFeatureUse(feature))) {
       return false;
@@ -1536,7 +1535,8 @@ export class RaceAutomationService {
     this._turnDamageKeys.add(key);
     await this.#applyDamage(target, "2d6", defaultDamageTypeFromWorkflow(workflow), {
       sourceActor: actor,
-      label: "Внезапность"
+      label: "Внезапность",
+      multiplier: isWhirlwindActivity(workflow.activity) ? 0.5 : 1
     });
     await this.#createEffect(target, activeEffectData("Иммунитет к Внезапности", [{
       key: `${DAMAGE_REDUCTION_FLAG}.surpriseAttackImmunity.${actor.id}`,
@@ -1568,7 +1568,8 @@ export class RaceAutomationService {
     this._turnDamageKeys.add(key);
     await this.#applyDamage(resolveActorFromTarget(hitTargets[0]), "@details.level", "radiant", {
       sourceActor: actor,
-      label: "Небесное откровение"
+      label: "Небесное откровение",
+      multiplier: isWhirlwindActivity(workflow.activity) ? 0.5 : 1
     });
     return true;
   }
@@ -2001,7 +2002,8 @@ export class RaceAutomationService {
         damageType,
         sourceActorUuid: options.sourceActor?.uuid,
         sourceItemUuid: options.sourceItemUuid,
-        label: options.label
+        label: options.label,
+        halfDamage: options.multiplier === 0.5
       });
       return true;
     }
@@ -2014,7 +2016,8 @@ export class RaceAutomationService {
     };
     await actor.applyDamage([damage], {
       sourceActorUuid: options.sourceActor?.uuid,
-      sourceItemUuid: options.sourceItemUuid
+      sourceItemUuid: options.sourceItemUuid,
+      multiplier: options.multiplier === 0.5 ? 0.5 : 1
     });
     await roll.toMessage({
       speaker: speakerForActor(options.sourceActor ?? actor),
@@ -2064,7 +2067,7 @@ export class RaceAutomationService {
 
     const data = foundry.utils.deepClone(effectData);
     delete data._id;
-    await actor.createEmbeddedDocuments("ActiveEffect", [data]);
+    await actor.createEmbeddedDocuments("ActiveEffect", [nativeEffectUpdate(data)]);
     return true;
   }
 

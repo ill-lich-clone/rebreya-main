@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { normalizeLootgenNarrativeCatalog } from "../scripts/data/lootgen-narrative-catalog.js";
 
 import { MODULE_ID } from "../scripts/constants.js";
 
@@ -309,6 +311,7 @@ test("opening GM settings for a marked storage does not perform first-open gener
     moduleApi.storageService.open = async () => { firstOpenCalls += 1; };
     const app = {
       characterTokenUuid: "",
+      prepareOpen({ path, characterTokenUuid }) { this.path = path; this.characterTokenUuid = characterTokenUuid; },
       async render() {},
       requestTokenAnchor() {}
     };
@@ -551,6 +554,9 @@ test("module composition materializes a corpse before allowing marker-guarded GM
   try {
     const { RebreyaMainModule } = await import(`../scripts/main.js?corpse-composition=${Date.now()}`);
     const moduleApi = new RebreyaMainModule();
+    moduleApi.lootgenSourceCatalog.getNarrativeCatalog = async () => normalizeLootgenNarrativeCatalog(
+      JSON.parse(await readFile(new URL("../data/lootgen-narrative-variants.json", import.meta.url), "utf8"))
+    );
     let materializations = 0;
     moduleApi.corpseStorageMaterializer.materialize = async (actualToken) => {
       materializations += 1;
@@ -575,6 +581,7 @@ test("module composition materializes a corpse before allowing marker-guarded GM
     moduleApi.storageOpenSoundService.playForToken = async () => {};
     moduleApi.storageApps.set(`${token.uuid}:configure`, {
       characterTokenUuid: "",
+      prepareOpen({ characterTokenUuid }) { this.characterTokenUuid = characterTokenUuid; },
       async render() {},
       requestTokenAnchor() {}
     });
@@ -587,8 +594,9 @@ test("module composition materializes a corpse before allowing marker-guarded GM
     assert.equal(snapshot.state, "opened");
     assert.deepEqual(snapshot.rows.map((row) => row.sourceId), ["laty"]);
     actor.system.attributes.hp.value = 7;
-    const driftedSnapshot = await moduleApi.getStorageSnapshot(token.uuid);
-    assert.deepEqual(driftedSnapshot.rows.map((row) => row.sourceId), ["laty"]);
+    await assert.rejects(moduleApi.getStorageSnapshot(token.uuid), /не отмечен/u);
+    await assert.rejects(moduleApi.configureStorageToken(token.uuid, {}), /не отмечен/u);
+    actor.system.attributes.hp.value = 0;
     const configured = await moduleApi.configureStorageToken(token.uuid, {
       baseName: "Тело Чемпиона",
       mixGeneratedLoot: true

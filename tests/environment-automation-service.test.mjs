@@ -7,6 +7,40 @@ const {
 } = await import("../scripts/combat/environment-automation-service.js");
 const { registerCombatHooks } = await import("../scripts/combat/hooks.js");
 
+test("firearm misfire hooks precede hit resolution and damage and suppress hit-only followups",async()=>{
+  const previous={game:globalThis.game,Hooks:globalThis.Hooks},listeners=new Map(),calls=[];
+  globalThis.game={};globalThis.Hooks={on(name,fn){const list=listeners.get(name)??[];list.push(fn);listeners.set(name,list);}};
+  try{
+    registerCombatHooks({combatAttackService:{applyMidiFirearmMisfire(_wf,options){calls.push(options?.afterHits?'after':'before');return true;},canRollFirearmDamage(){return false;},refreshFirearmChatActions(root){assert.equal(root.marker,'chat-root');},async resolveWhirlwindHits(){},chooseWhirlwindEffectTarget(){return true;}},attackRollBoostService:{async applyMidiHitsChecked(){throw Error('hit boost must not run on a jam');}}});
+    const workflow={};await listeners.get('midi-qol.preCheckHits')[0](workflow);
+    assert.equal(listeners.get('midi-qol.preDamageRoll')[0](workflow),false);
+    for(const listener of listeners.get('midi-qol.hitsChecked'))await listener(workflow);assert.deepEqual(calls,['before','after']);
+    listeners.get('renderChatLog')[0]({},{marker:'chat-root'});
+  }finally{globalThis.game=previous.game;globalThis.Hooks=previous.Hooks;}
+});
+
+test("reaction lifecycle hooks retry MIDI setup and recover messages after GM presence changes once", async () => {
+  const previousHooks = globalThis.Hooks;
+  const previousGame = globalThis.game;
+  const listeners = new Map();
+  const calls = [];
+  globalThis.game = {};
+  globalThis.Hooks = { on(name, fn) { listeners.set(name, fn); } };
+  try {
+    const api = {
+      reactionQueueService: { async recoverExpiredReactionMessages() { calls.push("recover"); } },
+      midiReactionAdapter: { async initialize() { calls.push("midi"); } }
+    };
+    registerCombatHooks(api);
+    registerCombatHooks(api);
+    assert.equal(typeof listeners.get("midi-qol.midiReady"), "function");
+    await listeners.get("midi-qol.midiReady")();
+    await listeners.get("userConnected")();
+    assert.deepEqual(calls, ["midi", "recover"]);
+  }
+  finally { globalThis.Hooks = previousHooks; globalThis.game = previousGame; }
+});
+
 function createToken(id, x, y, disposition, actor = {}) {
   return {
     id,
@@ -35,6 +69,19 @@ test("Rebreya environment detects a target surrounded by two opposite hostiles",
     tokens: [target, attacker, ally, bystander],
     gridSize: 100
   }).surrounded, true);
+});
+
+test("an already surrounded creature cannot help surround another target", () => {
+  const target = createToken("target", 100, 100, 1);
+  const attacker = createToken("attacker", 0, 100, -1);
+  const ally = createToken("ally", 200, 100, -1, {
+    effects: [{ statuses: new Set(["rebreya-surrounded"]) }]
+  });
+  for (const tokens of [[target, attacker, ally], [ally, attacker, target]]) {
+    assert.equal(computeRebreyaSurrounding({ attackerToken: attacker, targetToken: target, tokens, gridSize: 100 }).surrounded, false);
+  }
+  ally.actor.effects = [];
+  assert.equal(computeRebreyaSurrounding({ attackerToken: attacker, targetToken: target, tokens: [target, attacker, ally], gridSize: 100 }).surrounded, true);
 });
 
 test("Rebreya environment applies surrounded and open-position statuses", async () => {
@@ -305,6 +352,32 @@ test("firearm item sheet repair hook does not rerender item sheets", async () =>
   }
 });
 
+test("firearm pre-update hook normalizes each item without cancelling its update", () => {
+  const previousHooks = globalThis.Hooks;
+  const previousGame = globalThis.game;
+  const listeners = [];
+  const calls = [];
+  globalThis.Hooks = { on(hookName, listener) { listeners.push({ hookName, listener }); } };
+  globalThis.game = {};
+  try {
+    registerCombatHooks({ combatAttackService: {
+      omitUnchangedFirearmPropertyOrder(item, changed) { calls.push({ item, changed }); }
+    } });
+    const preUpdate = listeners.find(entry => entry.hookName === "preUpdateItem")?.listener;
+    assert.equal(typeof preUpdate, "function");
+    const first = { id: "first" }, second = { id: "second" };
+    const firstChange = { system: { proficient: 1 } }, secondChange = { system: { properties: ["two"] } };
+    const sharedOptions = {};
+    assert.equal(preUpdate(first, firstChange, sharedOptions), undefined);
+    assert.equal(preUpdate(second, secondChange, sharedOptions), undefined);
+    assert.deepEqual(calls, [{ item: first, changed: firstChange }, { item: second, changed: secondChange }]);
+    assert.deepEqual(sharedOptions, {});
+  } finally {
+    globalThis.Hooks = previousHooks;
+    globalThis.game = previousGame;
+  }
+});
+
 test("firearm property update hook synchronizes Misfire and Reload without recursing", async () => {
   const previousHooks = globalThis.Hooks;
   const previousGame = globalThis.game;
@@ -404,7 +477,8 @@ test("reaction capability index receives targeted document invalidation hooks", 
     listeners.get("updateActiveEffect")(effect);
     listeners.get("createToken")(tokenDocument);
     listeners.get("deleteToken")(tokenDocument);
-    listeners.get("updateUser")({ id: "owner" });
+    listeners.get("updateUser")({ id: "owner" }, { "flags.rebreya-auto-tycoon.sharedAuthorityLease.expiresAt": 44 });
+    listeners.get("updateUser")({ id: "owner" }, { character: "hero" });
     listeners.get("deleteCombat")({ scene: { id: "scene-1" } });
 
     assert.deepEqual(calls, [

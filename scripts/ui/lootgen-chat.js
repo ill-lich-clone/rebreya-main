@@ -1,4 +1,4 @@
-import { getLootgenContainerSummary, renderLootgenContainerPreview } from "./lootgen-container-preview.js?v=1.4.269";
+import { getLootgenContainerSummary, renderLootgenContainerPreview } from "./lootgen-container-preview.js?v=1.4.396";
 import { MODULE_ID } from "../constants.js";
 
 const COIN_MULTIPLIERS = {
@@ -215,6 +215,7 @@ async function claimLootgenRowToSelf(message, lootId, rowId) {
     return api.claimLootgenChatRowToCharacter(lootId,rowId,actor.uuid);
   }
 
+  if (itemData.flags?.[MODULE_ID]) delete itemData.flags[MODULE_ID].lootgenChat;
   await actor.createEmbeddedDocuments("Item", [itemData], {
     [MODULE_ID]: {
       skipLootgenChatAutoClaim: true
@@ -674,10 +675,6 @@ export function registerLootgenChatHooks(moduleApi) {
     }).catch(error=>globalThis.ui?.notifications?.error(error.message||"Не удалось перенести добычу."));
     return false;
   });
-  Hooks.on("renderChatMessage", (message, html) => {
-    bindLootgenChatMessage(message, html);
-  });
-
   Hooks.on("renderChatMessageHTML", (message, html) => {
     bindLootgenChatMessage(message, html);
   });

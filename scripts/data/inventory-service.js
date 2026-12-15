@@ -1,8 +1,19 @@
-import { ItemInstanceWorkflow, itemInstanceFingerprint } from "../application/item-instance-workflow.js?v=1.4.249-item-instances";
-import { RUNTIME_ITEM_GRAPH_FLAG, captureRuntimeItemGraph, buildRuntimeGraphDocuments, materializeRuntimeItemGraph } from "./runtime-item-graph.js?v=1.4.267-native-schema";
-import { INVENTORY_GRAPH_TRANSFER_KIND, isInventoryGraphItem, transferInventoryGraph } from "../application/inventory-graph-transfer.js?v=1.4.280";
-import { readLootgenPreparedComposition } from "./lootgen-prepared-item.js?v=1.4.268";
-import { ItemInstanceDocuments } from "../infrastructure/foundry/item-instance-documents.js?v=1.4.249-item-instances";
+import { consumeTreatWoundsKitOnce } from "../application/treat-wounds-kit-consumption.js?v=1.4.372";
+import { getAlchemyAspectKind } from "./alchemy-aspects.js";
+import { getRebreyaCraftToolFamily } from "./rebreya-tool-proficiencies.js?v=1.6.29";
+import { preserveItemSourceUuid } from "./item-source-reference.js?v=1.4.377";
+import { getEquipmentSize, isEquipmentSize } from "./equipment-size-rules.js?v=1.4.393";
+import {
+  isInventoryMaterialItemData, readInventoryItemQuantity, readInventoryItemUnitWeight,
+  readInventoryItemUnitPrice, withInventoryItemQuantity, buildInventoryItemQuantityPatch,
+  inventoryMaterialQuantitiesMatch, captureInventoryItemQuantityState, buildInventoryItemQuantityRestorePatch
+} from "./inventory-material-quantity.js?v=1.4.377";
+import { ItemInstanceWorkflow, itemInstanceFingerprint } from "../application/item-instance-workflow.js?v=1.5.105";
+import { planItemInstanceMutation } from "./item-instance-rules.js?v=1.4.379";
+import { RUNTIME_ITEM_GRAPH_FLAG, captureRuntimeItemGraph, buildRuntimeGraphDocuments, materializeRuntimeItemGraph, runtimeItemGraphMatchesSource, deleteRuntimeItemGraph, rollbackRuntimeItemGraph } from "./runtime-item-graph.js?v=1.5.66";
+import { INVENTORY_GRAPH_TRANSFER_KIND, isInventoryGraphItem, transferInventoryGraph, transferInventoryGraphNative } from "../application/inventory-graph-transfer.js?v=1.5.18";
+import { readLootgenPreparedComposition } from "./lootgen-prepared-item.js?v=1.4.396";
+import { ItemInstanceDocuments } from "../infrastructure/foundry/item-instance-documents.js?v=1.5.10";
 import {
   DOWNTIME_ITEM_TYPE,
   ENERGY_BASE_DAYS,
@@ -19,19 +30,20 @@ import {
   GROUP_CONTEXT_ERRORS,
   getGroupMemberActors,
   isManagedPartyGroup,
+  normalizeGroupSupplyCoverage,
   normalizeGroupTransportState,
   resolveGroupMemberActor
-} from "./group-context-service.js";
-import { DurableMutationJournal } from "../application/durable-mutation-journal.js?v=1.4.249-item-instances";
+} from "./group-context-service.js?v=1.5.90";
+import { DurableMutationJournal } from "../application/durable-mutation-journal.js?v=1.6.40";
 import { WorldMutationCoordinator } from "../application/world-mutation-coordinator.js";
 import { finiteNumber as toNumber } from "../shared/foundry-values.js";
-import { buildActorInventoryWeightSnapshot, buildInventoryStorageProfile } from "./inventory-weight.js?v=1.4.237";
-import { buildDurabilitySignature, isDurabilityEligible } from "./durability-rules.js";
+import { buildActorInventoryWeightSnapshot, buildInventoryStorageProfile } from "./inventory-weight.js?v=1.5.94";
+import { buildDurabilitySignature, isDurabilityEligible } from "./durability-rules.js?v=1.4.195-storage-row-broken";
 import {
   getInventoryDismantleBlockReason,
   resolveInventoryDismantleMinimumQuantity,
   resolveInventoryDismantleOutputs
-} from "./inventory-ingress-descriptor.js?v=1.4.268";
+} from "./inventory-ingress-descriptor.js?v=1.4.396";
 import {
   InventoryIngressRuleError,
   findInventoryIngressRuleConflicts,
@@ -39,13 +51,14 @@ import {
   normalizeInventoryIngressRuleState
 } from "./inventory-ingress-rules.js";
 import { applyLootgenRowDurability } from "./lootgen-durability.js?v=1.4.154-corpse-storage-broken-name";
-import { applyLootgenNarrativeVariant, hasLootgenNarrative } from "./lootgen-narrative-catalog.js?v=1.4.317";
-import { formatDurabilityItemName } from "./durability-item-presentation.js?v=1.4.154-broken-item-name";
+import { applyLootgenNarrativeVariant, hasLootgenNarrative } from "./lootgen-narrative-catalog.js?v=1.4.396";
+import { formatDurabilityItemName } from "./durability-item-presentation.js?v=1.4.200-storage-broken-presentation";
 import { isJournalRecordItem } from "./journal-record-item.js?v=1.4.217-journal-record-items";
+import { isImplantItem } from "./implant-service.js?v=1.6.54";
 import {
   buildTransportFuelInventorySnapshot,
   normalizeTransportFuelSelector
-} from "./transport-fuel-item.js";
+} from "./transport-fuel-item.js?v=1.4.377";
 import {
   normalizeTransportFuelConsumption,
   resolveTransportFuelConsumption
@@ -55,6 +68,7 @@ import {
   InventoryFolderStateError,
   createInventoryFolder as createInventoryFolderState,
   deleteInventoryFolder as deleteInventoryFolderState,
+  itemMatchesType,
   moveInventoryFolder as moveInventoryFolderState,
   moveInventoryItemToFolder as moveInventoryItemToFolderState,
   normalizeExpandedFolderIds,
@@ -63,7 +77,7 @@ import {
   selectInventoryFolderItemIds,
   setInventoryFolderColor as setInventoryFolderColorState,
   renameInventoryFolder as renameInventoryFolderState
-} from "./inventory-folder-tree.js?v=1.4.318";
+} from "./inventory-folder-tree.js?v=1.6.1";
 import {
   appendInventoryAcquisitionEntry,
   readInventoryAcquisitionHistory,
@@ -91,6 +105,7 @@ export const INVENTORY_FOLDER_MOVE_COMMAND = "inventory.folder.move";
 export const INVENTORY_FOLDER_DELETE_COMMAND = "inventory.folder.delete";
 export const INVENTORY_FOLDER_BATCH_COMMAND = "inventory.folder.batch";
 export const INVENTORY_ITEM_FOLDER_MOVE_COMMAND = "inventory.item.folder.move";
+export const INVENTORY_ITEM_QUANTITY_COMMAND = "inventory.item.quantity.update";
 export const INVENTORY_INGRESS_RULE_CREATE_COMMAND = "inventory.ingress-rule.create";
 export const INVENTORY_INGRESS_RULE_UPDATE_COMMAND = "inventory.ingress-rule.update";
 export const INVENTORY_INGRESS_RULE_DELETE_COMMAND = "inventory.ingress-rule.delete";
@@ -260,8 +275,37 @@ function normalizeInventoryMutationJournal(value) {
   };
 }
 
-function inventoryQuantitiesMatch(left, right) {
+function retainExpeditionCraftReceipt(record) {
+  if (typeof record.id !== "string" || !record.id.startsWith("expedition-craft:")) return false;
+  const pending = game.actors?.get(record.groupId ?? record.groupActorId)?.getFlag(MODULE_ID,"expeditionCraftPending");
+  return Boolean(pending && (record.id === `${pending.id}:materials` || record.id === `${pending.id}:output`));
+}
+
+function inventoryQuantitiesMatch(left, right, itemData = null) {
+  if (isInventoryMaterialItemData(itemData)) return inventoryMaterialQuantitiesMatch(left, right);
   return Math.abs(toNumber(left, 0) - toNumber(right, 0)) <= 1e-9;
+}
+
+function roundStockQuantity(value) {
+  return Number(Number(value).toFixed(12));
+}
+
+function setInventoryItemQuantityData(itemData, quantity) {
+  Object.assign(itemData, withInventoryItemQuantity(itemData, quantity));
+  return itemData;
+}
+
+function inventoryQuantityStateMatches(itemData, state) {
+  if (!state) return true;
+  const sorted = (_key, value) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value;
+  return JSON.stringify(captureInventoryItemQuantityState(itemData), sorted) === JSON.stringify(state, sorted);
+}
+
+function inventoryReceiptQuantityPatch(itemData, receipt, phase) {
+  const state = receipt[`${phase}QuantityState`];
+  return state ? buildInventoryItemQuantityRestorePatch(state)
+    : buildInventoryItemQuantityPatch(itemData, receipt[`${phase}Quantity`]);
 }
 
 function inventoryAcquisitionHistoriesMatch(left, right) {
@@ -336,12 +380,27 @@ function normalizeCraftResourceRequest(value = {}, { requireProjectId = true } =
     throw new Error("Base raw material ID is required for reservation quantity.");
   }
 
+  const ingredients = (Array.isArray(source.ingredients) ? source.ingredients : []).map(({ materialId, quantity }) => {
+    const sourceId = cleanId(materialId);
+    if (!sourceId) throw new Error("Craft ingredient requires a material ID.");
+    return { materialId: sourceId, quantity: requireCraftQuantity(quantity, "Ingredient quantity") };
+  });
+  const currencyCopper = Number(source.currencyCopper ?? 0);
+  if (!Number.isSafeInteger(currencyCopper) || currencyCopper < 0) throw new Error("Invalid craft currency cost.");
   return {
     projectId,
     predominantMaterialId,
     predominantMaterialLb,
     baseRawMaterialId,
-    baseRawQuantity
+    baseRawQuantity,
+    ...(ingredients.length ? { ingredients } : {}),
+    ...(currencyCopper ? { currencyCopper } : {}),
+    ...(nested.materialAccountingVersion === 2 || source.materialAccountingVersion === 2 ? {
+      materialAccountingVersion: 2,
+      predominantUnitWeightLb: Number(nested.predominantUnitWeightLb ?? source.predominantUnitWeightLb),
+      baseRawUnitWeightLb: Number(nested.baseRawUnitWeightLb ?? source.baseRawUnitWeightLb),
+      ...(source.materialLots ? { materialLots: foundry.utils.deepClone(source.materialLots) } : {})
+    } : {})
   };
 }
 
@@ -360,26 +419,40 @@ function normalizeCraftSpendRequest(projectId, spend = {}) {
   };
 }
 
+function craftMaterialWeight(request, sourceId) {
+  if (sourceId === request.predominantMaterialId) return request.predominantUnitWeightLb;
+  if (sourceId === request.baseRawMaterialId) return request.baseRawUnitWeightLb;
+  return null;
+}
+
 function collectCraftMaterialResources(request) {
+  if (request.materialAccountingVersion === 2) {
+    for (const [amount, weight] of [[request.predominantMaterialLb, request.predominantUnitWeightLb], [request.baseRawQuantity, request.baseRawUnitWeightLb]]) {
+      if (amount > 0 && (!(weight > 0) || !Number.isFinite(weight))) throw new Error("Craft material unit weight must be positive and pinned.");
+    }
+  }
   const resourcesBySourceId = new Map();
   const resources = [
     {
       resource: "predominant",
       sourceId: request.predominantMaterialId,
-      quantity: request.predominantMaterialLb
+      quantity: request.materialAccountingVersion === 2 ? roundStockQuantity(request.predominantMaterialLb / request.predominantUnitWeightLb) : request.predominantMaterialLb
     },
     {
       resource: "baseRaw",
       sourceId: request.baseRawMaterialId,
       quantity: request.baseRawQuantity
-    }
+    },
+    ...(request.ingredients ?? []).map((entry) => ({
+      resource: "ingredient", sourceId: entry.materialId, quantity: entry.quantity
+    }))
   ].filter((entry) => entry.quantity > 0);
 
   for (const resource of resources) {
     const component = foundry.utils.deepClone(resource);
     const existing = resourcesBySourceId.get(resource.sourceId);
     if (existing) {
-      existing.quantity = roundCraftQuantity(existing.quantity + resource.quantity);
+      existing.quantity = roundStockQuantity(existing.quantity + resource.quantity);
       existing.components.push(component);
       continue;
     }
@@ -392,28 +465,28 @@ function collectCraftMaterialResources(request) {
 }
 
 function takeCraftMaterialComponents(pendingComponents, quantity) {
-  let remaining = roundCraftQuantity(quantity);
+  let remaining = roundStockQuantity(quantity);
   const allocated = [];
   for (const component of pendingComponents) {
-    if (remaining <= 1e-9) {
+    if (remaining <= 0) {
       break;
     }
-    const available = roundCraftQuantity(component.quantity);
+    const available = roundStockQuantity(component.quantity);
     if (available <= 0) {
       continue;
     }
-    const taken = roundCraftQuantity(Math.min(available, remaining));
+    const taken = roundStockQuantity(Math.min(available, remaining));
     allocated.push({ ...foundry.utils.deepClone(component), quantity: taken });
-    component.quantity = roundCraftQuantity(available - taken);
-    remaining = roundCraftQuantity(remaining - taken);
+    component.quantity = roundStockQuantity(available - taken);
+    remaining = roundStockQuantity(remaining - taken);
   }
-  if (remaining > 1e-9) {
+  if (remaining > 0) {
     throw new Error("Craft material components do not match their total quantity.");
   }
   return allocated;
 }
 
-function normalizeCraftOutputs(outputs) {
+function normalizeCraftOutputs(outputs, allowMagic) {
   if (!Array.isArray(outputs) || outputs.length === 0) {
     throw new Error("Craft outputs are required.");
   }
@@ -421,7 +494,7 @@ function normalizeCraftOutputs(outputs) {
     const sourceType = normalizeInventorySourceType(output?.sourceType ?? "gear");
     const sourceId = cleanId(output?.sourceId ?? output?.gearId ?? output?.id);
     const quantity = Number(output?.quantity ?? 1);
-    if (sourceType !== "gear") {
+    if (sourceType !== "gear" && !(allowMagic && sourceType === "magicItem")) {
       throw new Error("Magic and non-gear craft outputs are not supported.");
     }
     if (!sourceId) {
@@ -431,10 +504,13 @@ function normalizeCraftOutputs(outputs) {
       throw new Error("Craft output quantity must be a positive integer.");
     }
     return {
-      sourceType: "gear",
+      sourceType,
       sourceId,
       quantity,
-      sourceDocumentId: cleanId(output?.sourceDocumentId ?? output?.gearDocumentId)
+      sourceDocumentId: cleanId(output?.sourceDocumentId ?? output?.gearDocumentId),
+      ...(sourceType === "gear" && output.materialId ? {
+        materialId:cleanId(output.materialId), materialName:String(output.materialName ?? "")
+      } : {})
     };
   });
 }
@@ -582,6 +658,16 @@ function durabilityTransferSignature(item) {
     : "uninitialized";
 }
 
+function equipmentSizeProfilesMatch(sourceData, acceptedData) {
+  if (getEquipmentSize(sourceData) !== getEquipmentSize(acceptedData)) return false;
+  const left = sourceData.flags?.[MODULE_ID]?.equipmentSize, right = acceptedData.flags?.[MODULE_ID]?.equipmentSize;
+  if (!left && !right) return true;
+  if (left?.reference && right?.reference && itemInstanceFingerprint(left.reference) !== itemInstanceFingerprint(right.reference)) return false;
+  const profile = data => ({ base: data.flags?.[MODULE_ID]?.versatileBaseDamageOriginal ?? data.system?.damage?.base,
+    versatile: data.system?.damage?.versatile, weight: data.system?.weight, price: data.system?.price });
+  return itemInstanceFingerprint(profile(sourceData)) === itemInstanceFingerprint(profile(acceptedData));
+}
+
 export function itemsCanRepresentSameTransfer(sourceItem, acceptedItem) {
   if (!sourceItem || !acceptedItem) {
     return false;
@@ -600,12 +686,16 @@ export function itemsCanRepresentSameTransfer(sourceItem, acceptedItem) {
     : sourceData.type === acceptedData.type
       && normalizeText(sourceData.name) === normalizeText(acceptedData.name);
   return Boolean(sameSource)
+    && equipmentSizeProfilesMatch(sourceData, acceptedData)
     && durabilityTransferSignature(sourceItem) === durabilityTransferSignature(acceptedItem);
 }
 
 function inventoryStackIdentity(item) {
   const itemData = item?.toObject?.() ?? item;
   const flags = itemData?.flags?.[MODULE_ID] ?? {};
+  const aspect = getAlchemyAspectKind(itemData);
+  if (aspect) return `alchemy-aspect:${aspect}`;
+  if (isInventoryMaterialItemData(itemData)) return `material:${cleanId(flags.materialId ?? flags.sourceId)}`;
   const identities = [
     ["gear", flags.gearId],
     ["material", flags.materialId],
@@ -618,13 +708,26 @@ function inventoryStackIdentity(item) {
 
 function itemsCanMergeInInventory(sourceItem, acceptedItem) {
   if (hasLootgenNarrative(sourceItem) || hasLootgenNarrative(acceptedItem)) return false;
+  const sourceCraft = sourceItem?.flags?.[MODULE_ID]?.alchemyCraft;
+  const acceptedCraft = acceptedItem?.flags?.[MODULE_ID]?.alchemyCraft;
+  if (sourceCraft || acceptedCraft || sourceItem?.flags?.[MODULE_ID]?.alchemyAspectCredit
+    || acceptedItem?.flags?.[MODULE_ID]?.alchemyAspectCredit) return false;
   const sourceIdentity = inventoryStackIdentity(sourceItem);
   const acceptedIdentity = inventoryStackIdentity(acceptedItem);
+  const materialPrice = item => {
+    const price = readInventoryItemUnitPrice(item?.toObject?.() ?? item);
+    return Number((price.value * (CURRENCY_MULTIPLIERS[price.denomination] ?? 100)).toFixed(12));
+  };
   const sameStack = sourceIdentity || acceptedIdentity
     ? Boolean(sourceIdentity && acceptedIdentity && sourceIdentity === acceptedIdentity)
     : itemsCanRepresentSameTransfer(sourceItem, acceptedItem);
   return sameStack
-    && durabilityTransferSignature(sourceItem) === durabilityTransferSignature(acceptedItem);
+    && equipmentSizeProfilesMatch(sourceItem?.toObject?.() ?? sourceItem, acceptedItem?.toObject?.() ?? acceptedItem)
+    && durabilityTransferSignature(sourceItem) === durabilityTransferSignature(acceptedItem)
+    && (!isInventoryMaterialItemData(sourceItem?.toObject?.() ?? sourceItem)
+      || (isInventoryMaterialItemData(acceptedItem?.toObject?.() ?? acceptedItem)
+        && readInventoryItemUnitWeight(sourceItem?.toObject?.() ?? sourceItem) === readInventoryItemUnitWeight(acceptedItem?.toObject?.() ?? acceptedItem)
+        && materialPrice(sourceItem) === materialPrice(acceptedItem)));
 }
 
 export function captureInventoryTransferIdentity(item) {
@@ -633,15 +736,17 @@ export function captureInventoryTransferIdentity(item) {
   }
   const itemData = item?.toObject?.() ?? item;
   const flags = itemData?.flags?.[MODULE_ID] ?? {};
-  const sourceType = cleanId(flags.sourceType);
-  const sourceId = cleanId(flags.sourceId);
+  const aspect = getAlchemyAspectKind(itemData);
+  const sourceType = aspect ? "alchemyAspect" : cleanId(flags.sourceType);
+  const sourceId = aspect ? `alchemy-aspect-${aspect}` : cleanId(flags.sourceId);
   const hasManagedIdentity = Boolean(sourceType && sourceId);
   return {
     sourceType: hasManagedIdentity ? sourceType : "",
     sourceId: hasManagedIdentity ? sourceId : "",
     itemType: hasManagedIdentity ? "" : cleanId(itemData?.type),
     normalizedName: hasManagedIdentity ? "" : normalizeText(itemData?.name),
-    durability: durabilityTransferSignature(item)
+    durability: durabilityTransferSignature(item),
+    ...(getEquipmentSize(itemData)!=="med"?{equipmentSize:getEquipmentSize(itemData)}:{})
   };
 }
 
@@ -654,8 +759,10 @@ function normalizeInventoryTransferIdentity(value) {
     sourceId: cleanId(value.sourceId),
     itemType: cleanId(value.itemType),
     normalizedName: normalizeText(value.normalizedName),
-    durability: cleanId(value.durability)
+    durability: cleanId(value.durability),
+    ...(value.equipmentSize && value.equipmentSize!=="med"?{equipmentSize:value.equipmentSize}:{})
   };
+  if (value.equipmentSize !== undefined && !isEquipmentSize(value.equipmentSize)) return null;
   const hasManagedIdentity = Boolean(identity.sourceType && identity.sourceId);
   const hasFallbackIdentity = Boolean(identity.itemType && identity.normalizedName);
   if (hasManagedIdentity === hasFallbackIdentity) {
@@ -674,6 +781,7 @@ function normalizeInventoryTransferIdentity(value) {
 
 export function inventoryTransferIdentityMatches(item, expectedIdentity) {
   const actualIdentity = captureInventoryTransferIdentity(item);
+  if (actualIdentity && !expectedIdentity?.materialUnit) delete actualIdentity.materialUnit;
   const normalizedExpected = normalizeInventoryTransferIdentity(expectedIdentity);
   return Boolean(actualIdentity && normalizedExpected)
     && JSON.stringify(actualIdentity) === JSON.stringify(normalizedExpected);
@@ -681,9 +789,9 @@ export function inventoryTransferIdentityMatches(item, expectedIdentity) {
 
 function normalizeInventoryTransferTargetReceipt(value, targetItemUuid, expectedQuantity) {
   const safeTargetItemUuid = cleanId(targetItemUuid);
-  const beforeQuantity = roundNumber(value?.beforeQuantity, 2);
-  const afterQuantity = roundNumber(value?.afterQuantity, 2);
-  const delta = roundNumber(value?.delta, 2);
+  const beforeQuantity = roundStockQuantity(value?.beforeQuantity);
+  const afterQuantity = roundStockQuantity(value?.afterQuantity);
+  const delta = roundStockQuantity(value?.delta);
   if (!value
     || typeof value.created !== "boolean"
     || typeof value.beforeQuantity !== "number"
@@ -1335,7 +1443,7 @@ function buildEmptyTransportSnapshot({ warning = "", canManage = false } = {}) {
 }
 
 function getRawQuantity(itemData) {
-  return Math.max(0, toNumber(foundry.utils.getProperty(itemData, "system.quantity"), 1));
+  return readInventoryItemQuantity(itemData);
 }
 
 function buildTransportFuelSnapshot(activeVehicle, groupActor) {
@@ -1406,6 +1514,7 @@ function buildTransportFuelSnapshot(activeVehicle, groupActor) {
 }
 
 function getItemWeight(itemData) {
+  if (isInventoryMaterialItemData(itemData)) return readInventoryItemUnitWeight(itemData);
   return Math.max(0, toNumber(foundry.utils.getProperty(itemData, "system.weight.value"), 0));
 }
 
@@ -1580,10 +1689,16 @@ function isMagicalInventoryItem(itemData) {
 
 export function resolveInventorySaleQuote(itemData, quantity = 1) {
   const currentQuantity = getRawQuantity(itemData);
+  const material = isInventoryMaterialItemData(itemData);
   const sellQuantity = currentQuantity > 0
-    ? Math.max(0.01, Math.min(currentQuantity, roundNumber(toNumber(quantity, 1), 2)))
+    ? material ? Math.min(currentQuantity, Math.max(0, roundStockQuantity(toNumber(quantity, 1))))
+      : Math.max(0.01, Math.min(currentQuantity, roundNumber(toNumber(quantity, 1), 2)))
     : 0;
-  const unitCopper = priceToCopper(foundry.utils.getProperty(itemData, "system.price") ?? {});
+  const unitCopper = priceToCopper(readInventoryItemUnitPrice(itemData));
+  if (itemData?.flags?.[MODULE_ID]?.alchemyCraft?.pending) {
+    return { eligible: false, code: "alchemy-pending", message: "Выдача зелья ещё подтверждается.",
+      quantity: sellQuantity, unitCopper, multiplier: 0, gainedCopper: 0 };
+  }
   if (isMagicalInventoryItem(itemData)) {
     return {
       eligible: false,
@@ -1707,8 +1822,8 @@ function clampEnergyCurrent(memberState, actorDocument = null) {
   };
 }
 
-function sanitizeEmbeddedItemData(itemData) {
-  const source = foundry.utils.deepClone(itemData);
+function sanitizeEmbeddedItemData(itemData, { sourceUuid = "" } = {}) {
+  const source = sourceUuid ? preserveItemSourceUuid(itemData, { sourceUuid }) : foundry.utils.deepClone(itemData);
   delete source._id;
   delete source.folder;
   delete source.sort;
@@ -1768,7 +1883,7 @@ function buildLegacyInventorySourceMergeGroups(actor) {
   const groups = new Map();
   for (const sourceItem of actor?.items?.contents ?? []) {
     const sourceItemData = sanitizeEmbeddedItemData(sourceItem.toObject?.() ?? sourceItem);
-    const quantity = roundNumber(getRawQuantity(sourceItemData), 2);
+    const quantity = isInventoryMaterialItemData(sourceItemData) ? roundStockQuantity(getRawQuantity(sourceItemData)) : roundNumber(getRawQuantity(sourceItemData), 2);
     if (quantity <= 0) {
       continue;
     }
@@ -1776,7 +1891,8 @@ function buildLegacyInventorySourceMergeGroups(actor) {
     const key = getLegacyInventoryMergeKey(sourceItemData);
     const existing = groups.get(key);
     if (existing) {
-      existing.quantity = roundNumber(existing.quantity + quantity, 2);
+      if (isInventoryMaterialItemData(sourceItemData) && !itemsCanMergeInInventory(existing.itemData, sourceItemData)) throw new Error("Материалы с разным весом или ценой единицы требуют отдельного переноса.");
+      existing.quantity = isInventoryMaterialItemData(sourceItemData) ? roundStockQuantity(existing.quantity + quantity) : roundNumber(existing.quantity + quantity, 2);
       continue;
     }
 
@@ -1905,6 +2021,11 @@ function buildSupplyItemData(resourceKey, quantity) {
 }
 
 export class InventoryService {
+  #catalogNameIndexes = new WeakMap();
+
+  async consumeTreatWoundsKitOnce(payload, context) {
+    return consumeTreatWoundsKitOnce(this, payload, context, { adapter: this.moduleApi.treatWoundsAdapter });
+  }
   constructor(moduleApi) {
     this.moduleApi = moduleApi;
     this.lastGroupContextError = "";
@@ -1912,7 +2033,8 @@ export class InventoryService {
     this.mutationJournal = new DurableMutationJournal({
       readState: () => game.settings.get(MODULE_ID, SETTINGS_KEYS.INVENTORY_MUTATION_JOURNAL),
       writeState: (state) => game.settings.set(MODULE_ID, SETTINGS_KEYS.INVENTORY_MUTATION_JOURNAL, state),
-      normalizeState: normalizeInventoryMutationJournal
+      normalizeState: normalizeInventoryMutationJournal,
+      retainTerminal: retainExpeditionCraftReceipt
     });
     this.simpleMutationFingerprints = new Map();
     this.simpleIngressExecutions = new Map();
@@ -1992,6 +2114,14 @@ export class InventoryService {
     return context?.groupState && typeof context.groupState === "object"
       ? context.groupState
       : null;
+  }
+
+  #getSupplyCoverage(state, inventoryActor) {
+    const scoped = this.#getNativeGroupState(inventoryActor)?.supplyCoverage;
+    return {
+      coverFoodExpenses: scoped?.coverFoodExpenses ?? state.coverFoodExpenses,
+      coverWaterExpenses: scoped?.coverWaterExpenses ?? state.coverWaterExpenses
+    };
   }
 
   canManagePartyInventory(actor = null) {
@@ -2088,10 +2218,15 @@ export class InventoryService {
         this.#inventoryReconciliationError("Craft execution group actor does not match the captured group.")
       );
     }
+    const destinationId = cleanId(source.destinationId);
+    const destination = !destinationId || destinationId === actor.id ? actor
+      : resolved.memberActorIds?.includes(destinationId) ? game.actors?.get?.(destinationId) : null;
+    if (!destination) throw this.#inventoryReconciliationError("Craft destination is unavailable.");
     const execution = Object.freeze({
       groupId,
-      actorId: cleanId(actor.id),
-      actor,
+      groupActorId: cleanId(actor.id),
+      actorId: cleanId(destination.id),
+      actor: destination,
       guards: Object.freeze(guards)
     });
     this.#assertCraftExecutionContext(execution);
@@ -2104,7 +2239,8 @@ export class InventoryService {
       for (const guard of execution.guards) guard();
       const resolved = this.moduleApi.groupContextService.resolveForGroup(execution.groupId);
       if (cleanId(resolved?.groupId ?? resolved?.groupActor?.id) !== execution.groupId
-        || cleanId(resolved?.groupActor?.id) !== execution.actorId) {
+        || cleanId(resolved?.groupActor?.id) !== execution.groupActorId
+        || (execution.actorId !== execution.groupActorId && !resolved.memberActorIds?.includes(execution.actorId))) {
         throw this.#inventoryReconciliationError("Craft execution group changed during mutation.");
       }
     }
@@ -2211,19 +2347,22 @@ export class InventoryService {
   }
 
   async #depleteInventoryItem(item, quantity) {
-    const currentQuantity = getRawQuantity(item.toObject());
+    const itemData = item.toObject();
+    const currentQuantity = getRawQuantity(itemData);
     if (currentQuantity <= 0) {
       throw new Error("Inventory item quantity must be greater than zero before depletion.");
     }
-    const safeQuantity = Math.max(0.01, Math.min(currentQuantity, roundNumber(toNumber(quantity, 1), 2)));
-    const nextQuantity = roundNumber(currentQuantity - safeQuantity, 2);
+    const material = isInventoryMaterialItemData(itemData);
+    const safeQuantity = material ? Math.min(currentQuantity, roundStockQuantity(toNumber(quantity, 1)))
+      : Math.max(0.01, Math.min(currentQuantity, roundNumber(toNumber(quantity, 1), 2)));
+    if (safeQuantity <= 0) throw new Error("Inventory depletion quantity must be positive.");
+    const nextQuantity = material ? roundStockQuantity(currentQuantity - safeQuantity)
+      : roundNumber(currentQuantity - safeQuantity, 2);
     if (nextQuantity <= 0) {
       await item.delete();
     }
     else {
-      await item.update({
-        "system.quantity": nextQuantity
-      });
+      await item.update(buildInventoryItemQuantityPatch(itemData, nextQuantity));
     }
 
     return safeQuantity;
@@ -2346,8 +2485,8 @@ export class InventoryService {
     const quantity = getRawQuantity(item.toObject());
     return {
       item,
-      applied: inventoryQuantitiesMatch(quantity, receipt.afterQuantity),
-      before: inventoryQuantitiesMatch(quantity, receipt.beforeQuantity)
+      applied: inventoryQuantitiesMatch(quantity, receipt.afterQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.afterQuantityState),
+      before: inventoryQuantitiesMatch(quantity, receipt.beforeQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.beforeQuantityState)
     };
   }
 
@@ -2408,27 +2547,30 @@ export class InventoryService {
     const receipts = [];
     const receiptByItemId = new Map();
     for (const resource of collectCraftMaterialResources(request)) {
-      const items = this.#findMaterialInventoryItems(actor, resource.sourceId);
+      const unitWeight = craftMaterialWeight(request, resource.sourceId);
+      const pinned = request.materialAccountingVersion === 2 && unitWeight > 0;
+      const items = this.#findMaterialInventoryItems(actor, resource.sourceId)
+        .filter((item) => !pinned || readInventoryItemUnitWeight(item.toObject()) === unitWeight);
       if (!items.length) {
-        throw new Error(`Craft material '${resource.sourceId}' was not found in party inventory.`);
+        throw Object.assign(new Error(`Craft material '${resource.sourceId}' was not found in party inventory.`),{code:"craft-stock-shortage"});
       }
-      let remaining = roundCraftQuantity(resource.quantity);
+      let remaining = roundStockQuantity(resource.quantity);
       const pendingComponents = resource.components.map((component) => foundry.utils.deepClone(component));
       for (const item of items) {
-        if (remaining <= 1e-9) {
+        if (remaining <= 0) {
           break;
         }
         const existing = receiptByItemId.get(item.id);
         const beforeQuantity = existing?.afterQuantity
-          ?? roundCraftQuantity(getRawQuantity(item.toObject()));
-        const quantity = roundCraftQuantity(Math.min(beforeQuantity, remaining));
+          ?? roundStockQuantity(getRawQuantity(item.toObject()));
+        const quantity = roundStockQuantity(Math.min(beforeQuantity, remaining));
         if (quantity <= 0) {
           continue;
         }
-        const afterQuantity = roundCraftQuantity(beforeQuantity - quantity);
+        const afterQuantity = roundStockQuantity(beforeQuantity - quantity);
         const components = takeCraftMaterialComponents(pendingComponents, quantity);
         if (existing) {
-          existing.quantity = roundCraftQuantity(existing.quantity + quantity);
+          existing.quantity = roundStockQuantity(existing.quantity + quantity);
           existing.delta = existing.quantity;
           existing.afterQuantity = afterQuantity;
           existing.components.push(...components);
@@ -2443,18 +2585,46 @@ export class InventoryService {
             itemUuid: cleanId(item.uuid),
             beforeQuantity,
             afterQuantity,
-            delta: quantity
+            delta: quantity,
+            ...(request.materialAccountingVersion === 2 ? { itemData: item.toObject(), materialAccountingVersion: 2, beforeQuantityState: captureInventoryItemQuantityState(item.toObject()), afterQuantityState: captureInventoryItemQuantityState(withInventoryItemQuantity(item.toObject(), afterQuantity)) } : {})
           };
           receipts.push(receipt);
           receiptByItemId.set(item.id, receipt);
         }
-        remaining = roundCraftQuantity(remaining - quantity);
+        remaining = roundStockQuantity(remaining - quantity);
       }
-      if (remaining > 1e-9) {
-        throw new Error(`Not enough craft material '${resource.sourceId}' in party inventory.`);
+      if (remaining > 0) {
+        throw Object.assign(new Error(`Not enough craft material '${resource.sourceId}' in party inventory.`),{code:"craft-stock-shortage"});
       }
     }
+    if (request.currencyCopper) receipts.push(this.#craftCurrencyReceipt(actor, -request.currencyCopper));
     return receipts;
+  }
+
+  #craftCurrencyReceipt(actor, delta) {
+    const beforeCopper = actorCurrencyToCopper(actor);
+    const afterCopper = beforeCopper + delta;
+    if (!Number.isSafeInteger(afterCopper) || afterCopper < 0) throw new Error("Недостаточно монет для крафта.");
+    return {
+      sourceType: "currency", beforeCopper, afterCopper,
+      before: buildCurrencySnapshot(actor), after: copperToCurrency(afterCopper)
+    };
+  }
+
+  async #applyCraftCurrencyReceipt(actor, receipt, execution, reverse = false) {
+    const before = reverse ? receipt.afterCopper : receipt.beforeCopper;
+    const after = reverse ? receipt.beforeCopper : receipt.afterCopper;
+    const observed = actorCurrencyToCopper(actor);
+    if (observed === after) return null;
+    if (observed !== before) throw this.#inventoryReconciliationError("Craft currency changed outside the prepared receipt.");
+    try {
+      await this.#awaitCraftExecution(execution, () => actor.update(buildCurrencyUpdatePatch(reverse ? receipt.before : receipt.after)));
+    }
+    catch (error) {
+      if (this.#isCraftExecutionContextError(error) || actorCurrencyToCopper(actor) !== after) throw error;
+    }
+    if (actorCurrencyToCopper(actor) !== after) throw this.#inventoryReconciliationError("Craft currency update was not observed.");
+    return null;
   }
 
   #craftReceiptItem(actor, receipt) {
@@ -2463,18 +2633,18 @@ export class InventoryService {
       ?? null;
   }
 
-  async #updateCraftItemQuantity(item, quantity, execution) {
+  async #updateCraftItemQuantity(item, quantity, execution, state = null) {
     try {
       await this.#awaitCraftExecution(
         execution,
-        () => item.update({ "system.quantity": roundCraftQuantity(quantity) })
+        () => item.update(state ? buildInventoryItemQuantityRestorePatch(state) : buildInventoryItemQuantityPatch(item.toObject(), roundStockQuantity(quantity)))
       );
     }
     catch (error) {
       if (this.#isCraftExecutionContextError(error)) {
         throw error;
       }
-      if (!inventoryQuantitiesMatch(getRawQuantity(item.toObject()), quantity)) {
+      if (!inventoryQuantitiesMatch(getRawQuantity(item.toObject()), quantity, item.toObject())) {
         throw error;
       }
     }
@@ -2482,19 +2652,20 @@ export class InventoryService {
 
   async #applyCraftDebitReceipt(actor, receipt, execution) {
     this.#assertCraftExecutionContext(execution);
+    if (receipt.sourceType === "currency") return this.#applyCraftCurrencyReceipt(actor, receipt, execution);
     const item = this.#craftReceiptItem(actor, receipt);
     if (!item) {
       throw this.#inventoryReconciliationError("Craft reservation source item disappeared.");
     }
     const currentQuantity = getRawQuantity(item.toObject());
-    if (inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity)) {
+    if ((inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.afterQuantityState))) {
       return null;
     }
-    if (!inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity)) {
+    if (!(inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.beforeQuantityState))) {
       throw this.#inventoryReconciliationError("Craft reservation source quantity changed before debit.");
     }
-    await this.#updateCraftItemQuantity(item, receipt.afterQuantity, execution);
-    if (!inventoryQuantitiesMatch(getRawQuantity(item.toObject()), receipt.afterQuantity)) {
+    await this.#updateCraftItemQuantity(item, receipt.afterQuantity, execution, receipt.afterQuantityState);
+    if (!(inventoryQuantitiesMatch(getRawQuantity(item.toObject()), receipt.afterQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.afterQuantityState))) {
       throw this.#inventoryReconciliationError("Craft reservation debit was not observed.");
     }
     return null;
@@ -2502,19 +2673,20 @@ export class InventoryService {
 
   async #compensateCraftDebitReceipt(actor, receipt, execution) {
     this.#assertCraftExecutionContext(execution);
+    if (receipt.sourceType === "currency") return this.#applyCraftCurrencyReceipt(actor, receipt, execution, true);
     const item = this.#craftReceiptItem(actor, receipt);
     if (!item) {
       throw this.#inventoryReconciliationError("Craft reservation source item disappeared before compensation.");
     }
     const currentQuantity = getRawQuantity(item.toObject());
-    if (inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity)) {
+    if ((inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.beforeQuantityState))) {
       return;
     }
-    if (!inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity)) {
+    if (!(inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.afterQuantityState))) {
       throw this.#inventoryReconciliationError("Craft reservation source changed before compensation.");
     }
-    await this.#updateCraftItemQuantity(item, receipt.beforeQuantity, execution);
-    if (!inventoryQuantitiesMatch(getRawQuantity(item.toObject()), receipt.beforeQuantity)) {
+    await this.#updateCraftItemQuantity(item, receipt.beforeQuantity, execution, receipt.beforeQuantityState);
+    if (!(inventoryQuantitiesMatch(getRawQuantity(item.toObject()), receipt.beforeQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.beforeQuantityState))) {
       throw this.#inventoryReconciliationError("Craft reservation compensation was not observed.");
     }
   }
@@ -2532,31 +2704,43 @@ export class InventoryService {
     const receipts = [];
     const receiptByTarget = new Map();
 
-    for (const resource of collectCraftMaterialResources(request)) {
-      const item = this.#findMaterialInventoryItem(actor, resource.sourceId);
-      const targetKey = item ? `item:${item.id}` : `source:${resource.sourceId}`;
+    const resources = request.materialAccountingVersion === 2 && request.materialLots ? request.materialLots : collectCraftMaterialResources(request);
+    if (request.materialLots) {
+      const expected = collectCraftMaterialResources(request);
+      for (const resource of expected) {
+        const total = roundStockQuantity(resources.filter(lot => lot.sourceId === resource.sourceId).reduce((sum, lot) => sum + lot.quantity, 0));
+        if (!inventoryMaterialQuantitiesMatch(total, resource.quantity)) throw new Error("Craft refund lots do not match the unspent reservation.");
+      }
+      if (resources.some(lot => !expected.some(resource => resource.sourceId === lot.sourceId) || !isInventoryMaterialItemData(lot.itemData) || !(lot.quantity > 0))) throw new Error("Invalid craft refund lot.");
+    }
+    for (const resource of resources) {
+      const originalItem = resource.itemData ? this.#craftReceiptItem(actor, resource) : null;
+      const item = resource.itemData ? (originalItem && itemsCanMergeInInventory(originalItem, resource.itemData) ? originalItem : this.#findInventoryMergeCandidate(actor, resource.itemData)) : this.#findMaterialInventoryItem(actor, resource.sourceId);
+      const targetKey = item ? `item:${item.id}` : `source:${resource.sourceId}:${resource.itemId ?? ""}`;
       const existing = receiptByTarget.get(targetKey);
       if (existing) {
-        existing.quantity = roundCraftQuantity(existing.quantity + resource.quantity);
+        existing.quantity = roundStockQuantity(existing.quantity + resource.quantity);
         existing.delta = existing.quantity;
-        existing.afterQuantity = roundCraftQuantity(existing.beforeQuantity + existing.quantity);
-        existing.components.push(...resource.components);
+        existing.afterQuantity = roundStockQuantity(existing.beforeQuantity + existing.quantity);
+        existing.components ??= [];
+        existing.components.push(...(resource.components ?? []));
+        if (existing.afterQuantityState) existing.afterQuantityState = captureInventoryItemQuantityState(withInventoryItemQuantity(item?.toObject() ?? existing.itemData, existing.afterQuantity));
         if (existing.itemData) {
-          foundry.utils.setProperty(existing.itemData, "system.quantity", existing.afterQuantity);
+          setInventoryItemQuantityData(existing.itemData, existing.afterQuantity);
         }
         continue;
       }
 
-      const beforeQuantity = item ? roundCraftQuantity(getRawQuantity(item.toObject())) : 0;
-      const afterQuantity = roundCraftQuantity(beforeQuantity + resource.quantity);
+      const beforeQuantity = item ? roundStockQuantity(getRawQuantity(item.toObject())) : 0;
+      const afterQuantity = roundStockQuantity(beforeQuantity + resource.quantity);
       let itemData = null;
       if (!item) {
         const receiptIndex = receipts.length;
-        itemData = await this.#awaitCraftExecution(
+        itemData = resource.itemData ? sanitizeEmbeddedItemData(resource.itemData) : await this.#awaitCraftExecution(
           execution,
           () => this.buildModelItemData("material", resource.sourceId, resource.quantity)
         );
-        foundry.utils.setProperty(itemData, "system.quantity", afterQuantity);
+        setInventoryItemQuantityData(itemData, afterQuantity);
         foundry.utils.setProperty(itemData, `flags.${MODULE_ID}.${INVENTORY_MUTATION_FLAG}`, {
           id: mutationId,
           kind: "craft-release",
@@ -2572,16 +2756,19 @@ export class InventoryService {
         itemData,
         beforeQuantity,
         afterQuantity,
-        delta: resource.quantity
+        delta: resource.quantity,
+        ...(request.materialAccountingVersion === 2 ? { beforeQuantityState: item ? captureInventoryItemQuantityState(item.toObject()) : null, afterQuantityState: captureInventoryItemQuantityState(withInventoryItemQuantity(item?.toObject() ?? itemData, afterQuantity)) } : {})
       };
       receipts.push(receipt);
       receiptByTarget.set(targetKey, receipt);
     }
+    if (request.currencyCopper) receipts.push(this.#craftCurrencyReceipt(actor, request.currencyCopper));
     return receipts;
   }
 
   async #applyCraftCreditReceipt(actor, mutationId, receipt, receiptIndex, execution) {
     this.#assertCraftExecutionContext(execution);
+    if (receipt.sourceType === "currency") return this.#applyCraftCurrencyReceipt(actor, receipt, execution);
     let item = receipt.created
       ? this.#findCraftMutationItem(actor, mutationId, receiptIndex)
       : this.#craftReceiptItem(actor, receipt);
@@ -2603,7 +2790,7 @@ export class InventoryService {
           }
         }
       }
-      if (!item || !inventoryQuantitiesMatch(getRawQuantity(item.toObject()), receipt.afterQuantity)) {
+      if (!item || !(inventoryQuantitiesMatch(getRawQuantity(item.toObject()), receipt.afterQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.afterQuantityState))) {
         throw this.#inventoryReconciliationError("Craft release item creation was not observed.");
       }
       return {
@@ -2616,13 +2803,13 @@ export class InventoryService {
       throw this.#inventoryReconciliationError("Craft release target item disappeared.");
     }
     const currentQuantity = getRawQuantity(item.toObject());
-    if (!inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity)) {
-      if (!inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity)) {
+    if (!(inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.afterQuantityState))) {
+      if (!(inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.beforeQuantityState))) {
         throw this.#inventoryReconciliationError("Craft release target quantity changed before credit.");
       }
-      await this.#updateCraftItemQuantity(item, receipt.afterQuantity, execution);
+      await this.#updateCraftItemQuantity(item, receipt.afterQuantity, execution, receipt.afterQuantityState);
     }
-    if (!inventoryQuantitiesMatch(getRawQuantity(item.toObject()), receipt.afterQuantity)) {
+    if (!(inventoryQuantitiesMatch(getRawQuantity(item.toObject()), receipt.afterQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.afterQuantityState))) {
       throw this.#inventoryReconciliationError("Craft release credit was not observed.");
     }
     return null;
@@ -2630,6 +2817,7 @@ export class InventoryService {
 
   async #compensateCraftCreditReceipt(actor, mutationId, receipt, receiptIndex, execution) {
     this.#assertCraftExecutionContext(execution);
+    if (receipt.sourceType === "currency") return this.#applyCraftCurrencyReceipt(actor, receipt, execution, true);
     const item = receipt.created
       ? this.#findCraftMutationItem(actor, mutationId, receiptIndex)
       : this.#craftReceiptItem(actor, receipt);
@@ -2637,7 +2825,7 @@ export class InventoryService {
       if (!item) {
         return;
       }
-      if (!inventoryQuantitiesMatch(getRawQuantity(item.toObject()), receipt.afterQuantity)) {
+      if (!(inventoryQuantitiesMatch(getRawQuantity(item.toObject()), receipt.afterQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.afterQuantityState))) {
         throw this.#inventoryReconciliationError("Created craft release item changed before compensation.");
       }
       try {
@@ -2658,13 +2846,13 @@ export class InventoryService {
       throw this.#inventoryReconciliationError("Craft release target disappeared before compensation.");
     }
     const currentQuantity = getRawQuantity(item.toObject());
-    if (inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity)) {
+    if ((inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.beforeQuantityState))) {
       return;
     }
-    if (!inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity)) {
+    if (!(inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity, item.toObject()) && inventoryQuantityStateMatches(item.toObject(), receipt.afterQuantityState))) {
       throw this.#inventoryReconciliationError("Craft release target changed before compensation.");
     }
-    await this.#updateCraftItemQuantity(item, receipt.beforeQuantity, execution);
+    await this.#updateCraftItemQuantity(item, receipt.beforeQuantity, execution, receipt.beforeQuantityState);
   }
 
   #craftReceiptAppliedCount(record) {
@@ -2788,7 +2976,7 @@ export class InventoryService {
     if (record.phase !== "committed") {
       record = await this.#checkpointCraftMutationRecord(execution, record.id, record.phase, "committed");
     }
-    const result = record.receipts.map(({ itemData: _itemData, ...receipt }) => receipt);
+    const result = record.receipts.map(({ itemData, ...receipt }) => ({ ...receipt, ...(receipt.materialAccountingVersion === 2 ? { itemData } : {}) }));
     await this.#finishCraftMutationRecord(execution, record.id, { ok: true, value: result });
     return foundry.utils.deepClone(result);
   }
@@ -2808,7 +2996,10 @@ export class InventoryService {
     const run = (operation) => execution
       ? this.#awaitCraftExecution(execution, operation)
       : operation();
-    const packId = `world.${GEAR_COMPENDIUM_NAME}`;
+    const expectedSourceType = output.sourceType ?? "gear";
+    const isMagic = expectedSourceType === "magicItem";
+    const sourceKey = isMagic ? "magicItemId" : "gearId";
+    const packId = `world.${isMagic ? MAGIC_ITEMS_COMPENDIUM_NAME : GEAR_COMPENDIUM_NAME}`;
     const pack = game.packs?.get?.(packId) ?? null;
     const actualPackId = cleanId(pack?.collection ?? pack?.metadata?.id);
     if (!pack || actualPackId !== packId) {
@@ -2826,17 +3017,17 @@ export class InventoryService {
       const index = await run(() => pack.getIndex({
         fields: [
           `flags.${MODULE_ID}.managed`,
-          `flags.${MODULE_ID}.gearId`,
+          `flags.${MODULE_ID}.${sourceKey}`,
           `flags.${MODULE_ID}.sourceId`,
           `flags.${MODULE_ID}.sourceType`
         ]
       }));
       const entry = collectionValues(index).find((candidate) => {
-        const flags = foundry.utils.deepClone(candidate?.flags?.[MODULE_ID] ?? {});
+        const flags = candidate?.flags?.[MODULE_ID] ?? {};
         const sourceType = normalizeInventorySourceType(flags.sourceType);
-        const sourceIds = [flags.gearId, flags.sourceId].map(cleanId).filter(Boolean);
+        const sourceIds = [flags[sourceKey], flags.sourceId].map(cleanId).filter(Boolean);
         return flags.managed === true
-          && sourceType === "gear"
+          && sourceType === expectedSourceType
           && sourceIds.length > 0
           && sourceIds.every((sourceId) => sourceId === output.sourceId);
       }) ?? null;
@@ -2848,20 +3039,20 @@ export class InventoryService {
 
     const sourceData = document.toObject?.() ?? null;
     const flags = foundry.utils.deepClone(sourceData?.flags?.[MODULE_ID] ?? {});
-    const sourceIds = [flags.gearId, flags.sourceId].map(cleanId).filter(Boolean);
+    const sourceIds = [flags[sourceKey], flags.sourceId].map(cleanId).filter(Boolean);
     const documentUuid = cleanId(document.uuid);
     if (!sourceData
       || flags.managed !== true
-      || normalizeInventorySourceType(flags.sourceType) !== "gear"
+      || normalizeInventorySourceType(flags.sourceType) !== expectedSourceType
       || sourceIds.length === 0
       || sourceIds.some((sourceId) => sourceId !== output.sourceId)
       || (documentUuid && !documentUuid.startsWith(`Compendium.${packId}.`))) {
       throw new Error(`Craft gear '${output.sourceId}' requires a matching managed canonical source document.`);
     }
-    if (isMagicalInventoryItem(sourceData)) {
+    if (!isMagic && isMagicalInventoryItem(sourceData)) {
       throw new Error("Magic items cannot be created as craft outputs.");
     }
-    return foundry.utils.deepClone(sourceData);
+    return preserveItemSourceUuid(sourceData, { sourceUuid: documentUuid });
   }
 
   #buildCraftOutputItemData(sourceData, output, mutationId, outputIndex) {
@@ -2869,15 +3060,16 @@ export class InventoryService {
       throw new Error(`Craft gear '${output.sourceId}' has no source document data.`);
     }
     const itemData = sanitizeEmbeddedItemData(sourceData);
-    foundry.utils.setProperty(itemData, "system.quantity", output.quantity);
+    setInventoryItemQuantityData(itemData, output.quantity);
     foundry.utils.setProperty(itemData, "system.equipped", false);
     clearCraftOutputAttunement(itemData);
     itemData.flags = itemData.flags && typeof itemData.flags === "object" ? itemData.flags : {};
     const moduleFlags = {
       ...(itemData.flags[MODULE_ID] ?? {}),
-      sourceType: "gear",
+      sourceType: output.sourceType,
       sourceId: output.sourceId,
-      gearId: output.sourceId,
+      [output.sourceType === "magicItem" ? "magicItemId" : "gearId"]: output.sourceId,
+      ...(output.materialId ? {predominantMaterialId:output.materialId, predominantMaterialName:output.materialName} : {}),
       crafted: true,
       [INVENTORY_MUTATION_FLAG]: {
         id: mutationId,
@@ -2916,12 +3108,12 @@ export class InventoryService {
     return match ? Number(match[1]) : null;
   }
 
-  async #compensateCreatedMutationItem(actor, mutationId, expectedQuantity) {
+  async #compensateCreatedMutationItem(actor, mutationId, expectedQuantity, expectedQuantityState = null) {
     const created = this.#findMutationItem(actor, mutationId);
     if (!created) {
       return;
     }
-    if (!inventoryQuantitiesMatch(getRawQuantity(created.toObject()), expectedQuantity)) {
+    if (!inventoryQuantitiesMatch(getRawQuantity(created.toObject()), expectedQuantity, created.toObject()) || !inventoryQuantityStateMatches(created.toObject(), expectedQuantityState)) {
       throw this.#inventoryReconciliationError("Created inventory target changed before compensation.");
     }
     try {
@@ -2943,7 +3135,8 @@ export class InventoryService {
       sourceActorId: cleanId(inventoryActor?.id),
       sourceItemId: cleanId(itemId),
       targetActorId: cleanId(targetActor?.id),
-      quantity: Math.max(0.01, roundNumber(toNumber(quantity, 1), 2))
+      quantity: roundStockQuantity(toNumber(quantity, 1)),
+      ...(options.expectedSourceQuantity != null ? { expectedSourceQuantity: options.expectedSourceQuantity } : {})
     });
     this.#claimSimpleMutationFingerprint(operationId, fingerprint);
     const record = await this.mutationJournal.find(operationId);
@@ -2964,13 +3157,17 @@ export class InventoryService {
 
   async #executeTakeInventoryItem(inventoryActor, itemId, targetActor, quantity = 1, {
     mutationId = "",
-    fingerprint = ""
+    fingerprint = "",
+    expectedSourceQuantity = null
   } = {}) {
     if (!isActorDocument(targetActor) || targetActor.type !== "character") {
       throw new Error("Предмет можно забрать только в лист персонажа.");
     }
     const operationId = createInventoryMutationId("inventory-take", mutationId);
     const existing = await this.mutationJournal.find(operationId);
+    if (!existing && expectedSourceQuantity !== null) {
+      this.#assertTransferStock(this.#getInventoryItem(inventoryActor, itemId), quantity, expectedSourceQuantity);
+    }
     if (existing?.kind === INVENTORY_GRAPH_TRANSFER_KIND) {
       return transferInventoryGraph({ source: inventoryActor, target: targetActor, itemId, quantity, operationId, fingerprint,
         journal: this.mutationJournal, assertAuthority: () => this.#assertSourceDepletionAuthority(), record: existing });
@@ -3027,14 +3224,16 @@ export class InventoryService {
     if (beforeQuantity <= 0) {
       throw new Error("Inventory item quantity must be greater than zero to take it.");
     }
-    const takeQuantity = Math.max(0.01, Math.min(beforeQuantity, roundNumber(toNumber(quantity, 1), 2)));
+    const takeQuantity = isInventoryMaterialItemData(itemData) ? Math.min(beforeQuantity, roundStockQuantity(toNumber(quantity, 1))) : Math.max(0.01, Math.min(beforeQuantity, roundNumber(toNumber(quantity, 1), 2)));
+    if (takeQuantity <= 0) throw new Error("Количество должно быть положительным.");
     const sourceReceipt = {
       itemId: item.id,
       beforeQuantity,
-      afterQuantity: roundNumber(beforeQuantity - takeQuantity, 2),
-      delta: takeQuantity
+      afterQuantity: roundStockQuantity(beforeQuantity - takeQuantity),
+      delta: takeQuantity,
+      ...(isInventoryMaterialItemData(itemData) ? { beforeQuantityState: captureInventoryItemQuantityState(itemData), afterQuantityState: captureInventoryItemQuantityState(withInventoryItemQuantity(itemData, roundStockQuantity(beforeQuantity - takeQuantity))) } : {})
     };
-    foundry.utils.setProperty(itemData, "system.quantity", takeQuantity);
+    setInventoryItemQuantityData(itemData, takeQuantity);
     foundry.utils.setProperty(itemData, `flags.${MODULE_ID}.${INVENTORY_MUTATION_FLAG}`, {
       id: operationId,
       kind: "take"
@@ -3089,7 +3288,8 @@ export class InventoryService {
       }
     }
     if (!createdItem
-      || !inventoryQuantitiesMatch(getRawQuantity(createdItem.toObject()), takeQuantity)) {
+      || !inventoryQuantitiesMatch(getRawQuantity(createdItem.toObject()), takeQuantity, createdItem.toObject())
+      || (isInventoryMaterialItemData(itemData) && !inventoryQuantityStateMatches(createdItem.toObject(), captureInventoryItemQuantityState(itemData)))) {
       await this.#finishSimpleFailure(
         terminalRecord,
         this.#simpleTransferError(
@@ -3136,7 +3336,7 @@ export class InventoryService {
       }
       try {
         this.#assertSourceDepletionAuthority();
-        await this.#compensateCreatedMutationItem(targetActor, operationId, takeQuantity);
+        await this.#compensateCreatedMutationItem(targetActor, operationId, takeQuantity, isInventoryMaterialItemData(itemData) ? captureInventoryItemQuantityState(itemData) : null);
         this.#assertSourceDepletionAuthority();
       }
       catch (rollbackError) {
@@ -3214,8 +3414,9 @@ export class InventoryService {
       if (beforeQuantity <= 0) {
         throw new Error("Inventory item quantity must be greater than zero to take it.");
       }
-      const takeQuantity = Math.max(0.01, Math.min(beforeQuantity, roundNumber(toNumber(quantity, 1), 2)));
-      foundry.utils.setProperty(itemData, "system.quantity", takeQuantity);
+      const takeQuantity = isInventoryMaterialItemData(itemData) ? Math.min(beforeQuantity, roundStockQuantity(toNumber(quantity, 1))) : Math.max(0.01, Math.min(beforeQuantity, roundNumber(toNumber(quantity, 1), 2)));
+    if (takeQuantity <= 0) throw new Error("Количество должно быть положительным.");
+      setInventoryItemQuantityData(itemData, takeQuantity);
       foundry.utils.setProperty(itemData, `flags.${MODULE_ID}.${INVENTORY_MUTATION_FLAG}`, {
         id: operationId,
         kind: "take"
@@ -3231,7 +3432,7 @@ export class InventoryService {
         sourceReceipt: {
           itemId: item.id,
           beforeQuantity,
-          afterQuantity: roundNumber(beforeQuantity - takeQuantity, 2),
+          afterQuantity: roundStockQuantity(beforeQuantity - takeQuantity),
           delta: takeQuantity
         }
       });
@@ -3482,8 +3683,8 @@ export class InventoryService {
       const currentData = item.toObject();
       const currentQuantity = getRawQuantity(currentData);
       const currentHistory = readInventoryAcquisitionHistory(currentData);
-      const quantityIsBefore = inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity);
-      const quantityIsAfter = inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity);
+      const quantityIsBefore = (inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity, receipt.beforeQuantityState ? currentData : null) && inventoryQuantityStateMatches(currentData, receipt.beforeQuantityState));
+      const quantityIsAfter = (inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity, receipt.afterQuantityState ? currentData : null) && inventoryQuantityStateMatches(currentData, receipt.afterQuantityState));
       const historyIsBefore = !hasAcquisitionHistory || inventoryAcquisitionHistoriesMatch(
         currentHistory,
         receipt.beforeAcquisitionHistory
@@ -3496,7 +3697,7 @@ export class InventoryService {
         if (!(quantityIsBefore && historyIsBefore)) {
           throw this.#inventoryReconciliationError("Inventory dismantle material quantity changed.");
         }
-        const patch = { "system.quantity": receipt.afterQuantity };
+        const patch = inventoryReceiptQuantityPatch(item.toObject(), receipt, "after");
         if (hasAcquisitionHistory) {
           patch[`flags.${MODULE_ID}.inventoryAcquisitionHistory`] = receipt.afterAcquisitionHistory;
         }
@@ -3505,7 +3706,7 @@ export class InventoryService {
         }
         catch (error) {
           const observed = item.toObject();
-          if (!inventoryQuantitiesMatch(getRawQuantity(observed), receipt.afterQuantity)
+          if (!(inventoryQuantitiesMatch(getRawQuantity(observed), receipt.afterQuantity, receipt.afterQuantityState ? observed : null) && inventoryQuantityStateMatches(observed, receipt.afterQuantityState))
             || (hasAcquisitionHistory && !inventoryAcquisitionHistoriesMatch(
               readInventoryAcquisitionHistory(observed),
               receipt.afterAcquisitionHistory
@@ -3515,7 +3716,7 @@ export class InventoryService {
     }
     const observedTarget = item?.toObject?.() ?? {};
     if (!item
-      || !inventoryQuantitiesMatch(getRawQuantity(observedTarget), receipt.afterQuantity)
+      || !(inventoryQuantitiesMatch(getRawQuantity(observedTarget), receipt.afterQuantity, receipt.afterQuantityState ? observedTarget : null) && inventoryQuantityStateMatches(observedTarget, receipt.afterQuantityState))
       || (hasAcquisitionHistory && !inventoryAcquisitionHistoriesMatch(
         readInventoryAcquisitionHistory(observedTarget),
         receipt.afterAcquisitionHistory
@@ -3624,7 +3825,7 @@ export class InventoryService {
     const currentQuantity = getRawQuantity(currentData);
     const currentHistory = readInventoryAcquisitionHistory(currentData);
     if (receipt.created) {
-      if (!inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity)
+      if (!(inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity, receipt.afterQuantityState ? currentData : null) && inventoryQuantityStateMatches(currentData, receipt.afterQuantityState))
         || (hasAcquisitionHistory && !inventoryAcquisitionHistoriesMatch(
           currentHistory,
           receipt.afterAcquisitionHistory
@@ -3643,8 +3844,8 @@ export class InventoryService {
       }
       return;
     }
-    const quantityIsBefore = inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity);
-    const quantityIsAfter = inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity);
+    const quantityIsBefore = (inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity, receipt.beforeQuantityState ? currentData : null) && inventoryQuantityStateMatches(currentData, receipt.beforeQuantityState));
+    const quantityIsAfter = (inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity, receipt.afterQuantityState ? currentData : null) && inventoryQuantityStateMatches(currentData, receipt.afterQuantityState));
     const historyIsBefore = !hasAcquisitionHistory || inventoryAcquisitionHistoriesMatch(
       currentHistory,
       receipt.beforeAcquisitionHistory
@@ -3657,7 +3858,7 @@ export class InventoryService {
     if (!(quantityIsAfter && historyIsAfter)) {
       throw this.#inventoryReconciliationError("Merged dismantle material changed before compensation.");
     }
-    const patch = { "system.quantity": receipt.beforeQuantity };
+    const patch = inventoryReceiptQuantityPatch(item.toObject(), receipt, "before");
     if (hasAcquisitionHistory) {
       patch[`flags.${MODULE_ID}.inventoryAcquisitionHistory`] = receipt.beforeAcquisitionHistory;
     }
@@ -3666,14 +3867,14 @@ export class InventoryService {
     }
     catch (error) {
       const observed = item.toObject();
-      if (!inventoryQuantitiesMatch(getRawQuantity(observed), receipt.beforeQuantity)
+      if (!(inventoryQuantitiesMatch(getRawQuantity(observed), receipt.beforeQuantity, receipt.beforeQuantityState ? observed : null) && inventoryQuantityStateMatches(observed, receipt.beforeQuantityState))
         || (hasAcquisitionHistory && !inventoryAcquisitionHistoriesMatch(
           readInventoryAcquisitionHistory(observed),
           receipt.beforeAcquisitionHistory
         ))) throw error;
     }
     const observed = item.toObject();
-    if (!inventoryQuantitiesMatch(getRawQuantity(observed), receipt.beforeQuantity)
+    if (!(inventoryQuantitiesMatch(getRawQuantity(observed), receipt.beforeQuantity, receipt.beforeQuantityState ? observed : null) && inventoryQuantityStateMatches(observed, receipt.beforeQuantityState))
       || (hasAcquisitionHistory && !inventoryAcquisitionHistoriesMatch(
         readInventoryAcquisitionHistory(observed),
         receipt.beforeAcquisitionHistory
@@ -3690,6 +3891,7 @@ export class InventoryService {
     const fractionalRecords = state.records.filter((record) => {
       const afterQuantity = Number(record?.targetReceipt?.afterQuantity);
       return record?.kind === "dismantle"
+        && record?.materialAccountingVersion !== 2
         && record?.phase === "prepared"
         && cleanId(record?.actorId) === actorId
         && Number.isFinite(afterQuantity)
@@ -3753,7 +3955,7 @@ export class InventoryService {
         : actor.items.get(cleanId(receipt.itemId));
       if (receipt.created) {
         if (targetItem) {
-          if (!inventoryQuantitiesMatch(getRawQuantity(targetItem.toObject()), coercedAfterQuantity)) {
+          if (!inventoryQuantitiesMatch(getRawQuantity(targetItem.toObject()), coercedAfterQuantity, targetItem.toObject())) {
             throw this.#inventoryReconciliationError(
               `Legacy fractional dismantle '${record.id}' created target changed before repair.`
             );
@@ -3792,9 +3994,9 @@ export class InventoryService {
               await targetItem.update({ "system.quantity": receipt.beforeQuantity });
             }
             catch (error) {
-              if (!inventoryQuantitiesMatch(getRawQuantity(targetItem.toObject()), receipt.beforeQuantity)) throw error;
+              if (!inventoryQuantitiesMatch(getRawQuantity(targetItem.toObject()), receipt.beforeQuantity, targetItem.toObject())) throw error;
             }
-            if (!inventoryQuantitiesMatch(getRawQuantity(targetItem.toObject()), receipt.beforeQuantity)) {
+            if (!inventoryQuantitiesMatch(getRawQuantity(targetItem.toObject()), receipt.beforeQuantity, targetItem.toObject())) {
               throw this.#inventoryReconciliationError(
                 `Legacy fractional dismantle '${record.id}' merge target was not restored.`
               );
@@ -3840,9 +4042,11 @@ export class InventoryService {
       const blockReason = getInventoryDismantleBlockReason(itemData);
       if (blockReason) throw new Error(blockReason);
       const currentQuantity = getRawQuantity(itemData);
+      if (currentQuantity <= 0) throw new Error("Inventory dismantle source quantity must be greater than zero.");
       const breakQuantity = Math.max(1, Math.min(currentQuantity, requestedQuantity));
       const minimumQuantity = resolveInventoryDismantleMinimumQuantity(itemData, { model });
-      if (minimumQuantity !== null && breakQuantity < minimumQuantity) {
+      if (minimumQuantity === null) throw new Error("Для этого предмета не найден подходящий материал или представимый выход.");
+      if (breakQuantity < minimumQuantity) {
         throw new Error(
           `Из выбранного количества не получается целой единицы материала. Нужно разобрать минимум ${minimumQuantity} шт.`
         );
@@ -3867,6 +4071,7 @@ export class InventoryService {
         record = await this.mutationJournal.start({
           id: operationId,
           kind: "dismantle",
+          materialAccountingVersion: 2,
           phase: "committed",
           request,
           actorId: inventoryActor.id,
@@ -3925,17 +4130,18 @@ export class InventoryService {
       record = await this.mutationJournal.start({
         id: operationId,
         kind: "dismantle",
+        materialAccountingVersion: 2,
         phase: "prepared",
         request,
         actorId: inventoryActor.id,
         itemName: item.name,
         materialName: material.name,
-        materialWeight: output.quantity,
+        materialWeight: readInventoryItemUnitWeight(itemData) * breakQuantity * 0.5,
         sourceFolderId: routing.sourceFolderId,
         rulesRevision: routing.rulesRevision,
         matchedRuleId: routing.matchedRuleId,
         routingOutcome: routing.outcome,
-        destinationFolderId: routing.destinationFolderId,
+        destinationFolderId: target ? normalizeInventoryFolderTarget(folderState.itemFolderIds[target.id]) : routing.destinationFolderId,
         materialItemData,
         sourceReceipt: {
           itemId: item.id,
@@ -3947,9 +4153,13 @@ export class InventoryService {
           itemId: target?.id ?? "",
           created: !target,
           beforeQuantity: targetBeforeQuantity,
-          afterQuantity: roundNumber(targetBeforeQuantity + output.quantity, 2),
+          afterQuantity: roundStockQuantity(targetBeforeQuantity + output.quantity),
           delta: output.quantity,
-          folderId: routing.destinationFolderId,
+          beforeQuantityState: target ? captureInventoryItemQuantityState(target.toObject()) : null,
+          afterQuantityState: captureInventoryItemQuantityState(
+            withInventoryItemQuantity(target?.toObject?.() ?? materialItemData, targetBeforeQuantity + output.quantity)
+          ),
+          folderId: target ? normalizeInventoryFolderTarget(folderState.itemFolderIds[target.id]) : routing.destinationFolderId,
           beforeAcquisitionHistory,
           afterAcquisitionHistory
         }
@@ -4013,9 +4223,9 @@ export class InventoryService {
     return foundry.utils.deepClone(result);
   }
 
-  async #writeState(mutator, { guard } = {}) {
+  async #writeState(mutator, { guard, inventoryActor = null } = {}) {
     guard?.();
-    if (!this.canManagePartyInventory()) {
+    if (!this.canManagePartyInventory(inventoryActor)) {
       throw new Error("Партийным инвентарём управляют владельцы склада.");
     }
 
@@ -4101,7 +4311,7 @@ export class InventoryService {
     const normalizedFolderId = normalizeInventoryFolderTarget(folderId);
     return actor?.items?.contents?.find((candidate) => {
       if (!itemsCanMergeInInventory(candidate, itemData)) return false;
-      if (!scoped) return true;
+      if (!scoped || isInventoryMaterialItemData(itemData)) return true;
       const candidateFolderId = cleanId(folderState?.itemFolderIds?.[cleanId(candidate?.id)]) || null;
       return candidateFolderId === normalizedFolderId;
     }) ?? null;
@@ -4284,7 +4494,7 @@ export class InventoryService {
         };
       }
       let itemData = sanitizeEmbeddedItemData(target.itemData);
-      foundry.utils.setProperty(itemData, "system.quantity", target.quantity);
+      setInventoryItemQuantityData(itemData, target.quantity);
       const candidate = this.#findInventoryMergeCandidate(actor, itemData, {
         folderState,
         folderId: target.folderId,
@@ -4316,11 +4526,16 @@ export class InventoryService {
         itemId: candidate?.id ?? "",
         created: !candidate,
         beforeQuantity,
-        afterQuantity: roundNumber(beforeQuantity + target.quantity, 2),
+        afterQuantity: roundStockQuantity(beforeQuantity + target.quantity),
+        ...(isInventoryMaterialItemData(itemData) ? {
+          beforeQuantityState: candidate ? captureInventoryItemQuantityState(candidate.toObject()) : null,
+          afterQuantityState: captureInventoryItemQuantityState(withInventoryItemQuantity(candidate?.toObject?.() ?? itemData, beforeQuantity + target.quantity))
+        } : {}),
         delta: target.quantity,
         beforeAcquisitionHistory,
         afterAcquisitionHistory,
-        folderId: target.folderId,
+        folderId: candidate && isInventoryMaterialItemData(itemData)
+          ? normalizeInventoryFolderTarget(folderState.itemFolderIds[candidate.id]) : target.folderId,
         scoped: target.scoped
       };
     });
@@ -4338,6 +4553,7 @@ export class InventoryService {
         && Boolean(readLootgenPreparedComposition(receipt.itemData)))
         || (record.sourceOrigin === "import" && Boolean(row.nativeImportSource));
       const root = await materializeRuntimeItemGraph(actor, runtimeGraph, graphOperationId, receipt.itemData, { recoverMissing });
+      if (record.native === true) receipt.nativeGraphSnapshot = captureRuntimeItemGraph(actor, root).nodes;
       return root.id;
     }
     if (receipt.container) {
@@ -4392,7 +4608,7 @@ export class InventoryService {
         }
       }
       const itemData = item?.toObject?.() ?? {};
-      if (!inventoryQuantitiesMatch(getRawQuantity(itemData), receipt.afterQuantity)
+      if (!(inventoryQuantitiesMatch(getRawQuantity(itemData), receipt.afterQuantity, receipt.afterQuantityState ? itemData : null) && inventoryQuantityStateMatches(itemData, receipt.afterQuantityState))
         || (hasAcquisitionHistory && !inventoryAcquisitionHistoriesMatch(
           readInventoryAcquisitionHistory(itemData),
           receipt.afterAcquisitionHistory
@@ -4404,8 +4620,8 @@ export class InventoryService {
       if (!item) throw this.#inventoryReconciliationError("Inventory ingress merge target disappeared.");
       const currentData = item.toObject();
       const currentQuantity = getRawQuantity(currentData);
-      const quantityIsBefore = inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity);
-      const quantityIsAfter = inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity);
+      const quantityIsBefore = (inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity, receipt.beforeQuantityState ? currentData : null) && inventoryQuantityStateMatches(currentData, receipt.beforeQuantityState));
+      const quantityIsAfter = (inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity, receipt.afterQuantityState ? currentData : null) && inventoryQuantityStateMatches(currentData, receipt.afterQuantityState));
       const currentHistory = readInventoryAcquisitionHistory(currentData);
       const historyIsBefore = !hasAcquisitionHistory || inventoryAcquisitionHistoriesMatch(
         currentHistory,
@@ -4419,7 +4635,7 @@ export class InventoryService {
         if (!(quantityIsBefore && historyIsBefore)) {
           throw this.#inventoryReconciliationError("Inventory ingress merge target quantity changed.");
         }
-        const patch = { "system.quantity": receipt.afterQuantity };
+        const patch = inventoryReceiptQuantityPatch(item.toObject(), receipt, "after");
         if (hasAcquisitionHistory) {
           patch[`flags.${MODULE_ID}.inventoryAcquisitionHistory`] = receipt.afterAcquisitionHistory;
         }
@@ -4428,7 +4644,7 @@ export class InventoryService {
         }
         catch (error) {
           const observed = item.toObject();
-          if (!inventoryQuantitiesMatch(getRawQuantity(observed), receipt.afterQuantity)
+          if (!(inventoryQuantitiesMatch(getRawQuantity(observed), receipt.afterQuantity, receipt.afterQuantityState ? observed : null) && inventoryQuantityStateMatches(observed, receipt.afterQuantityState))
             || (hasAcquisitionHistory && !inventoryAcquisitionHistoriesMatch(
               readInventoryAcquisitionHistory(observed),
               receipt.afterAcquisitionHistory
@@ -4459,7 +4675,8 @@ export class InventoryService {
     allowPreparedLootgenGraph = false,
     acquisitionContext = {}
   } = {}) {
-    const exactKeys = ["groupActorId", "batchMutationId", "sourceOrigin", "serializedPlan"];
+    const exactKeys = ["groupActorId", "batchMutationId", "sourceOrigin", "serializedPlan",
+      ...(Object.hasOwn(request ?? {}, "sourceExpectation") ? ["sourceExpectation"] : [])];
     if (!request || typeof request !== "object" || Array.isArray(request)
       || Object.keys(request).length !== exactKeys.length
       || !exactKeys.every((key) => Object.hasOwn(request, key))) {
@@ -4481,8 +4698,18 @@ export class InventoryService {
       throw new InventoryIngressRuleError("planner-unavailable", "Inventory ingress planner is unavailable.");
     }
     const serializedPlan = foundry.utils.deepClone(request.serializedPlan);
-    const fingerprint = JSON.stringify({ groupActorId, batchMutationId, sourceOrigin, serializedPlan });
+    const fingerprint = JSON.stringify({ groupActorId, batchMutationId, sourceOrigin, serializedPlan,
+      ...(request.sourceExpectation ? { sourceExpectation: request.sourceExpectation } : {}) });
     const operationId = `inventory-ingress:${batchMutationId}`;
+    const nativeActor = await this.getInventoryActor({ create: false, groupActorId });
+    if (this.canUseNativeInventory(nativeActor) && ["import", "public-model", "manual-entry"].includes(sourceOrigin)) {
+      const sourceRows = await resolveRows({ groupActorId, batchMutationId, sourceOrigin, recovering: false, serializedPlan });
+      this.#assertInventoryIngressGraphSource(sourceRows, sourceOrigin, false);
+      if (sourceRows.every(row => !row.container && (!row.itemData?.flags?.[MODULE_ID]?.[RUNTIME_ITEM_GRAPH_FLAG]
+        || (sourceOrigin === "import" && this.#nativeImportRows.has(row))))) {
+        return this.#runNativeIntent(operationId, request, () => this.#commitNativeInventoryIngress(nativeActor, request, sourceRows, debitRow, acquisitionContext));
+      }
+    }
     const existing = await this.mutationJournal.find(operationId);
     if (existing?.kind === "inventory-simple-v1") {
       this.#assertSimpleMutationRecord(existing, fingerprint);
@@ -4618,13 +4845,17 @@ export class InventoryService {
   }
 
   async #rollbackSimpleInventoryIngressTarget(actor, record, row, receipt) {
+    const graph = receipt.itemData?.flags?.[MODULE_ID]?.[RUNTIME_ITEM_GRAPH_FLAG];
+    if (graph && receipt.created) {
+      return rollbackRuntimeItemGraph(actor, graph, `${record.id}:${row.sourceKey}:${receipt.outputIndex}`, receipt.itemData, receipt.nativeGraphSnapshot);
+    }
     const hasAcquisitionHistory = receipt.beforeAcquisitionHistory?.version === 1
       && receipt.afterAcquisitionHistory?.version === 1;
     if (receipt.created) {
       let item = this.#findInventoryIngressMutationItem(actor, record.id, row.sourceKey, receipt.outputIndex);
       if (!item) return;
       const itemData = item.toObject();
-      if (!inventoryQuantitiesMatch(getRawQuantity(itemData), receipt.afterQuantity)
+      if (!(inventoryQuantitiesMatch(getRawQuantity(itemData), receipt.afterQuantity, receipt.afterQuantityState ? itemData : null) && inventoryQuantityStateMatches(itemData, receipt.afterQuantityState))
         || (hasAcquisitionHistory && !inventoryAcquisitionHistoriesMatch(
           readInventoryAcquisitionHistory(itemData),
           receipt.afterAcquisitionHistory
@@ -4651,8 +4882,8 @@ export class InventoryService {
     const currentData = item.toObject();
     const currentQuantity = getRawQuantity(currentData);
     const currentHistory = readInventoryAcquisitionHistory(currentData);
-    const quantityIsBefore = inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity);
-    const quantityIsAfter = inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity);
+    const quantityIsBefore = (inventoryQuantitiesMatch(currentQuantity, receipt.beforeQuantity, receipt.beforeQuantityState ? currentData : null) && inventoryQuantityStateMatches(currentData, receipt.beforeQuantityState));
+    const quantityIsAfter = (inventoryQuantitiesMatch(currentQuantity, receipt.afterQuantity, receipt.afterQuantityState ? currentData : null) && inventoryQuantityStateMatches(currentData, receipt.afterQuantityState));
     const historyIsBefore = !hasAcquisitionHistory || inventoryAcquisitionHistoriesMatch(
       currentHistory,
       receipt.beforeAcquisitionHistory
@@ -4665,7 +4896,7 @@ export class InventoryService {
     if (!(quantityIsAfter && historyIsAfter)) {
       throw this.#inventoryReconciliationError("Inventory ingress merge target changed before rollback.");
     }
-    const patch = { "system.quantity": receipt.beforeQuantity };
+    const patch = inventoryReceiptQuantityPatch(item.toObject(), receipt, "before");
     if (hasAcquisitionHistory) {
       patch[`flags.${MODULE_ID}.inventoryAcquisitionHistory`] = receipt.beforeAcquisitionHistory;
     }
@@ -4674,14 +4905,14 @@ export class InventoryService {
     }
     catch (error) {
       const observed = item.toObject();
-      if (!inventoryQuantitiesMatch(getRawQuantity(observed), receipt.beforeQuantity)
+      if (!(inventoryQuantitiesMatch(getRawQuantity(observed), receipt.beforeQuantity, receipt.beforeQuantityState ? observed : null) && inventoryQuantityStateMatches(observed, receipt.beforeQuantityState))
         || (hasAcquisitionHistory && !inventoryAcquisitionHistoriesMatch(
           readInventoryAcquisitionHistory(observed),
           receipt.beforeAcquisitionHistory
         ))) throw error;
     }
     const observed = item.toObject();
-    if (!inventoryQuantitiesMatch(getRawQuantity(observed), receipt.beforeQuantity)
+    if (!(inventoryQuantitiesMatch(getRawQuantity(observed), receipt.beforeQuantity, receipt.beforeQuantityState ? observed : null) && inventoryQuantityStateMatches(observed, receipt.beforeQuantityState))
       || (hasAcquisitionHistory && !inventoryAcquisitionHistoriesMatch(
         readInventoryAcquisitionHistory(observed),
         receipt.beforeAcquisitionHistory
@@ -4822,6 +5053,10 @@ export class InventoryService {
         catch (error) {
           failedSourceKey = row.sourceKey;
           failure = error;
+          if (error.inventorySourceDebitUncertain === true) {
+            rollbackFailure = error;
+            break;
+          }
           try {
             for (const receipt of [...row.targetReceipts].reverse()) {
               this.#assertSourceDepletionAuthority();
@@ -4924,7 +5159,8 @@ export class InventoryService {
     allowPreparedLootgenGraph = false,
     acquisitionContext = {}
   } = {}) {
-    const exactKeys = ["groupActorId", "batchMutationId", "sourceOrigin", "serializedPlan"];
+    const exactKeys = ["groupActorId", "batchMutationId", "sourceOrigin", "serializedPlan",
+      ...(Object.hasOwn(request ?? {}, "sourceExpectation") ? ["sourceExpectation"] : [])];
     if (!request || typeof request !== "object" || Array.isArray(request)
       || Object.keys(request).length !== exactKeys.length
       || !exactKeys.every((key) => Object.hasOwn(request, key))) {
@@ -4946,7 +5182,8 @@ export class InventoryService {
       throw new InventoryIngressRuleError("planner-unavailable", "Inventory ingress planner is unavailable.");
     }
     const serializedPlan = foundry.utils.deepClone(request.serializedPlan);
-    const fingerprint = JSON.stringify({ groupActorId, batchMutationId, sourceOrigin, serializedPlan });
+    const fingerprint = JSON.stringify({ groupActorId, batchMutationId, sourceOrigin, serializedPlan,
+      ...(request.sourceExpectation ? { sourceExpectation: request.sourceExpectation } : {}) });
     const operationId = `inventory-ingress:${batchMutationId}`;
 
     return this.#runInventoryOrganizationMutation(groupActorId, async (actor) => {
@@ -5154,7 +5391,7 @@ export class InventoryService {
     const source = await this.#applyCatalogItemIcon(sanitizeEmbeddedItemData(itemData));
     const targetQuantity = quantity === null
       ? Math.max(0, getRawQuantity(source))
-      : Math.max(0, roundNumber(toNumber(quantity, 0), 2));
+      : Math.max(0, isInventoryMaterialItemData(source) ? roundStockQuantity(toNumber(quantity, 0)) : roundNumber(toNumber(quantity, 0), 2));
     if (targetQuantity <= 0) {
       return null;
     }
@@ -5162,23 +5399,21 @@ export class InventoryService {
     const mergeCandidate = this.#findInventoryMergeCandidate(actor, source);
 
     if (mergeCandidate) {
-      const nextQuantity = roundNumber(getRawQuantity(mergeCandidate.toObject()) + targetQuantity, 2);
-      await mergeCandidate.update({
-        "system.quantity": nextQuantity
-      });
+      const nextQuantity = roundStockQuantity(getRawQuantity(mergeCandidate.toObject()) + targetQuantity);
+      await mergeCandidate.update(buildInventoryItemQuantityPatch(mergeCandidate.toObject(), nextQuantity));
       return mergeCandidate;
     }
 
-    foundry.utils.setProperty(source, "system.quantity", targetQuantity);
+    setInventoryItemQuantityData(source, targetQuantity);
     const [created] = await actor.createEmbeddedDocuments("Item", [source]);
     return created ?? null;
   }
 
   #buildMaterialItemData(material, quantity) {
-    return {
+    return withInventoryItemQuantity({
       name: material.name,
       type: "loot",
-      img: "icons/commodities/materials/slime-thick-blue.webp",
+      img: material.img || "icons/commodities/materials/slime-thick-blue.webp",
       system: {
         description: {
           value: material.description ? `<p>${foundry.utils.escapeHTML(material.description)}</p>` : "",
@@ -5187,13 +5422,13 @@ export class InventoryService {
         unidentified: {
           description: ""
         },
-        quantity: Math.max(0.01, roundNumber(quantity, 2)),
+        quantity: 1,
         price: {
-          value: Math.max(0, roundNumber(toNumber(material.priceGold, 0), 2)),
+          value: Math.max(0, toNumber(material.priceGold, 0)),
           denomination: "gp"
         },
         weight: {
-          value: Math.max(0.01, roundNumber(toNumber(material.weight, 1), 2)),
+          value: toNumber(material.weight, 0),
           units: "lb"
         },
         type: {
@@ -5211,7 +5446,7 @@ export class InventoryService {
           predominantMaterialName: material.name
         }
       }
-    };
+    }, quantity);
   }
 
   #buildGearItemData(gearItem, quantity) {
@@ -5255,6 +5490,21 @@ export class InventoryService {
     };
   }
 
+  #findUniqueCatalogName(catalog, normalizedName) {
+    if (!catalog) return null;
+
+    let index = this.#catalogNameIndexes.get(catalog);
+    if (!index) {
+      index = new Map();
+      for (const entry of catalog) {
+        const name = normalizeText(entry.name);
+        index.set(name, index.has(name) ? null : entry);
+      }
+      this.#catalogNameIndexes.set(catalog, index);
+    }
+    return index.get(normalizedName) ?? null;
+  }
+
   #matchInventorySource(model, item) {
     const sourceFlags = foundry.utils.deepClone(item.flags?.[MODULE_ID] ?? {});
     const itemName = normalizeText(item.name);
@@ -5267,17 +5517,13 @@ export class InventoryService {
       || normalizeInventorySourceType(sourceFlags.itemType) === "magicItem"
       || normalizeInventorySourceType(sourceFlags.magicItemType) === "magicItem"
       || Boolean(sourceFlags.magical);
-    const matchingMaterials = isManualSource ? [] : (model.materials ?? [])
-      .filter((material) => normalizeText(material.name) === itemName);
-    const matchingGear = isManualSource ? [] : (model.gear ?? [])
-      .filter((gearItem) => normalizeText(gearItem.name) === itemName);
     const matchedMaterial = model.materialById?.get(sourceFlags.materialId)
       ?? model.materialById?.get(sourceFlags.sourceId)
       ?? model.materialByGoodId?.get(sourceFlags.linkedGoodId)
-      ?? (matchingMaterials.length === 1 ? matchingMaterials[0] : null);
+      ?? (isManualSource ? null : this.#findUniqueCatalogName(model.materials, itemName));
     const matchedGear = model.gearById?.get(sourceFlags.gearId)
       ?? model.gearById?.get(sourceFlags.sourceId)
-      ?? (matchingGear.length === 1 ? matchingGear[0] : null);
+      ?? (isManualSource ? null : this.#findUniqueCatalogName(model.gear, itemName));
     const resourceKey = String(sourceFlags.resourceKey ?? "").trim().toLowerCase();
     let sourceType = normalizedSourceType;
     if (!sourceType) {
@@ -5315,9 +5561,10 @@ export class InventoryService {
 
   #buildInventoryEntry(model, item) {
     const itemData = item.toObject();
-    const quantity = roundNumber(getRawQuantity(itemData), 2);
-    const weightEach = roundNumber(getItemWeight(itemData), 2);
-    const totalWeight = roundNumber(quantity * weightEach, 2);
+    const material = isInventoryMaterialItemData(itemData);
+    const quantity = material ? getRawQuantity(itemData) : roundNumber(getRawQuantity(itemData), 2);
+    const weightEach = material ? getItemWeight(itemData) : roundNumber(getItemWeight(itemData), 2);
+    const totalWeight = roundNumber(quantity * weightEach, material ? 12 : 2);
     let {
       sourceFlags,
       sourceType,
@@ -5362,7 +5609,8 @@ export class InventoryService {
       quantity
     });
 
-    const priceCopper = priceToCopper(foundry.utils.getProperty(itemData, "system.price") ?? {});
+    const unitPrice = readInventoryItemUnitPrice(itemData);
+    const priceCopper = priceToCopper(unitPrice);
     const dismantleMinQuantity = resolveInventoryDismantleMinimumQuantity(itemData, { model });
 
     return {
@@ -5373,17 +5621,20 @@ export class InventoryService {
         ? normalizeInventoryIconPath(item.img)
         : (matchedGear ? resolveGearItemIcon(matchedGear) : normalizeInventoryIconPath(item.img)),
       quantity,
+      isMaterial: material,
       weightEach,
       totalWeight,
-      priceLabel: formatPriceLabel(foundry.utils.getProperty(itemData, "system.price") ?? {}),
+      weightUnits: material ? "lb" : itemData.system?.weight?.units ?? "lb",
+      priceLabel: formatPriceLabel(unitPrice),
       priceCopper,
       sourceType,
       sourceTypeLabel,
       sourceId,
       sourceName: item.name,
       acquisitionHistory: readInventoryAcquisitionHistory(itemData),
-      canOpenEntry: sourceType === "material" || sourceType === "gear" || sourceType === "magicItem",
+      canOpenEntry: true,
       isJournalRecord: isJournalRecordItem(item),
+      isImplant: isImplantItem(item),
       itemTypeLabel,
       materialLabel,
       transport,
@@ -5476,9 +5727,177 @@ export class InventoryService {
     return actor.setFlag(MODULE_ID, "==inventoryIngressRules", nextState);
   }
 
-  #runInventoryOrganizationMutation(groupActorId, operation) {
+  canUseNativeInventory(actor) {
+    return isManagedPartyGroup(actor) && actor.canUserModify?.(globalThis.game?.user, "update") === true;
+  }
+
+  #nativeIntents = new Map();
+
+  async #commitNativeInventoryIngress(actor, request, sourceRows, debitRow, acquisitionContext) {
+    const { groupActorId, batchMutationId, sourceOrigin, serializedPlan } = request;
+    const planner = this.moduleApi.inventoryIngressPlanner;
+    const preview = await planner.preview({ groupActorId, requestedFolderId: serializedPlan.requestedFolderId ?? null,
+      rows: sourceRows, batch: sourceRows.length > 1 });
+    planner.assertParity(serializedPlan, preview);
+    const sourceByKey = new Map(sourceRows.map(row => [row.sourceKey, row]));
+    const overrides = new Set(serializedPlan.rootOverrideSourceKeys ?? []);
+    const rows = preview.rows.map(row => this.#inventoryIngressDerivedRow(row, sourceByKey.get(row.sourceKey),
+      overrides.has(row.sourceKey), sourceOrigin, acquisitionContext));
+    const model = rows.some(row => row.effectiveType === "dismantle") ? await this.moduleApi.getModel() : null;
+    const record = { id: `inventory-ingress:${batchMutationId}`, sourceOrigin, rows, native: true };
+    const resultRows = [];
+    for (const row of rows) {
+      if (row.effectiveType === "skip") { resultRows.push(this.#inventoryIngressResultRow(row)); continue; }
+      let folderState = this.#readInventoryFolderState(actor);
+      const folder = folderState.folders.find(entry => entry.id === row.derivedFolderId);
+      if (row.derivedFolderId && !folder) throw new Error("Папка назначения больше не существует.");
+      row.derivedFolderName = cleanId(folder?.name);
+      row.targetReceipts = await this.#prepareInventoryIngressTargetReceipts(actor, folderState, record, row, model);
+      try {
+        for (const receipt of row.targetReceipts) {
+          receipt.itemId = await this.#applyInventoryIngressTargetReceipt(actor, record, row, receipt);
+          if (receipt.created) folderState = moveInventoryItemToFolderState(folderState, { itemId: receipt.itemId, folderId: receipt.folderId });
+        }
+        // Placement belongs to the target phase; a failed write leaves the source untouched.
+        if (JSON.stringify(this.#readInventoryFolderState(actor)) !== JSON.stringify(folderState)) await this.#writeInventoryFolderState(actor, folderState);
+        if (JSON.stringify(this.#readInventoryFolderState(actor)) !== JSON.stringify(folderState)) throw new Error("Папка назначения не подтверждена. Перенос отменён.");
+        await debitRow(sourceByKey.get(row.sourceKey), { groupActorId, batchMutationId, sourceOrigin, sourceKey: row.sourceKey,
+          targetReceipts: foundry.utils.deepClone(row.targetReceipts) });
+      } catch (error) {
+        if (!error.inventorySourceDebitUncertain) {
+          for (const receipt of [...row.targetReceipts].reverse()) await this.#rollbackSimpleInventoryIngressTarget(actor, record, row, receipt);
+        }
+        throw error;
+      }
+      resultRows.push(this.#inventoryIngressResultRow(row));
+    }
+    return { actorId: actor.id, batchMutationId, changed: resultRows.some(row => row.changed), rows: resultRows,
+      completedSourceKeys: resultRows.filter(row => row.changed).map(row => row.sourceKey),
+      skippedSourceKeys: resultRows.filter(row => !row.changed).map(row => row.sourceKey), inventoryTransferMode: "simple" };
+  }
+
+  #runNativeIntent(key, request, operation) {
+    if (key.endsWith(":")) return operation();
+    const fingerprint = itemInstanceFingerprint(request);
+    const previous = this.#nativeIntents.get(key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new Error("Этот ID уже использован для другой операции.");
+      return previous.promise;
+    }
+    const promise = Promise.resolve().then(operation);
+    this.#nativeIntents.set(key, { fingerprint, promise });
+    if (this.#nativeIntents.size > 128) this.#nativeIntents.delete(this.#nativeIntents.keys().next().value);
+    return promise;
+  }
+
+  #nativeSourceReceipt(item, quantity, expectedSourceQuantity = null) {
+    const data = item.toObject(), beforeQuantity = getRawQuantity(data);
+    if (expectedSourceQuantity !== null && !inventoryQuantitiesMatch(beforeQuantity, expectedSourceQuantity, data)) {
+      throw new Error("Количество предмета изменилось. Повторите перенос.");
+    }
+    if (!Number.isFinite(Number(quantity)) || Number(quantity) <= 0 || beforeQuantity <= 0) throw new Error("Количество должно быть положительным.");
+    const delta = Math.min(beforeQuantity, isInventoryMaterialItemData(data) ? roundStockQuantity(Number(quantity)) : roundNumber(Number(quantity), 2));
+    if (delta <= 0) throw new Error("Количество должно быть положительным.");
+    const afterQuantity = roundStockQuantity(beforeQuantity - delta);
+    return { itemId: item.id, beforeQuantity, afterQuantity, delta,
+      beforeQuantityState: captureInventoryItemQuantityState(data),
+      afterQuantityState: captureInventoryItemQuantityState(withInventoryItemQuantity(data, afterQuantity)) };
+  }
+
+  async #validateNativeSplit(item, quantity) {
+    const actor = item.parent;
+    const source = await new ItemInstanceDocuments().readSource({ sourceItemId: item.id }, { sourceActor: actor, targetActor: actor });
+    if (source.step !== 1e-12) source.step = 0.01;
+    planItemInstanceMutation({ source, quantity, sameActor: false, sameFolder: false, forHeroSlot: false });
+  }
+
+  async #takeNativeInventoryItem(actor, itemId, target, quantity, expectedSourceQuantity) {
+    const item = this.#getInventoryItem(actor, itemId);
+    if (item.flags?.[MODULE_ID]?.installedUpgrade?.hostItemId) throw new Error("Сначала снимите усовершенствование с предмета.");
+    const receipt = this.#nativeSourceReceipt(item, quantity, expectedSourceQuantity);
+    await this.#validateNativeSplit(item, receipt.delta);
+    const itemData = withInventoryItemQuantity(sanitizeEmbeddedItemData(item.toObject()), receipt.delta);
+    const operationId = createInventoryMutationId("native-take");
+    foundry.utils.setProperty(itemData, `flags.${MODULE_ID}.${INVENTORY_MUTATION_FLAG}`, { id: operationId, kind: "take" });
+    let created;
+    try {
+      [created] = await target.createEmbeddedDocuments("Item", [itemData]);
+      created = this.#findMutationItem(target, operationId);
+      if (!created || !inventoryQuantitiesMatch(getRawQuantity(created.toObject()), receipt.delta, itemData)
+        || !inventoryQuantityStateMatches(created.toObject(), captureInventoryItemQuantityState(itemData))) {
+        throw new Error("Создание предмета у получателя не подтверждено.");
+      }
+      await this.#applySourceReceipt(actor, receipt);
+    } catch (error) {
+      if (!this.#sourceReceiptState(actor, receipt).applied) {
+        await this.#compensateCreatedMutationItem(target, operationId, receipt.delta, captureInventoryItemQuantityState(itemData));
+      }
+      throw error;
+    }
+    return { itemName: item.name, quantity: receipt.delta, actorId: target.id, sourceActorId: actor.id,
+      createdItemId: created.id, inventoryTransferMode: "simple" };
+  }
+
+  async #sellNativeInventoryItem(actor, itemId, quantity) {
+    const item = this.#getInventoryItem(actor, itemId), quote = resolveInventorySaleQuote(item.toObject(), quantity);
+    if (!quote.eligible) throw Object.assign(new Error(quote.message), { code: quote.code });
+    const receipt = this.#nativeSourceReceipt(item, quote.quantity);
+    const before = buildCurrencySnapshot(actor), afterCopper = actorCurrencyToCopper(actor) + quote.gainedCopper;
+    try {
+      await actor.update(buildCurrencyUpdatePatch(copperToCurrency(afterCopper)));
+      if (actorCurrencyToCopper(actor) !== afterCopper) throw new Error("Зачисление монет за продажу не подтверждено.");
+      await this.#applySourceReceipt(actor, receipt);
+    } catch (error) {
+      if (!this.#sourceReceiptState(actor, receipt).applied && actorCurrencyToCopper(actor) === afterCopper) {
+        await actor.update(buildCurrencyUpdatePatch(before));
+      }
+      throw error;
+    }
+    return { itemName: item.name, quantity: receipt.delta, gainedCopper: quote.gainedCopper, currency: buildCurrencySnapshot(actor) };
+  }
+
+  async #dismantleNativeInventoryItem(actor, itemId, quantity) {
+    const item = this.#getInventoryItem(actor, itemId), data = item.toObject(), model = await this.moduleApi.getModel();
+    const blockReason = getInventoryDismantleBlockReason(data);
+    if (blockReason) throw new Error(blockReason);
+    const minimum = resolveInventoryDismantleMinimumQuantity(data, { model });
+    const receipt = this.#nativeSourceReceipt(item, Math.max(1, Math.floor(toNumber(quantity, 1))));
+    if (minimum === null || receipt.delta < minimum) throw new Error(`Нужно разобрать минимум ${minimum ?? 1} шт.`);
+    const [output] = resolveInventoryDismantleOutputs(data, receipt.delta, { model });
+    const material = model.materialById.get(output?.sourceId);
+    if (!material) throw new Error("Для предмета не найден подходящий материал.");
+    const itemData = this.#buildMaterialItemData(material, output.quantity);
+    const routing = await this.#prepareDismantleRouting(actor, item, itemData, output.quantity);
+    if (routing.outcome === "skip") return { itemName: item.name, breakQuantity: 0, materialName: material.name,
+      materialWeight: 0, skipped: true, code: "ingress-skip" };
+    const row = { sourceKey: "material", itemData, quantity: output.quantity, effectiveType: "folder",
+      derivedFolderId: routing.destinationFolderId, acquisition: this.#buildDismantleAcquisitionEntry(data, item.id, item.name, output.quantity) };
+    const record = { id: createInventoryMutationId("native-dismantle") };
+    let folderState = this.#readInventoryFolderState(actor);
+    row.targetReceipts = await this.#prepareInventoryIngressTargetReceipts(actor, folderState, record, row, model);
+    try {
+      for (const target of row.targetReceipts) {
+        target.itemId = await this.#applyInventoryIngressTargetReceipt(actor, record, row, target);
+        if (target.created) folderState = moveInventoryItemToFolderState(folderState, { itemId: target.itemId, folderId: target.folderId });
+      }
+      if (JSON.stringify(this.#readInventoryFolderState(actor)) !== JSON.stringify(folderState)) await this.#writeInventoryFolderState(actor, folderState);
+      await this.#applySourceReceipt(actor, receipt);
+    } catch (error) {
+      if (this.#sourceReceiptState(actor, receipt).before) {
+        for (const target of [...row.targetReceipts].reverse()) await this.#rollbackSimpleInventoryIngressTarget(actor, record, row, target);
+      }
+      throw error;
+    }
+    return { itemName: item.name, breakQuantity: receipt.delta, materialName: material.name,
+      materialWeight: readInventoryItemUnitWeight(data) * receipt.delta * 0.5 };
+  }
+
+  async #runInventoryOrganizationMutation(groupActorId, operation) {
     const actorId = cleanId(groupActorId);
     if (!actorId) throw new Error("Не указан групповой инвентарь.");
+    if (this.canUseNativeInventory(game.actors?.get?.(actorId))) {
+      return operation(await this.getInventoryActor({ create: false, groupActorId: actorId }));
+    }
     return this.mutationCoordinator.run(
       `inventory-organization:${actorId}`,
       async () => {
@@ -5588,13 +6007,19 @@ export class InventoryService {
       resolveActor: uuid => this.getInventoryActor({ create: false, groupActorId: uuid.slice(6) })
     });
     const workflow = new ItemInstanceWorkflow({ journal: this.mutationJournal, coordinator: this.mutationCoordinator, documents });
-    const result = await workflow.run({ operationId, sourceActorUuid: actorUuid, sourceItemId: itemId,
+    const actor = await this.getInventoryActor({ create: false, groupActorId });
+    const native = this.canUseNativeInventory(actor);
+    const intent = { operationId, sourceActorUuid: actorUuid, sourceItemId: itemId,
       destinationActorUuid: actorUuid, quantity, targetFolderId: folderId, heroSlotId: null,
-      expectedSourceQuantity: expectedSourceQuantity ?? null }, {
+      expectedSourceQuantity: expectedSourceQuantity ?? null };
+    const context = {
       sender,
-      assertAuthority: () => this.#assertSourceDepletionAuthority(),
+      assertAuthority: () => {
+        if (native) { if (!this.canUseNativeInventory(actor)) throw new Error("Недостаточно прав на склад."); }
+        else this.#assertSourceDepletionAuthority();
+      },
       authorize: ({ sourceActor }) => {
-        const context = this.moduleApi.groupContextService.resolveForGroup(sourceActor.id);
+        const context = native ? {} : this.moduleApi.groupContextService.resolveForGroup(sourceActor.id);
         const owner = actor => actor?.testUserPermission?.(sender, "OWNER") || actor?.ownership?.[sender?.id] >= 3;
         if (!sender?.isGM && !owner(sourceActor) && !(context.members ?? []).some(owner)) {
           throw new Error("Недостаточно прав для организации инвентаря группы.");
@@ -5607,7 +6032,9 @@ export class InventoryService {
         const before = sourceActor.getFlag(MODULE_ID, "inventoryFolders")?.itemFolderIds?.[targetId] ?? null;
         return [{ actor: "source", before: { [path]: before }, after: { [path]: folderId } }];
       }
-    });
+    };
+    const run = () => workflow[native ? "runNative" : "run"](intent, context);
+    const result = await (native ? this.#runNativeIntent(`folder:${operationId ?? ""}`, intent, run) : run());
     return { ...result, actorId: groupActorId, folderId };
   }
 
@@ -5737,6 +6164,14 @@ export class InventoryService {
     const fingerprint = JSON.stringify({ kind, ...canonicalRequest });
     const recordId = `inventory-rule:${groupActorId}:${operationId}`;
     return this.#runInventoryOrganizationMutation(groupActorId, async (actor) => {
+      if (this.canUseNativeInventory(actor)) {
+        return this.#runNativeIntent(recordId, { kind, ...canonicalRequest }, async () => {
+          const { nextState, outcome } = this.#buildInventoryIngressRuleMutation(kind,
+            this.#readInventoryIngressRuleState(actor), canonicalRequest, this.#readInventoryFolderState(actor));
+          if (outcome.changed) await this.#writeInventoryIngressRuleState(actor, nextState);
+          return outcome;
+        });
+      }
       let record = await this.mutationJournal.find(recordId);
       if (record) {
         this.#assertInventoryIngressRuleRecord(record, fingerprint);
@@ -5958,6 +6393,7 @@ export class InventoryService {
       });
     };
 
+    const sourceMergeGroups = buildLegacyInventorySourceMergeGroups(legacyActor);
     const sourceCurrency = buildCurrencySnapshot(legacyActor);
     const currencyAlreadyApplied = Number(pairState.currencyAppliedAt) > 0
       || Number(getLegacyInventoryCurrencyPairState(groupActor, pairKey).appliedAt) > 0;
@@ -5990,20 +6426,24 @@ export class InventoryService {
     let mergedItems = 0;
     let createdItems = 0;
 
-    for (const { key, itemData: sourceItemData, quantity: sourceTotalQuantity } of buildLegacyInventorySourceMergeGroups(legacyActor).values()) {
-      const targetItem = mergeIndex.get(key) ?? null;
+    for (const { key, itemData: sourceItemData, quantity: sourceTotalQuantity } of sourceMergeGroups.values()) {
+      let targetItem = mergeIndex.get(key) ?? null;
+      if (isInventoryMaterialItemData(sourceItemData)) {
+        const candidates = collectionValues(groupActor.items).filter(item => getLegacyInventoryMergeKey(item.toObject()) === key && itemsCanMergeInInventory(item, sourceItemData));
+        targetItem = candidates.find(item => toNumber(getLegacyInventoryItemPairState(item, pairKey, key).quantityApplied, 0) > 0) ?? candidates[0] ?? null;
+      }
       const appliedQuantity = Math.max(
         toNumber(getLegacyInventoryMergePairState(context.groupState, pairKey).itemsByKey?.[key]?.quantityApplied, 0),
         toNumber(targetItem ? getLegacyInventoryItemPairState(targetItem, pairKey, key).quantityApplied : 0, 0)
       );
-      const remainingQuantity = roundNumber(sourceTotalQuantity - appliedQuantity, 2);
+      const remainingQuantity = isInventoryMaterialItemData(sourceItemData) ? roundStockQuantity(sourceTotalQuantity - appliedQuantity) : roundNumber(sourceTotalQuantity - appliedQuantity, 2);
       if (remainingQuantity <= 0) {
         continue;
       }
 
       const itemAppliedAt = Date.now();
       if (targetItem) {
-        const nextQuantity = roundNumber(getRawQuantity(targetItem.toObject?.() ?? targetItem) + remainingQuantity, 2);
+        const nextQuantity = isInventoryMaterialItemData(sourceItemData) ? roundStockQuantity(getRawQuantity(targetItem.toObject?.() ?? targetItem) + remainingQuantity) : roundNumber(getRawQuantity(targetItem.toObject?.() ?? targetItem) + remainingQuantity, 2);
         const itemPairs = foundry.utils.deepClone(targetItem.flags?.[MODULE_ID]?.legacyInventoryItemMergePairs ?? {});
         itemPairs[pairKey] = {
           ...(itemPairs[pairKey] ?? {}),
@@ -6014,7 +6454,7 @@ export class InventoryService {
           }
         };
         await targetItem.update({
-          "system.quantity": nextQuantity,
+          ...buildInventoryItemQuantityPatch(targetItem.toObject(), nextQuantity),
           [`flags.${MODULE_ID}.legacyInventoryItemMergePairs`]: itemPairs
         });
         await persistPairProgress((nextPairState) => {
@@ -6029,7 +6469,7 @@ export class InventoryService {
         continue;
       }
 
-      foundry.utils.setProperty(sourceItemData, "system.quantity", remainingQuantity);
+      setInventoryItemQuantityData(sourceItemData, remainingQuantity);
       sourceItemData.flags = sourceItemData.flags && typeof sourceItemData.flags === "object" ? sourceItemData.flags : {};
       sourceItemData.flags[MODULE_ID] = sourceItemData.flags[MODULE_ID] && typeof sourceItemData.flags[MODULE_ID] === "object"
         ? sourceItemData.flags[MODULE_ID]
@@ -6283,8 +6723,9 @@ export class InventoryService {
 
   async buildModelItemData(sourceType, sourceId, quantity = 1) {
     const model = await this.moduleApi.getModel();
-    const safeQuantity = Math.max(0.01, roundNumber(toNumber(quantity, 1), 2));
     const normalizedSourceType = normalizeInventorySourceType(sourceType);
+    const safeQuantity = normalizedSourceType === "material"
+      ? roundStockQuantity(toNumber(quantity, 1)) : Math.max(0.01, roundNumber(toNumber(quantity, 1), 2));
 
     if (normalizedSourceType === "material") {
       const material = model.materialById?.get(sourceId) ?? null;
@@ -6311,8 +6752,8 @@ export class InventoryService {
         throw new Error("Магический предмет не найден в компендиуме.");
       }
 
-      const itemData = sanitizeEmbeddedItemData(document.toObject());
-      foundry.utils.setProperty(itemData, "system.quantity", safeQuantity);
+      const itemData = sanitizeEmbeddedItemData(document.toObject(), { sourceUuid: document.uuid });
+      setInventoryItemQuantityData(itemData, safeQuantity);
       itemData.flags = itemData.flags && typeof itemData.flags === "object" ? itemData.flags : {};
       itemData.flags[MODULE_ID] = {
         ...(itemData.flags[MODULE_ID] ?? {}),
@@ -6426,12 +6867,12 @@ export class InventoryService {
     const narrativeRow = cleanId(row.narrativeVariantId) !== "";
     const safeQuantity = narrativeRow || hasLootgenNarrative(row.itemData)
       ? 1
-      : Math.max(0.01, roundNumber(toNumber(row.quantity, 1), 2));
+      : row.sourceType === "material" || isInventoryMaterialItemData(row.itemData) ? roundStockQuantity(toNumber(row.quantity, 1)) : Math.max(0.01, roundNumber(toNumber(row.quantity, 1), 2));
     if (allowPersistedItemData && row.itemData && typeof row.itemData === "object") {
       const persistedItemData = sanitizeEmbeddedItemData(row.itemData);
       if (persistedItemData.flags?.[MODULE_ID]) delete persistedItemData.flags[MODULE_ID][RUNTIME_ITEM_GRAPH_FLAG];
       if (row.runtimeGraph) foundry.utils.setProperty(persistedItemData, `flags.${MODULE_ID}.${RUNTIME_ITEM_GRAPH_FLAG}`, foundry.utils.deepClone(row.runtimeGraph));
-      foundry.utils.setProperty(persistedItemData, "system.quantity", safeQuantity);
+      setInventoryItemQuantityData(persistedItemData, safeQuantity);
       persistedItemData.name = formatDurabilityItemName(
         persistedItemData.name,
         persistedItemData.flags?.[MODULE_ID]?.durability
@@ -6446,7 +6887,7 @@ export class InventoryService {
         sourceDocumentId: cleanId(row.sourceDocumentId)
       });
       itemData = sanitizeEmbeddedItemData(sourceData);
-      foundry.utils.setProperty(itemData, "system.quantity", safeQuantity);
+      setInventoryItemQuantityData(itemData, safeQuantity);
       foundry.utils.setProperty(itemData, "system.equipped", false);
       clearCraftOutputAttunement(itemData);
       itemData.flags = itemData.flags && typeof itemData.flags === "object" ? itemData.flags : {};
@@ -6544,9 +6985,13 @@ export class InventoryService {
     return true;
   }
 
-  async getPartySnapshot({ actor = null } = {}) {
+  async getPartySnapshot({ actor = null, groupActorId = "" } = {}) {
     const state = this.#getState();
-    const inventoryActor = actor ?? await this.getInventoryActor({ create: false });
+    const requestedGroupId = cleanId(groupActorId);
+    const inventoryActor = actor ?? (requestedGroupId
+      ? this.#resolveSupplyConsumptionActor(requestedGroupId)
+      : await this.getInventoryActor({ create: false }));
+    const coverage = this.#getSupplyCoverage(state, inventoryActor);
     const partyWeightSnapshot = buildActorInventoryWeightSnapshot(inventoryActor);
     const partyInventoryWeight = partyWeightSnapshot.weightLb;
     const model = inventoryActor ? await this.moduleApi.getModel() : null;
@@ -6563,7 +7008,8 @@ export class InventoryService {
         const weightSnapshot = buildActorInventoryWeightSnapshot(actorDocument);
         const inventoryWeight = weightSnapshot.weightLb;
         const effectiveStrength = memberState.strOverride ?? getActorStrength(actorDocument);
-        const capacityMultiplier = memberState.capModOverride ?? state.defaultCapMod;
+        const capacityMultiplier = (memberState.capModOverride ?? state.defaultCapMod)
+          + getMechanizedClothingBonuses(actorDocument).capacityMultiplierBonus;
         const legacyCapacityLb = memberState.role === "transport"
           ? roundNumber(memberState.capBonusLb, 2)
           : roundNumber((effectiveStrength * capacityMultiplier) + memberState.capBonusLb, 2);
@@ -6641,8 +7087,8 @@ export class InventoryService {
     const totalCapacityLb = roundNumber(partyMembers.reduce((sum, member) => sum + member.capacityLb, 0), 2);
     const foodRequiredPerDay = roundNumber(partyMembers.reduce((sum, member) => sum + member.foodPerDay, 0), 2);
     const waterRequiredPerDay = roundNumber(partyMembers.reduce((sum, member) => sum + member.waterGalPerDay, 0), 2);
-    const totalFoodPerDay = state.coverFoodExpenses ? 0 : foodRequiredPerDay;
-    const totalWaterGalPerDay = state.coverWaterExpenses ? 0 : waterRequiredPerDay;
+    const totalFoodPerDay = coverage.coverFoodExpenses ? 0 : foodRequiredPerDay;
+    const totalWaterGalPerDay = coverage.coverWaterExpenses ? 0 : waterRequiredPerDay;
     const totalEnergyCurrent = roundNumber(partyMembers.reduce((sum, member) => sum + member.energyCurrent, 0), 0);
     const totalEnergyMax = roundNumber(partyMembers.reduce((sum, member) => sum + member.energyMax, 0), 0);
     const availableActors = membershipManagedByNativeGroup
@@ -6677,8 +7123,7 @@ export class InventoryService {
 
     return {
       defaultCapMod: state.defaultCapMod,
-      coverFoodExpenses: state.coverFoodExpenses,
-      coverWaterExpenses: state.coverWaterExpenses,
+      ...coverage,
       members: partyMembers,
       memberCount: partyMembers.length,
       emptyMembers: partyMembers.length === 0,
@@ -6872,7 +7317,7 @@ export class InventoryService {
       .sort((left, right) => left.name.localeCompare(right.name, "ru"));
     const normalizedSearch = normalizeText(search);
     const filteredItems = allItems.filter((entry) => {
-      if (typeFilter !== "all" && entry.sourceType !== typeFilter) {
+      if (!itemMatchesType(entry, typeFilter)) {
         return false;
       }
 
@@ -6901,6 +7346,7 @@ export class InventoryService {
     return {
       actor: {
         id: actor.id,
+        type: actor.type,
         name: actor.name,
         img: actor.img,
         currencyLabel: currency.label,
@@ -6919,23 +7365,58 @@ export class InventoryService {
     };
   }
 
-  async updateItemQuantity(itemId, nextQuantity) {
-    const actor = await this.getInventoryActor({ create: true });
-    this.#assertCanManagePartyInventory(actor);
+  async updateItemQuantity(itemId, nextQuantity, { groupActorId = "", expectedSourceQuantity = null } = {}) {
+    const actor = await this.getInventoryActor({ create: true, groupActorId });
+    if (!this.canDropInventoryItems(actor)) this.#assertCanManagePartyInventory(actor);
     const item = actor?.items.get(itemId) ?? null;
     if (!item) {
       throw new Error("Предмет не найден в партийном инвентаре.");
     }
 
-    const safeQuantity = roundNumber(toNumber(nextQuantity, 0), 2);
+    if (!Number.isFinite(nextQuantity) || nextQuantity < 0) throw new Error("Некорректное количество предмета.");
+    if (isManagedPartyGroup(actor) && !this.canUseNativeInventory(actor)) {
+      const payload = {
+        groupActorId: actor.id, itemId: cleanId(itemId), nextQuantity,
+        expectedSourceQuantity: expectedSourceQuantity ?? getRawQuantity(item.toObject())
+      };
+      await this.moduleApi.executeItemQuantityMutation(payload);
+      return nextQuantity <= 0 ? null : actor.items.get(itemId) ?? null;
+    }
+    if (expectedSourceQuantity !== null && !inventoryQuantitiesMatch(getRawQuantity(item.toObject()), expectedSourceQuantity, item.toObject())) {
+      throw new Error("Количество предмета изменилось. Откройте редактирование заново.");
+    }
+    return this.#writeItemQuantity(item, nextQuantity);
+  }
+
+  async executeItemQuantityMutation({ groupActorId, itemId, nextQuantity, expectedSourceQuantity }) {
+    const actor = await this.getInventoryActor({ create: false, groupActorId });
+    if (this.canUseNativeInventory(actor)) {
+      await this.updateItemQuantity(itemId, nextQuantity, { groupActorId, expectedSourceQuantity });
+      return { actorId: actor.id, itemId, quantity: nextQuantity };
+    }
+    this.#assertSourceDepletionAuthority();
+    return this.#runInventoryOrganizationMutation(groupActorId, async actor => {
+      this.#assertSourceDepletionAuthority();
+      const item = actor?.items.get(itemId);
+      if (!item) throw new Error("Предмет не найден в партийном инвентаре.");
+      if (!Number.isFinite(nextQuantity) || nextQuantity < 0) throw new Error("Некорректное количество предмета.");
+      if (!inventoryQuantitiesMatch(getRawQuantity(item.toObject()), expectedSourceQuantity, item.toObject())) {
+        throw new Error("Количество предмета изменилось. Откройте редактирование заново.");
+      }
+      await this.#writeItemQuantity(item, nextQuantity);
+      return { actorId: actor.id, itemId, quantity: nextQuantity };
+    });
+  }
+
+  async #writeItemQuantity(item, nextQuantity) {
+    const safeQuantity = isInventoryMaterialItemData(item.toObject())
+      ? roundStockQuantity(toNumber(nextQuantity, 0)) : roundNumber(toNumber(nextQuantity, 0), 2);
     if (safeQuantity <= 0) {
       await item.delete();
       return null;
     }
 
-    await item.update({
-      "system.quantity": safeQuantity
-    });
+    await item.update(buildInventoryItemQuantityPatch(item.toObject(), safeQuantity));
 
     return item;
   }
@@ -6962,13 +7443,22 @@ export class InventoryService {
     return this.#deleteInventoryItemFromActor(actor, itemId);
   }
 
-  async takeInventoryItemToCharacter(itemId, { actorId = "", quantity = 1, mutationId = "" } = {}) {
-    const actor = await this.getInventoryActor({ create: true });
+  async takeInventoryItemToCharacter(itemId, { actorId = "", quantity = 1, mutationId = "", groupActorId = "", expectedSourceQuantity = null } = {}) {
+    const actor = await this.getInventoryActor({ create: true, groupActorId });
     if (!actor) {
       throw new Error("Не удалось получить партийный инвентарь.");
     }
 
     const targetActor = this.#resolveRecipientCharacter(actorId, actor);
+    if (this.canUseNativeInventory(actor) && targetActor.canUserModify?.(game.user, "update") === true) {
+      return this.#runNativeIntent(`take:${mutationId}`, { itemId, quantity, actorId: actor.id, targetActorId: targetActor.id, expectedSourceQuantity },
+        () => isInventoryGraphItem(actor, actor.items.get(itemId))
+          ? transferInventoryGraphNative({ source: actor, target: targetActor, itemId, quantity, expectedSourceQuantity,
+              operationId: createInventoryMutationId("native-tree-take", mutationId), assertAuthority: () => {
+                if (!this.canUseNativeInventory(actor) || targetActor.canUserModify?.(game.user, "update") !== true) throw new Error("Недостаточно прав на перенос предметов.");
+              } })
+          : this.#takeNativeInventoryItem(actor, itemId, targetActor, quantity, expectedSourceQuantity));
+    }
     let operationId = createInventoryMutationId("inventory-take", mutationId);
     if (!mutationId) {
       const pending = (await this.mutationJournal.listPending()).find(record => record.kind === INVENTORY_GRAPH_TRANSFER_KIND
@@ -6983,7 +7473,8 @@ export class InventoryService {
         inventoryActorId: actor.id,
         itemId: cleanId(itemId),
         mutationId: operationId,
-        quantity: Math.max(0.01, roundNumber(toNumber(quantity, 1), 2)),
+        quantity: roundStockQuantity(toNumber(quantity, 1)),
+        ...(expectedSourceQuantity !== null ? { expectedSourceQuantity } : {}),
         targetActorId: targetActor.id
       });
     }
@@ -6997,7 +7488,7 @@ export class InventoryService {
         inventoryActorUuid: actor.uuid,
         itemId: cleanId(itemId),
         targetActorUuid: targetActor.uuid,
-        quantity: Math.max(0.01, roundNumber(toNumber(quantity, 1), 2))
+        quantity: roundStockQuantity(toNumber(quantity, 1))
       });
       return {
         requested: true,
@@ -7007,7 +7498,7 @@ export class InventoryService {
       };
     }
 
-    return this.#takeInventoryItemFromActor(actor, itemId, targetActor, quantity, { mutationId: operationId });
+    return this.#takeInventoryItemFromActor(actor, itemId, targetActor, quantity, { mutationId: operationId, expectedSourceQuantity });
   }
 
   async sellInventoryItem(itemId, quantity = 1, { mutationId = "" } = {}) {
@@ -7017,12 +7508,14 @@ export class InventoryService {
     }
 
     const operationId = createInventoryMutationId("inventory-sale", mutationId);
+    if (this.canUseNativeInventory(actor)) return this.#runNativeIntent(`sale:${mutationId}`,
+      { actorId: actor.id, itemId, quantity }, () => this.#sellNativeInventoryItem(actor, itemId, quantity));
     if (!game.user?.isGM && typeof this.moduleApi.socketCommandBus?.request === "function") {
       return this.moduleApi.socketCommandBus.request(INVENTORY_SALE_COMMAND, {
         inventoryActorId: actor.id,
         itemId: cleanId(itemId),
         mutationId: operationId,
-        quantity: Math.max(0.01, roundNumber(toNumber(quantity, 1), 2))
+        quantity: roundStockQuantity(toNumber(quantity, 1))
       });
     }
     if (!this.canManagePartyInventory(actor)) {
@@ -7030,7 +7523,7 @@ export class InventoryService {
       this.#emitInventoryItemActionRequest("sell", {
         inventoryActorUuid: actor.uuid,
         itemId: cleanId(itemId),
-        quantity: Math.max(0.01, roundNumber(toNumber(quantity, 1), 2))
+        quantity: roundStockQuantity(toNumber(quantity, 1))
       });
       return {
         requested: true,
@@ -7070,7 +7563,7 @@ export class InventoryService {
 
     const currentCurrency = buildCurrencySnapshot(actor);
     const nextCurrency = buildNextCurrency(values, currentCurrency);
-    if (!game.user?.isGM && typeof this.moduleApi.socketCommandBus?.request === "function") {
+    if (!this.canUseNativeInventory(actor) && !game.user?.isGM && typeof this.moduleApi.socketCommandBus?.request === "function") {
       return this.moduleApi.socketCommandBus.request(INVENTORY_CURRENCY_UPDATE_COMMAND, {
         inventoryActorId: actor.id,
         values: nextCurrency
@@ -7088,7 +7581,7 @@ export class InventoryService {
     }
 
     const safeMode = normalizeCurrencyMode(mode);
-    if (!game.user?.isGM && typeof this.moduleApi.socketCommandBus?.request === "function") {
+    if (!this.canUseNativeInventory(actor) && !game.user?.isGM && typeof this.moduleApi.socketCommandBus?.request === "function") {
       return this.moduleApi.socketCommandBus.request(INVENTORY_CURRENCY_CONVERT_COMMAND, {
         inventoryActorId: actor.id,
         mode: safeMode
@@ -7191,7 +7684,7 @@ export class InventoryService {
       throw new Error("Не удалось получить партийный инвентарь.");
     }
 
-    const safeQuantity = Math.max(0.01, roundNumber(toNumber(quantity, 1), 2));
+    const safeQuantity = sourceType === "material" ? roundStockQuantity(toNumber(quantity, 1)) : Math.max(0.01, roundNumber(toNumber(quantity, 1), 2));
     const itemData = await this.buildModelItemData(sourceType, sourceId, safeQuantity);
     return this.#commitDirectInventoryIngress({
       actor,
@@ -7210,7 +7703,7 @@ export class InventoryService {
       throw new Error("Не удалось получить партийный инвентарь.");
     }
 
-    const safeQuantity = Math.max(0.01, roundNumber(toNumber(row.quantity, 1), 2));
+    const safeQuantity = row.sourceType === "material" || isInventoryMaterialItemData(row.itemData) ? roundStockQuantity(toNumber(row.quantity, 1)) : Math.max(0.01, roundNumber(toNumber(row.quantity, 1), 2));
     const itemData = await this.buildLootgenItemData(row);
     return this.#commitDirectInventoryIngress({
       actor,
@@ -7352,10 +7845,10 @@ export class InventoryService {
     }
     if (!record) {
       if (beforePrepare) await beforePrepare();
-      const requestedQuantity = Math.max(0.01, roundNumber(toNumber(quantity, 1), 2));
+      const requestedQuantity = roundStockQuantity(toNumber(quantity, 1));
       const itemData = await buildItemData(requestedQuantity);
-      const safeQuantity = hasLootgenNarrative(itemData) ? 1 : requestedQuantity;
-      if (hasLootgenNarrative(itemData)) foundry.utils.setProperty(itemData, "system.quantity", 1);
+      const safeQuantity = hasLootgenNarrative(itemData) ? 1 : isInventoryMaterialItemData(itemData) ? getRawQuantity(itemData) : Math.max(0.01, roundNumber(requestedQuantity, 2));
+      if (hasLootgenNarrative(itemData)) setInventoryItemQuantityData(itemData, 1);
       const composition = preparedLootgenFingerprint ? readLootgenPreparedComposition(itemData) : null;
       if (composition && safeQuantity !== 1) throw new Error("Prepared lootgen graph quantity must be one.");
       const candidate = this.#findInventoryMergeCandidate(actor, itemData);
@@ -7381,7 +7874,7 @@ export class InventoryService {
           itemId: candidate?.id ?? "",
           created: !candidate,
           beforeQuantity,
-          afterQuantity: roundNumber(beforeQuantity + safeQuantity, 2),
+          afterQuantity: roundStockQuantity(beforeQuantity + safeQuantity),
           delta: safeQuantity
         }
       });
@@ -7420,10 +7913,10 @@ export class InventoryService {
             throw this.#inventoryReconciliationError("Inventory grant target quantity changed.");
           }
           try {
-            await item.update({ "system.quantity": record.targetReceipt.afterQuantity });
+            await item.update(buildInventoryItemQuantityPatch(item.toObject(), record.targetReceipt.afterQuantity));
           }
           catch (error) {
-            if (!inventoryQuantitiesMatch(getRawQuantity(item.toObject()), record.targetReceipt.afterQuantity)) throw error;
+            if (!inventoryQuantitiesMatch(getRawQuantity(item.toObject()), record.targetReceipt.afterQuantity, item.toObject())) throw error;
           }
         }
       }
@@ -7454,7 +7947,16 @@ export class InventoryService {
     return foundry.utils.deepClone(result);
   }
 
-  addCurrencyToInventoryOnce(coins = {}, mutationId = "", { groupActorId = "" } = {}) {
+  async addCurrencyToInventoryOnce(coins = {}, mutationId = "", { groupActorId = "", native = false } = {}) {
+    if (native) {
+      const actor = await this.getInventoryActor({ create: false, groupActorId });
+      if (!this.canUseNativeInventory(actor)) throw new Error("Недостаточно прав на склад.");
+      return this.#runNativeIntent(`currency:${mutationId}`, { groupActorId: actor.id, coins }, async () => {
+        const before = buildCurrencySnapshot(actor), after = { ...before };
+        for (const key of ["pp", "gp", "ep", "sp", "cp"]) after[key] += Math.max(0, Math.floor(toNumber(coins[key], 0)));
+        return this.#updateCurrencyOnActor(actor, after);
+      });
+    }
     const frozenCoins = foundry.utils.deepClone(coins ?? {});
     const requestedGroupActorId = cleanId(groupActorId);
     return this.mutationCoordinator.run(
@@ -7552,28 +8054,43 @@ export class InventoryService {
     );
   }
 
+  async #craftStockRequest(request, rawRequest, record, actor) {
+    if (record) return record.accountingBasis ?? request;
+    if (request.materialAccountingVersion === 2) return request;
+    const nested = rawRequest.reservation ?? rawRequest.materialReservation ?? rawRequest;
+    if (nested.materialAccountingVersion === 1 || rawRequest.materialAccountingVersion === 1) return request;
+    const model = await this.moduleApi.getModel?.();
+    const weight = id => Number(model?.materialById?.get?.(id)?.weightLb ?? model?.materialById?.get?.(id)?.weight
+      ?? model?.materials?.find(row => row.id === id)?.weightLb ?? model?.materials?.find(row => row.id === id)?.weight
+      ?? (this.#findMaterialInventoryItem(actor, id) ? readInventoryItemUnitWeight(this.#findMaterialInventoryItem(actor, id).toObject()) : 1));
+    return { ...request, materialAccountingVersion: 2, predominantUnitWeightLb: weight(request.predominantMaterialId), baseRawUnitWeightLb: weight(request.baseRawMaterialId) };
+  }
+
   async getCraftResourceAvailability(request = {}) {
     const normalizedRequest = normalizeCraftResourceRequest(request, { requireProjectId: false });
     const requestedGroupId = cleanId(request?.groupId);
     const actor = requestedGroupId
       ? this.moduleApi.groupContextService?.resolveForGroup?.(requestedGroupId)?.groupActor ?? null
       : await this.getInventoryActor({ create: false });
-    const rows = collectCraftMaterialResources(normalizedRequest).map((resource) => {
+    const stockRequest = await this.#craftStockRequest(normalizedRequest, request, null, actor);
+    const rows = collectCraftMaterialResources(stockRequest).map((resource) => {
+      const unitWeight = craftMaterialWeight(stockRequest, resource.sourceId);
       const available = actor
-        ? this.#findMaterialInventoryItems(actor, resource.sourceId).reduce((total, item) => (
-          roundCraftQuantity(total + Math.max(0, getRawQuantity(item.toObject())))
+        ? this.#findMaterialInventoryItems(actor, resource.sourceId).filter(item => stockRequest.materialAccountingVersion !== 2 || !(unitWeight > 0) || readInventoryItemUnitWeight(item.toObject()) === unitWeight).reduce((total, item) => (
+          roundStockQuantity(total + Math.max(0, getRawQuantity(item.toObject())))
         ), 0)
         : 0;
       return {
         sourceId: resource.sourceId,
         required: resource.quantity,
         available,
-        sufficient: available + 1e-9 >= resource.quantity,
+        sufficient: available >= resource.quantity,
         components: foundry.utils.deepClone(resource.components)
       };
     });
     return {
-      sufficient: rows.every((row) => row.sufficient),
+      sufficient: rows.every((row) => row.sufficient) && (normalizedRequest.currencyCopper ?? 0) <= actorCurrencyToCopper(actor),
+      ...(normalizedRequest.currencyCopper ? { currencyCopper: actorCurrencyToCopper(actor) } : {}),
       inventoryActorId: cleanId(actor?.id),
       rows
     };
@@ -7596,10 +8113,14 @@ export class InventoryService {
       this.#assertCraftMutationScope(record, execution, "Craft reservation");
     }
     else {
-      const receipts = this.#prepareCraftDebitReceipts(actor, request);
+      const stockRequest = await this.#craftStockRequest(request, quote, null, actor);
+      options.beforeReservation?.(actor);
+      const receipts = this.#prepareCraftDebitReceipts(actor, stockRequest);
       record = await this.#startCraftMutationRecord(execution, {
         id: operationId,
         kind: "craft-reservation",
+        materialAccountingVersion: stockRequest.materialAccountingVersion ?? 1,
+        accountingBasis: stockRequest,
         phase: "prepared",
         actorId: actor.id,
         groupId: execution.groupId,
@@ -7662,8 +8183,9 @@ export class InventoryService {
     return result;
   }
 
-  async #writeMemberStates(actorIds, mutator, { guard, inventoryActor = null } = {}) {
+  async #writeMemberStates(actorIds, mutator, { guard, inventoryActor } = {}) {
     const ids = [...new Set((actorIds ?? []).map(cleanId).filter(Boolean))];
+    const capturedActor = inventoryActor === undefined ? this.#getGroupInventoryActor() : inventoryActor;
     const writeLegacyState = () => this.#writeState((state) => {
       const members = new Map(ids.map((actorId) => [
         actorId,
@@ -7674,29 +8196,31 @@ export class InventoryService {
         state.members[actorId] = this.#normalizeMemberState(memberState, memberState.role);
       }
       return result;
-    }, { guard });
-    const groupActor = this.#isNativeGroupInventoryActor(inventoryActor)
-      ? inventoryActor
-      : this.#getGroupInventoryActor();
+    }, { guard, inventoryActor: capturedActor });
+    const groupActor = this.#isNativeGroupInventoryActor(capturedActor) ? capturedActor : null;
     if (!groupActor) {
+      if (!capturedActor && !game.user?.isGM) throw new Error("Партийным инвентарём управляют владельцы склада.");
       return writeLegacyState();
     }
 
-    const nativeMemberIds = new Set(getGroupMemberActors(groupActor)
-      .map((actor) => cleanId(actor?.id))
-      .filter(Boolean));
-    if (ids.some((actorId) => !nativeMemberIds.has(actorId))) {
-      throw new Error("Участник группы не найден в листе dnd5e группы.");
-    }
-    guard?.();
-    if (!this.canManagePartyInventory(groupActor)) {
-      throw new Error("Партийным инвентарём управляют владельцы склада.");
-    }
+    const assertScope = () => {
+      guard?.();
+      let currentActor = groupActor;
+      if (this.moduleApi.groupContextService?.resolveForGroup) {
+        currentActor = this.moduleApi.groupContextService.resolveForGroup(groupActor.id)?.groupActor;
+        if (currentActor?.id !== groupActor.id || currentActor.type !== "group") throw new Error("Групповой инвентарь больше недоступен.");
+      }
+      const nativeMemberIds = new Set(getGroupMemberActors(currentActor).map(actor => cleanId(actor?.id)).filter(Boolean));
+      if (ids.some(actorId => !nativeMemberIds.has(actorId))) throw new Error("Участник группы не найден в листе dnd5e группы.");
+      if (!this.canManagePartyInventory(currentActor)) throw new Error("Партийным инвентарём управляют владельцы склада.");
+    };
+    assertScope();
     if (typeof this.moduleApi.groupContextService?.mutateGroupState !== "function") {
       return writeLegacyState();
     }
     const legacyMembers = this.#getState().members;
     const result = await this.moduleApi.groupContextService.mutateGroupState(groupActor.id, (groupState) => {
+      assertScope();
       groupState.memberStateByActorId = groupState.memberStateByActorId
         && typeof groupState.memberStateByActorId === "object"
         ? groupState.memberStateByActorId
@@ -7749,10 +8273,13 @@ export class InventoryService {
       this.#assertCraftMutationScope(record, execution, "Craft release");
     }
     else {
-      const receipts = await this.#prepareCraftCreditReceipts(actor, request, operationId, execution);
+      const stockRequest = await this.#craftStockRequest(request, source, null, actor);
+      const receipts = await this.#prepareCraftCreditReceipts(actor, stockRequest, operationId, execution);
       record = await this.#startCraftMutationRecord(execution, {
         id: operationId,
         kind: "craft-release",
+        materialAccountingVersion: stockRequest.materialAccountingVersion ?? 1,
+        accountingBasis: stockRequest,
         phase: "prepared",
         actorId: actor.id,
         groupId: execution.groupId,
@@ -7790,11 +8317,11 @@ export class InventoryService {
   async #executeCreateCraftOutputsOnce(outputs, mutationId, options) {
     const execution = this.#resolveCraftExecutionContext(options);
     const stableMutationId = requireCraftMutationId(mutationId);
-    const request = normalizeCraftOutputs(outputs);
+    const request = normalizeCraftOutputs(outputs, options.allowMagic === true);
     const operationId = createInventoryMutationId("craft-output", stableMutationId);
     let record = await this.#findCraftMutationRecord(execution, operationId);
     const actor = execution.actor;
-    this.#assertCanManagePartyInventory(actor);
+    if (execution.actorId === execution.groupActorId) this.#assertCanManagePartyInventory(actor);
     if (!actor) {
       throw new Error("Party inventory is unavailable for craft output.");
     }
@@ -7858,7 +8385,7 @@ export class InventoryService {
           }
         }
       }
-      if (!item || !inventoryQuantitiesMatch(getRawQuantity(item.toObject()), output.quantity)) {
+      if (!item || !inventoryQuantitiesMatch(getRawQuantity(item.toObject()), output.quantity, item.toObject())) {
         throw this.#inventoryReconciliationError("Craft output creation was not observed.");
       }
 
@@ -7905,6 +8432,8 @@ export class InventoryService {
 
   async breakItemToMaterial(itemId, quantity = 1, { mutationId = "" } = {}) {
     const actor = await this.getInventoryActor({ create: true });
+    if (this.canUseNativeInventory(actor)) return this.#runNativeIntent(`dismantle:${mutationId}`,
+      { actorId: actor.id, itemId, quantity }, () => this.#dismantleNativeInventoryItem(actor, itemId, quantity));
     const operationId = createInventoryMutationId("inventory-dismantle", mutationId);
     const safeQuantity = Math.max(1, Math.floor(toNumber(quantity, 1)));
     if (!game.user?.isGM && typeof this.moduleApi.socketCommandBus?.request === "function") {
@@ -7946,28 +8475,57 @@ export class InventoryService {
     });
   }
 
-  async updatePartyDefaults(patch = {}) {
-    return this.#writeState((state) => {
+  async updatePartyDefaults(patch = {}, { groupActorId = "", guard } = {}) {
+    const requestedGroupId = cleanId(groupActorId);
+    const groupActor = requestedGroupId
+      ? this.#resolveSupplyConsumptionActor(requestedGroupId)
+      : this.#getGroupInventoryActor();
+    if (groupActor && !this.moduleApi.groupContextService.getRegistry().groupsById[groupActor.id]) {
+      throw new Error(GROUP_CONTEXT_ERRORS.GROUP_NOT_FOUND);
+    }
+    guard?.();
+    this.#assertCanManagePartyInventory(groupActor);
+    const writeLegacy = () => this.#writeState((state) => {
       if (patch.defaultCapMod !== undefined) {
         const nextValue = Math.max(1, roundNumber(toNumber(patch.defaultCapMod, state.defaultCapMod), 2));
         state.defaultCapMod = nextValue;
       }
-      if (patch.coverFoodExpenses !== undefined) {
+      if (!groupActor && patch.coverFoodExpenses !== undefined) {
         state.coverFoodExpenses = patch.coverFoodExpenses === true;
       }
-      if (patch.coverWaterExpenses !== undefined) {
+      if (!groupActor && patch.coverWaterExpenses !== undefined) {
         state.coverWaterExpenses = patch.coverWaterExpenses === true;
       }
-
       return foundry.utils.deepClone(state);
-    });
+    }, { guard, inventoryActor: groupActor });
+    if (!groupActor) return writeLegacy();
+    if (patch.coverFoodExpenses !== undefined || patch.coverWaterExpenses !== undefined) {
+      const legacyState = this.#getState();
+      await this.moduleApi.groupContextService.mutateGroupState(groupActor.id, (groupState) => {
+        guard?.();
+        this.#resolveSupplyConsumptionActor(groupActor.id);
+        groupState.supplyCoverage = {
+          coverFoodExpenses: legacyState.coverFoodExpenses,
+          coverWaterExpenses: legacyState.coverWaterExpenses,
+          ...normalizeGroupSupplyCoverage(groupState.supplyCoverage)
+        };
+        for (const key of ["coverFoodExpenses", "coverWaterExpenses"]) {
+          if (patch[key] !== undefined) groupState.supplyCoverage[key] = patch[key] === true;
+        }
+      });
+      guard?.();
+    }
+    if (patch.defaultCapMod !== undefined) await writeLegacy();
+    const state = this.#getState();
+    return { ...state, ...this.#getSupplyCoverage(state, groupActor) };
   }
 
-  async updatePartyMember(actorId, patch = {}) {
+  async updatePartyMember(actorId, patch = {}, { groupActorId = "", guard, inventoryActor } = {}) {
     if (!actorId) {
       throw new Error("Не выбран участник группы.");
     }
 
+    const capturedActor = cleanId(groupActorId) ? this.#resolveSupplyConsumptionActor(cleanId(groupActorId)) : inventoryActor;
     return this.#writeMemberStates([actorId], (members) => {
       const currentState = members.get(actorId);
       const nextRole = patch.role !== undefined ? normalizeRole(patch.role) : currentState.role;
@@ -8006,7 +8564,7 @@ export class InventoryService {
       const normalized = this.#normalizeMemberState(nextMember, nextRole);
       members.set(actorId, normalized);
       return foundry.utils.deepClone(normalized);
-    });
+    }, { guard, inventoryActor: capturedActor });
   }
 
   async updatePartyMemberTool(actorId, toolId, patch = {}) {
@@ -8136,6 +8694,7 @@ export class InventoryService {
   }
 
   #buildSupplyConsumptionSnapshot(state, inventoryActor) {
+    const coverage = this.#getSupplyCoverage(state, inventoryActor);
     const members = this.#buildPartyMemberRows(state, inventoryActor)
       .map(({ actorId, actor: actorDocument, memberState }) => {
         const normalizedMember = this.#normalizeMemberState(memberState);
@@ -8156,12 +8715,11 @@ export class InventoryService {
     const waterRequiredPerDay = roundNumber(members.reduce((sum, member) => sum + member.waterGalPerDay, 0), 2);
 
     return {
-      coverFoodExpenses: state.coverFoodExpenses === true,
-      coverWaterExpenses: state.coverWaterExpenses === true,
+      ...coverage,
       members,
       memberCount: members.length,
-      totalFoodPerDay: state.coverFoodExpenses ? 0 : foodRequiredPerDay,
-      totalWaterGalPerDay: state.coverWaterExpenses ? 0 : waterRequiredPerDay
+      totalFoodPerDay: coverage.coverFoodExpenses ? 0 : foodRequiredPerDay,
+      totalWaterGalPerDay: coverage.coverWaterExpenses ? 0 : waterRequiredPerDay
     };
   }
 
@@ -8350,60 +8908,39 @@ export class InventoryService {
     return normalizeToolId(value);
   }
 
+  async listCraftToolChoices(actorId, toolId) {
+    const safeActorId = cleanId(actorId);
+    const required = this.resolveRebreyaToolId(toolId);
+    if (!safeActorId) return [];
+    const actor = game.actors?.get?.(safeActorId)
+      ?? collectionValues(game.actors).find((candidate) => candidate?.id === safeActorId);
+    const choices = [];
+    for (const item of collectionValues(actor?.items)) {
+      if (item?.type !== "tool") continue;
+      const flags = item.flags?.[MODULE_ID] ?? {};
+      const state = normalizeText(flags.durability?.state);
+      if (["broken", "destroyed"].includes(state) || getRawQuantity(item) <= 0) continue;
+      const family = this.resolveRebreyaToolId(flags.rebreyaToolId)
+        || this.resolveRebreyaToolId(flags.rebreyaToolLabel)
+        || getRebreyaCraftToolFamily(flags.gearId || flags.sourceId, item.system?.type?.baseItem)
+        || this.resolveRebreyaToolId(flags.linkedTool);
+      if (!family || (required && family !== required)) continue;
+      choices.push({
+        itemId: cleanId(item.id ?? item._id), itemUuid: cleanId(item.uuid),
+        name: String(item.name ?? ""), toolId: family, source: "item",
+        rank: Math.max(0, Math.floor(toNumber(flags.rank, 0)))
+      });
+    }
+    return choices.sort((left, right) => right.rank - left.rank);
+  }
+
   async resolveMemberToolAccess(actorId, toolId) {
     const safeActorId = cleanId(actorId);
     const normalizedToolId = this.resolveRebreyaToolId(toolId);
-    if (!safeActorId || !normalizedToolId) {
-      return null;
-    }
-
-    const actor = game.actors?.get?.(safeActorId)
-      ?? collectionValues(game.actors).find((candidate) => candidate?.id === safeActorId)
-      ?? null;
-    const itemCandidates = collectionValues(actor?.items)
-      .filter((item) => item?.type === "tool")
-      .map((item) => {
-        const itemData = item?.toObject?.() ?? item;
-        const flags = foundry.utils.deepClone(itemData?.flags?.[MODULE_ID] ?? {});
-        const durabilityState = normalizeText(flags.durability?.state);
-        if (getRawQuantity(itemData) <= 0 || ["broken", "destroyed"].includes(durabilityState)) {
-          return null;
-        }
-        const hasRebreyaMetadata = Boolean(
-          flags.managed
-          || flags.sourceType
-          || flags.sourceId
-          || flags.gearId
-          || flags.rebreyaToolId
-          || flags.rebreyaToolLabel
-          || flags.linkedTool
-        );
-        if (!hasRebreyaMetadata) {
-          return null;
-        }
-
-        const candidateToolId = [
-          flags.rebreyaToolId,
-          flags.rebreyaToolLabel,
-          flags.linkedTool,
-          foundry.utils.getProperty(item, "system.type.baseItem")
-        ]
-          .map((value) => this.resolveRebreyaToolId(value))
-          .find(Boolean) ?? "";
-        if (candidateToolId !== normalizedToolId) {
-          return null;
-        }
-
-        return {
-          rank: Math.max(0, Math.floor(toNumber(flags.rank, 0))),
-          source: "item",
-          itemUuid: cleanId(item.uuid)
-        };
-      })
-      .filter(Boolean)
-      .sort((left, right) => right.rank - left.rank);
-    if (itemCandidates.length) {
-      return foundry.utils.deepClone(itemCandidates[0]);
+    if (!safeActorId || !normalizedToolId) return null;
+    const [best] = await this.listCraftToolChoices(safeActorId, normalizedToolId);
+    if (best) {
+      return { rank: best.rank, source: best.source, itemUuid: best.itemUuid };
     }
 
     const memberTool = normalizeToolState(this.#getState().members?.[safeActorId]?.tools?.[normalizedToolId]);
@@ -8483,7 +9020,9 @@ export class InventoryService {
   async importDroppedItem(dropData, {
     groupActorId = "",
     folderId = null,
-    ingressPlan = null
+    ingressPlan = null,
+    quantity = undefined,
+    expectedSourceQuantity = null
   } = {}) {
     const normalizedGroupActorId = cleanId(groupActorId);
     const normalizedFolderId = normalizeInventoryFolderTarget(folderId);
@@ -8503,6 +9042,57 @@ export class InventoryService {
       return this.moduleApi.claimLootgenChatRowToInventory(lootgenClaim.lootId, lootgenClaim.rowId);
     }
 
+    if (this.canUseNativeInventory(actor) && dropData?.uuid) {
+      const nativeRequest = { groupActorId: actor.id, uuid: dropData.uuid,
+        quantity, expectedSourceQuantity, folderId: normalizedFolderId, ingressPlan };
+      const nativeKey = `import:${dropData.mutationId ?? ""}`;
+      if (dropData.mutationId && this.#nativeIntents.has(nativeKey)) return this.#runNativeIntent(nativeKey, nativeRequest, () => {});
+      const item = await resolveUuid(dropData.uuid);
+      const source = isActorDocument(item?.parent) ? item.parent : null;
+      if (isItemDocument(item) && (!source || source.canUserModify?.(game.user, "update") === true)) {
+        assertPhysicalInventoryItem(item);
+        if (source?.id === actor.id) return this.moveInventoryItemToFolder({ groupActorId: actor.id,
+          itemId: item.id, folderId: normalizedFolderId, ...(quantity !== undefined ? { quantity, expectedSourceQuantity,
+            operationId: createInventoryMutationId("inventory-folder-drop", dropData.mutationId) } : {}) });
+        return this.#runNativeIntent(nativeKey, nativeRequest, async () => {
+          const receipt = source ? this.#nativeSourceReceipt(item, quantity ?? getRawQuantity(item.toObject()), expectedSourceQuantity) : null;
+          if (receipt) await this.#validateNativeSplit(item, receipt.delta);
+          const operationId = createInventoryMutationId("inventory-import", dropData.mutationId);
+          const prepared = await this.#prepareImportedItemIngress(actor, item, { folderId: normalizedFolderId,
+            serializedPlan: ingressPlan, operationId, quantity, expectedSourceQuantity, native: true });
+          if (prepared.cancelled) return prepared.result;
+          return this.commitInventoryIngressBatch({ groupActorId: actor.id, batchMutationId: operationId, sourceOrigin: "import",
+            serializedPlan: prepared.serializedPlan }, { resolveRows: async () => [prepared.row], debitRow: async (_row, context) => {
+              if (!source) return;
+              const graph = prepared.row.itemData.flags?.[MODULE_ID]?.[RUNTIME_ITEM_GRAPH_FLAG];
+              if (graph) {
+                try {
+                  for (const target of context.targetReceipts) {
+                    if (!target.graphItemIds?.length || target.graphItemIds.some(id => !actor.items.get(id))) throw new Error("Создание полного дерева у получателя не подтверждено.");
+                    await materializeRuntimeItemGraph(actor, graph, `inventory-ingress:${operationId}:${context.sourceKey}:${target.outputIndex}`, target.itemData, { recoverMissing: true });
+                  }
+                  await deleteRuntimeItemGraph(source, graph, { assertAuthority: () => {
+                    if (!this.canUseNativeInventory(actor) || source.canUserModify?.(game.user, "update") !== true) throw new Error("Недостаточно прав на перенос предметов.");
+                  } });
+                }
+                catch (error) { if (!runtimeItemGraphMatchesSource(source, graph)) error.inventorySourceDebitUncertain = true; throw error; }
+                return;
+              }
+              try { await this.#applySourceReceipt(source, receipt); }
+              catch (error) { if (!this.#sourceReceiptState(source, receipt).before) error.inventorySourceDebitUncertain = true; throw error; }
+            }, acquisitionContext: { sourceType: "actor", sourceId: source?.id ?? "", sourceName: source?.name ?? "" } });
+        });
+      }
+    }
+    const previousImport = await this.#readSelectedImportRecord({
+      groupActorId: actor.id, itemUuid: dropData?.uuid, mutationId: dropData?.mutationId,
+      quantity, expectedSourceQuantity, folderId: normalizedFolderId
+    }, ingressPlan);
+    if (previousImport) {
+      if (!this.canDropInventoryItems(actor)) throw new Error("Недостаточно прав на групповой инвентарь.");
+      const terminal = this.#readInventoryTerminal(previousImport);
+      if (terminal.terminal) return terminal.value;
+    }
     const itemDocument = dropData?.uuid ? await resolveUuid(dropData.uuid) : null;
     if (!isItemDocument(itemDocument)) {
       throw new Error("Перетащите предмет из листа персонажа или компендиума.");
@@ -8513,12 +9103,14 @@ export class InventoryService {
     if (sourceActor && sourceActor.isOwner === false) {
       throw new Error("У вас нет прав на исходный предмет.");
     }
+    if (quantity !== undefined && expectedSourceQuantity === null) expectedSourceQuantity = getRawQuantity(itemDocument.toObject());
 
     if (sourceActor?.id === actor.id) {
       return this.moveInventoryItemToFolder({
         groupActorId: actor.id,
         itemId: itemDocument.id,
-        folderId: normalizedFolderId
+        folderId: normalizedFolderId,
+        ...(quantity !== undefined ? { quantity, expectedSourceQuantity, operationId: createInventoryMutationId("inventory-folder-drop", dropData?.mutationId) } : {})
       });
     }
 
@@ -8526,7 +9118,7 @@ export class InventoryService {
     const prepared = await this.#prepareImportedItemIngress(actor, itemDocument, {
       folderId: normalizedFolderId,
       serializedPlan: ingressPlan,
-      operationId
+      operationId, quantity, expectedSourceQuantity
     });
     if (prepared.cancelled) return prepared.result;
     if (!game.user?.isGM && typeof this.moduleApi.socketCommandBus?.request === "function") {
@@ -8535,6 +9127,7 @@ export class InventoryService {
         itemUuid: itemDocument.uuid,
         mutationId: operationId,
         folderId: normalizedFolderId,
+        ...(quantity !== undefined ? { quantity, expectedSourceQuantity } : {}),
         ingressPlan: prepared.serializedPlan
       });
     }
@@ -8563,8 +9156,30 @@ export class InventoryService {
       mutationId: operationId,
       groupActorId: actor.id,
       folderId: normalizedFolderId,
-      serializedPlan: prepared.serializedPlan
+      serializedPlan: prepared.serializedPlan,
+      quantity, expectedSourceQuantity
     });
+  }
+
+  async #readSelectedImportRecord({ groupActorId, itemUuid, mutationId, folderId, quantity, expectedSourceQuantity }, serializedPlan = null) {
+    if (quantity === undefined || !cleanId(mutationId)) return null;
+    const record = await this.mutationJournal.find(`inventory-ingress:${cleanId(mutationId)}`);
+    if (!record) return null;
+    const saved = JSON.parse(record.fingerprint ?? "null");
+    const expectation = saved?.sourceExpectation;
+    const legacyGraph = !expectation && record.rows?.find(row => row.nativeImportSource?.itemUuid === itemUuid && row.quantity === quantity);
+    if (legacyGraph && saved?.sourceOrigin === "import" && saved.groupActorId === groupActorId
+      && saved.serializedPlan?.requestedFolderId === folderId
+      && (expectedSourceQuantity == null || expectedSourceQuantity === legacyGraph.quantity)
+      && (!serializedPlan || JSON.stringify(serializedPlan) === JSON.stringify(saved.serializedPlan))) return record;
+    if (saved?.sourceOrigin !== "import" || saved.groupActorId !== groupActorId
+      || saved.serializedPlan?.requestedFolderId !== folderId || expectation?.itemUuid !== itemUuid
+      || expectation.quantity !== quantity
+      || (expectedSourceQuantity != null && expectation.expectedSourceQuantity !== expectedSourceQuantity)
+      || (serializedPlan && JSON.stringify(serializedPlan) !== JSON.stringify(saved.serializedPlan))) {
+      throw this.#simpleTransferError("mutation-conflict", "Запрос переноса отличается от сохранённой операции.");
+    }
+    return record;
   }
 
   async #resolveNativeImportMutationId(itemDocument, actor, folderId, mutationId) {
@@ -8583,16 +9198,29 @@ export class InventoryService {
   async #prepareImportedItemIngress(actor, itemDocument, {
     folderId = null,
     serializedPlan = null,
-    operationId = ""
+    operationId = "",
+    quantity: selectedQuantity = undefined,
+    expectedSourceQuantity = null,
+    native = false
   } = {}) {
     const sourceActor = isActorDocument(itemDocument.parent) ? itemDocument.parent : null;
-    const existing = operationId ? await this.mutationJournal.find(`inventory-ingress:${operationId}`) : null;
-    const saved = existing?.rows?.find(row => row.nativeImportSource);
-    if (saved && (existing.groupActorId !== actor.id || saved.nativeImportSource.itemUuid !== itemDocument.uuid
+    const existing = operationId && !native ? await this.mutationJournal.find(`inventory-ingress:${operationId}`) : null;
+    if (selectedQuantity !== undefined && existing) {
+      await this.#readSelectedImportRecord({ groupActorId: actor.id, itemUuid: itemDocument.uuid, mutationId: operationId,
+        folderId, quantity: selectedQuantity, expectedSourceQuantity }, serializedPlan);
+      const terminal = this.#readInventoryTerminal(existing);
+      if (terminal.terminal) return { cancelled: true, result: terminal.value };
+    }
+    const saved = existing?.rows?.find(row => row.nativeImportSource || (selectedQuantity !== undefined && row.sourceKey === "item"));
+    if (saved?.nativeImportSource && (existing.groupActorId !== actor.id || saved.nativeImportSource.itemUuid !== itemDocument.uuid
       || saved.nativeImportSource.actorUuid !== sourceActor?.uuid || existing.requestedFolderId !== normalizeInventoryFolderTarget(folderId))) {
       throw this.#simpleTransferError("graph-manual-review", "Источник или назначение переноса изменились.");
     }
-    const itemData = saved ? foundry.utils.deepClone(saved.itemData) : sanitizeEmbeddedItemData(itemDocument.toObject());
+    let itemData = saved ? foundry.utils.deepClone(saved.itemData) : sanitizeEmbeddedItemData(itemDocument.toObject(), { sourceUuid: itemDocument.uuid });
+    if (selectedQuantity !== undefined && !saved) {
+      this.#assertTransferStock(itemDocument, selectedQuantity, expectedSourceQuantity);
+      itemData = withInventoryItemQuantity(itemData, selectedQuantity);
+    }
     let nativeImportSource = saved?.nativeImportSource ?? null;
     if (sourceActor && !saved) {
       if (itemDocument.flags?.[MODULE_ID]?.installedUpgrade?.hostItemId) throw new Error("Сначала снимите усовершенствование с предмета.");
@@ -8604,7 +9232,7 @@ export class InventoryService {
         nativeImportSource = { actorUuid: sourceActor.uuid, itemUuid: itemDocument.uuid };
       }
     }
-    if (sourceActor) {
+    if (sourceActor && !native) {
       const sourceIds = new Set(itemData.flags?.[MODULE_ID]?.[RUNTIME_ITEM_GRAPH_FLAG]?.nodes?.map(node => node._id) ?? [itemDocument.id]);
       const conflict = (await this.mutationJournal.listPending()).some(record => record.id !== `inventory-ingress:${operationId}`
         && record.rows?.some(row => row.nativeImportSource?.actorUuid === sourceActor.uuid
@@ -8660,7 +9288,7 @@ export class InventoryService {
       cleanId(payload.itemId),
       targetActor,
       payload.quantity,
-      { mutationId: cleanId(payload.mutationId) }
+      { mutationId: cleanId(payload.mutationId), expectedSourceQuantity: payload.expectedSourceQuantity ?? null }
     );
   }
 
@@ -8770,7 +9398,10 @@ export class InventoryService {
 
       const mutationId = this.#inventoryFolderBatchChildMutationId(operationId, action, itemId);
       try {
-        const result = action === "sell"
+        const result = this.canUseNativeInventory(actor)
+          ? await this.#runNativeIntent(`folder-${action}:${mutationId}`, { groupActorId, itemId, quantity },
+              () => action === "sell" ? this.#sellNativeInventoryItem(actor, itemId, quantity) : this.#dismantleNativeInventoryItem(actor, itemId, quantity))
+          : action === "sell"
           ? await this.executeSaleMutation({
               inventoryActorId: groupActorId,
               itemId,
@@ -8795,7 +9426,7 @@ export class InventoryService {
           const materialName = cleanId(result?.materialName);
           const materialQuantity = Math.max(0, toNumber(result?.materialWeight, 0));
           if (materialName && materialQuantity > 0) {
-            materialTotals.set(materialName, roundNumber((materialTotals.get(materialName) ?? 0) + materialQuantity, 2));
+            materialTotals.set(materialName, roundStockQuantity((materialTotals.get(materialName) ?? 0) + materialQuantity));
           }
         }
       }
@@ -8852,6 +9483,14 @@ export class InventoryService {
   async executeImportMutation(payload = {}) {
     const groupActorId = cleanId(payload.inventoryActorId);
     const inventoryActor = await this.getInventoryActor({ create: false, groupActorId });
+    const previousImport = await this.#readSelectedImportRecord({
+      groupActorId, itemUuid: payload.itemUuid, mutationId: payload.mutationId, folderId: payload.folderId,
+      quantity: payload.quantity, expectedSourceQuantity: payload.expectedSourceQuantity
+    }, payload.ingressPlan);
+    if (previousImport) {
+      const terminal = this.#readInventoryTerminal(previousImport);
+      if (terminal.terminal) return { ...terminal.value, actorId: inventoryActor.id, itemUuid: cleanId(payload.itemUuid) };
+    }
     const itemDocument = await resolveUuid(payload.itemUuid);
     if (!isManagedPartyGroup(inventoryActor) || !(itemDocument instanceof Item)) {
       throw new Error("Некорректные документы импорта предмета.");
@@ -8861,7 +9500,9 @@ export class InventoryService {
       mutationId: cleanId(payload.mutationId),
       groupActorId,
       folderId: normalizeInventoryFolderTarget(payload.folderId),
-      serializedPlan: payload.ingressPlan
+      serializedPlan: payload.ingressPlan,
+      quantity: payload.quantity,
+      expectedSourceQuantity: payload.expectedSourceQuantity ?? null
     });
     return {
       ...foundry.utils.deepClone(importResult),
@@ -8936,7 +9577,7 @@ export class InventoryService {
     const safeTransferId = cleanId(transferId);
     const safeTargetItemUuid = cleanId(targetItemUuid);
     const normalizedIdentity = normalizeInventoryTransferIdentity(expectedIdentity);
-    const safeExpectedQuantity = roundNumber(Number(expectedQuantity), 2);
+    const safeExpectedQuantity = roundStockQuantity(Number(expectedQuantity));
     const normalizedTargetReceipt = normalizeInventoryTransferTargetReceipt(
       targetReceipt,
       safeTargetItemUuid,
@@ -8980,8 +9621,8 @@ export class InventoryService {
     }
     if (!inventoryTransferIdentityMatches(sourceItem, normalizedIdentity)
       || !inventoryTransferIdentityMatches(itemDocument, normalizedIdentity)
-      || !inventoryQuantitiesMatch(getRawQuantity(sourceItem.toObject()), safeExpectedQuantity)
-      || !inventoryQuantitiesMatch(getRawQuantity(itemDocument.toObject()), normalizedTargetReceipt.afterQuantity)) {
+      || !inventoryQuantitiesMatch(getRawQuantity(sourceItem.toObject()), safeExpectedQuantity, sourceItem.toObject())
+      || !inventoryQuantitiesMatch(getRawQuantity(itemDocument.toObject()), normalizedTargetReceipt.afterQuantity, itemDocument.toObject())) {
       return {
         handled: false,
         reason: "capturedTransferMismatch"
@@ -9065,7 +9706,7 @@ export class InventoryService {
     const targetActorUuid = cleanId(payload?.targetActorUuid);
     const safeSenderId = cleanId(senderId);
     const expectedIdentity = normalizeInventoryTransferIdentity(payload?.expectedIdentity);
-    const expectedQuantity = roundNumber(Number(payload?.expectedQuantity), 2);
+    const expectedQuantity = roundStockQuantity(Number(payload?.expectedQuantity));
     const targetReceipt = normalizeInventoryTransferTargetReceipt(
       payload?.targetReceipt,
       targetItemUuid,
@@ -9146,9 +9787,9 @@ export class InventoryService {
     const { targetItem } = await this.#resolveSourceDepletionParticipants(request, sourceActor.id);
     if (!itemsCanRepresentSameTransfer(sourceItem, targetItem)
       || !inventoryTransferIdentityMatches(sourceItem, request.expectedIdentity)
-      || !inventoryTransferIdentityMatches(targetItem, request.expectedIdentity)
-      || !inventoryQuantitiesMatch(getRawQuantity(sourceItem.toObject()), request.expectedQuantity)
-      || !inventoryQuantitiesMatch(getRawQuantity(targetItem.toObject()), request.targetReceipt.afterQuantity)) {
+      || !inventoryTransferIdentityMatches(targetItem, request.expectedIdentity) || (isInventoryMaterialItemData(sourceItem.toObject()) && !itemsCanMergeInInventory(sourceItem, targetItem))
+      || !inventoryQuantitiesMatch(getRawQuantity(sourceItem.toObject()), request.expectedQuantity, sourceItem.toObject())
+      || !inventoryQuantitiesMatch(getRawQuantity(targetItem.toObject()), request.targetReceipt.afterQuantity, targetItem.toObject())) {
       throw new Error("Полученный предмет не совпадает с captured identity или quantity исходного предмета склада.");
     }
     return this.#awaitSourceDepletionAuthority(() => this.mutationJournal.start({
@@ -9200,9 +9841,9 @@ export class InventoryService {
     const { targetActor, targetItem } = await this.#resolveSourceDepletionParticipants(request, sourceActor.id);
     if (!itemsCanRepresentSameTransfer(sourceItem, targetItem)
       || !inventoryTransferIdentityMatches(sourceItem, request.expectedIdentity)
-      || !inventoryTransferIdentityMatches(targetItem, request.expectedIdentity)
-      || !inventoryQuantitiesMatch(getRawQuantity(sourceItem.toObject()), request.expectedQuantity)
-      || !inventoryQuantitiesMatch(getRawQuantity(targetItem.toObject()), request.targetReceipt.afterQuantity)) {
+      || !inventoryTransferIdentityMatches(targetItem, request.expectedIdentity) || (isInventoryMaterialItemData(sourceItem.toObject()) && !itemsCanMergeInInventory(sourceItem, targetItem))
+      || !inventoryQuantitiesMatch(getRawQuantity(sourceItem.toObject()), request.expectedQuantity, sourceItem.toObject())
+      || !inventoryQuantitiesMatch(getRawQuantity(targetItem.toObject()), request.targetReceipt.afterQuantity, targetItem.toObject())) {
       throw this.#simpleTransferError(
         "transfer-manual-review",
         "Received item no longer matches the captured source transfer.",
@@ -9300,7 +9941,7 @@ export class InventoryService {
         if (!isItemDocument(sourceItem)
           || cleanId(sourceActor?.id) !== cleanId(record.sourceActorId)
           || !inventoryTransferIdentityMatches(sourceItem, request.expectedIdentity)
-          || !inventoryQuantitiesMatch(getRawQuantity(sourceItem.toObject()), request.expectedQuantity)) {
+          || !inventoryQuantitiesMatch(getRawQuantity(sourceItem.toObject()), request.expectedQuantity, sourceItem.toObject())) {
           throw this.#inventoryReconciliationError("Party inventory source changed after depletion was prepared.");
         }
         try {
@@ -9393,7 +10034,7 @@ export class InventoryService {
 
     const action = cleanId(payload.action);
     const itemId = cleanId(payload.itemId);
-    const quantity = Math.max(0.01, roundNumber(toNumber(payload.quantity, 1), 2));
+    const quantity = roundStockQuantity(toNumber(payload.quantity, 1));
     if (action === "delete") {
       return this.#deleteInventoryItemFromActor(inventoryActor, itemId);
     }
@@ -9427,14 +10068,22 @@ export class InventoryService {
     mutationId = "",
     groupActorId = "",
     folderId = null,
-    serializedPlan = null
+    serializedPlan = null,
+    quantity = undefined,
+    expectedSourceQuantity = null
   } = {}) {
     assertPhysicalInventoryItem(itemDocument);
     const operationId = await this.#resolveNativeImportMutationId(itemDocument, actor, normalizeInventoryFolderTarget(folderId), mutationId);
+    const previous = await this.#readSelectedImportRecord({ groupActorId: actor.id, itemUuid: itemDocument.uuid,
+      mutationId: operationId, folderId, quantity, expectedSourceQuantity }, serializedPlan);
+    if (previous && !JSON.parse(previous.fingerprint).sourceExpectation) {
+      quantity = undefined;
+      expectedSourceQuantity = null;
+    }
     const prepared = await this.#prepareImportedItemIngress(actor, itemDocument, {
       folderId,
       serializedPlan,
-      operationId
+      operationId, quantity, expectedSourceQuantity
     });
     if (prepared.cancelled) return prepared.result;
     const sourceActor = isActorDocument(itemDocument.parent) ? itemDocument.parent : null;
@@ -9444,13 +10093,14 @@ export class InventoryService {
       groupActorId: cleanId(groupActorId || actor?.id),
       batchMutationId: operationId,
       sourceOrigin: "import",
-      serializedPlan: prepared.serializedPlan
+      serializedPlan: prepared.serializedPlan,
+      ...(quantity !== undefined ? { sourceExpectation: { itemUuid: itemDocument.uuid, quantity, expectedSourceQuantity, sourceActorUuid: sourceActor?.uuid ?? "" } } : {})
     }, {
       resolveRows: async () => {
         const livePrepared = await this.#prepareImportedItemIngress(actor, itemDocument, {
           folderId,
           serializedPlan: prepared.serializedPlan,
-          operationId
+          operationId, quantity, expectedSourceQuantity
         });
         return [livePrepared.row];
       },
@@ -9459,6 +10109,7 @@ export class InventoryService {
         if (this.#nativeImportRows.has(row)) {
           return this.#debitNativeImportGraph(sourceActor, actor, row, context);
         }
+        if (quantity !== undefined) return this.#debitImportedStack(itemDocument, quantity, expectedSourceQuantity, captureInventoryTransferIdentity(row.itemData), context);
         const sourceStillExists = () => sourceActor.items?.get?.(itemDocument.id)
           ?? sourceActor.items?.contents?.find?.((candidate) => candidate.id === itemDocument.id)
           ?? null;
@@ -9477,6 +10128,64 @@ export class InventoryService {
         sourceName: cleanId(sourceToken?.name ?? sourceActor?.name)
       }
     });
+  }
+
+  #assertTransferStock(item, quantity, expectedSourceQuantity = null) {
+    const data = item?.toObject?.();
+    const available = data ? getRawQuantity(data) : 0;
+    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > available
+      || (expectedSourceQuantity !== null && (!Number.isFinite(expectedSourceQuantity)
+        || !inventoryQuantitiesMatch(available, expectedSourceQuantity, data)))) {
+      throw new Error("Количество исходного предмета изменилось. Повторите перенос.");
+    }
+    return available;
+  }
+
+  async #debitImportedStack(item, quantity, expectedSourceQuantity, expectedIdentity, context) {
+    this.#assertSourceDepletionAuthority();
+    const record = await this.mutationJournal.find(`inventory-ingress:${context.batchMutationId}`);
+    this.#assertSourceDepletionAuthority();
+    if (!inventoryTransferIdentityMatches(item, expectedIdentity)) throw new Error("Исходный предмет изменился. Повторите перенос.");
+    const data = item.toObject();
+    const saved = record?.kind === "ingress-batch" ? record.rows.find(row => row.sourceKey === context.sourceKey) : null;
+    let receipt = saved?.sourceDebitReceipt;
+    if (!receipt) {
+      const before = this.#assertTransferStock(item, quantity, expectedSourceQuantity);
+      const after = roundStockQuantity(before - quantity);
+      receipt = { before, after, beforeState: captureInventoryItemQuantityState(data),
+        afterState: after > 0 ? captureInventoryItemQuantityState(withInventoryItemQuantity(data, after)) : null };
+      if (saved) {
+        await this.mutationJournal.checkpoint(record.id, "prepared", "prepared", {
+          rows: record.rows.map(row => row.sourceKey === context.sourceKey ? { ...row, sourceDebitReceipt: receipt } : row)
+        });
+        this.#assertSourceDepletionAuthority();
+      }
+    }
+    const { before, after } = receipt;
+    const live = () => item.parent?.items?.get?.(item.id) ?? null;
+    const matches = (value, state) => {
+      try { return value ? Boolean(live()) && inventoryQuantitiesMatch(getRawQuantity(live().toObject()), value, data)
+        && inventoryQuantityStateMatches(live().toObject(), state) : !live(); }
+      catch { return false; }
+    };
+    if (saved?.sourceDebitReceipt && matches(after, receipt.afterState)) return;
+    if (!matches(before, receipt.beforeState)) {
+      const error = this.#simpleTransferError("transfer-manual-review", "Сохранённое количество источника изменилось.");
+      error.inventorySourceDebitUncertain = true;
+      throw error;
+    }
+    try {
+      if (after > 0) await item.update(buildInventoryItemQuantityPatch(data, after));
+      else await item.delete();
+      this.#assertSourceDepletionAuthority();
+      if (!matches(after, receipt.afterState)) throw new Error("Списание исходного предмета не подтверждено.");
+    } catch (error) {
+      if (matches(after, receipt.afterState)) return;
+      if (matches(before, receipt.beforeState)) throw error;
+      const uncertain = this.#simpleTransferError("transfer-manual-review", "Количество источника после переноса требует ручной сверки.");
+      uncertain.inventorySourceDebitUncertain = true;
+      throw uncertain;
+    }
   }
 
   async #debitNativeImportGraph(sourceActor, targetActor, row, { batchMutationId, targetReceipts }) {
@@ -9528,3 +10237,4 @@ export class InventoryService {
 }
 
 
+import { getMechanizedClothingBonuses } from "./mechanized-clothing.js?v=1.5.29";

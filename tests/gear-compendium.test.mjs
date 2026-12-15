@@ -13,12 +13,52 @@ import { buildNamedIconLookup } from "../scripts/data/compendium-utils.js";
 import { createStableGearDocumentId } from "../scripts/data/gear-document-ids.js";
 import { getRebreyaWeaponBaseItemDefinitions } from "../scripts/data/item-classification.js";
 import { normalizeEconomyDataset } from "../scripts/data/normalizer.js";
+import { isCompatibleAmmunition } from "../scripts/data/ammunition-compatibility.js";
+import { getAmmunitionDamage } from "../scripts/combat/ammunition-magazine.js";
 import {
   buildRebreyaWeaponIdsConfig,
   registerRebreyaWeaponBaseItemsFromGearPack
 } from "../scripts/integrations/dnd5e-sheet-extensions.js";
 
 const TESTS_DIR = dirname(fileURLToPath(import.meta.url));
+test("small weapon damage dice survive conversion to native dnd5e damage", () => {
+  for (const faces of [2, 3]) {
+    const source = { id: `test-d${faces}`, name: "Кастет", equipmentType: "Оружие", priceGoldEquivalent: 1,
+      weight: 1, weapon: { damageFormula: `1d${faces}`, damageType: "bludgeoning", properties: [] } };
+    const item = createDnd5eItemData(source, new Map());
+    assert.equal(item.system.damage.base.number, 1);
+    assert.equal(item.system.damage.base.denomination, faces);
+    assert.deepEqual(item.system.damage.base.custom, { enabled: false, formula: "" });
+  }
+});
+test("real ointment catalog rows survive normalization and produce compatible typed ammunition", () => {
+  const gear=JSON.parse(readFileSync(join(TESTS_DIR,"../data/gear.json"),"utf8"));
+  const rows=gear.filter(row=>["avtomaticheskaya-vintovka","боеприпасы-с-огненной-мазью-20","боеприпасы-с-ледяной-мазью-20"].includes(row.id));
+  const normalized=normalizeEconomyDataset({goods:[],regions:[],cities:[],materials:[],reference:{},gear:rows});
+  const native=normalized.gear.map(row=>createDnd5eItemData(row,new Map()));
+  const weapon=native.find(row=>row.type==="weapon");
+  for(const [name,type] of [["огненной","fire"],["ледяной","cold"]]) {
+    const source=normalized.gear.find(row=>row.name.includes(name)),ammo=native.find(row=>row.name.includes(name));
+    assert.deepEqual(source.ammunition.compatibility,["all"]);
+    assert.equal(isCompatibleAmmunition(weapon,ammo),true);
+    assert.deepEqual(getAmmunitionDamage(ammo).parts,[{formula:"1d6",type}]);
+  }
+});
+
+test("gear normalization preserves detached ammunition explosive and attachment profiles",()=>{
+  const profiles={ammunition:{compatibility:["all"],damageModifiers:[{formula:"1d6",type:"fire"}]},explosive:{damageFormula:"2d6"},attachment:{slots:["barrel"]}};
+  const normalized=normalizeEconomyDataset({goods:[],regions:[],cities:[],materials:[],reference:{},gear:[{id:"profiles",name:"Profiles",...profiles}]}).gear[0];
+  for(const key of Object.keys(profiles)){assert.deepEqual(normalized[key],profiles[key]);assert.notEqual(normalized[key],profiles[key]);}
+  normalized.ammunition.compatibility.push("rifle");assert.deepEqual(profiles.ammunition.compatibility,["all"]);
+});
+test("mechanized clothing exposes the clothing slot and the explicit 15 to 16 rule", () => {
+  const gear = JSON.parse(readFileSync(join(TESTS_DIR, "../data/gear.json"), "utf8"));
+  const item = gear.find(row => row.id === "mekhanizirovannaya-odezhda");
+  const data = createDnd5eItemData(item, new Map());
+  assert.deepEqual(data.flags["rebreya-main"].heroDollSlots, ["clothing"]);
+  assert.match(data.system.description.value, /15.*16/u);
+  assert.doesNotMatch(data.system.description.value, /увеличивается на 2/u);
+});
 const EQUIPMENT_PACK_CONTENTS = {
   "nabor-artista": [
     ["spal-nik", 1],
@@ -414,6 +454,8 @@ test("real gear weapon data maps spreadsheet damage and properties to system key
 
 test("real firearm gear data maps firearm sheet damage, properties, and attack activity", () => {
   const gear = JSON.parse(readFileSync(join(TESTS_DIR, "..", "data", "gear.json"), "utf8").replace(/^\uFEFF/u, ""));
+  const anyGun=gear.find(row=>row.weapon?.lichWeaponPropertyValues?.reload);
+  assert.ok(anyGun);assert.ok(Object.values(createDnd5eItemData(anyGun,new Map()).system.activities).some(a=>a.flags?.["rebreya-main"]?.automation==="firearm-unload"));
   const byId = new Map(gear.map((item) => [item.id, item]));
   const musket = byId.get("mushket");
   const arquebus = byId.get("arkebuza");
@@ -465,7 +507,7 @@ test("real firearm gear data maps firearm sheet damage, properties, and attack a
     versatile: false,
     versatileDamageFormula: null
   });
-  assert.equal(musketActivityIds.length, 4);
+  assert.equal(musketActivityIds.length, 5);
   assert.ok(musketActivityIds.every((activityId) => /^[A-Za-z0-9]{16}$/u.test(activityId)));
   assert.equal(musketAttack._id, musketActivityIds[0]);
   assert.equal(musketAttack.type, "attack");

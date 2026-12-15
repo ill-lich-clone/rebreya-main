@@ -5,7 +5,7 @@
 {{else}}
   <section class="rm-inventory-book">
     <section class="rm-shell rm-inventory-shell rm-inventory-shell--compact rm-inventory-book__page scrollable" data-tab="{{activeTab}}">
-      <header class="rm-inventory-book__header{{#if tabs.isInventory}} rm-inventory-book__header--inventory{{/if}}{{#if tabs.isTravel}} rm-inventory-book__header--travel{{/if}}{{#if tabs.isTransport}} rm-inventory-book__header--transport{{/if}}">
+      <header class="rm-inventory-book__header{{#if tabs.isInventory}} rm-inventory-book__header--inventory{{/if}}{{#if tabs.isTravel}} rm-inventory-book__header--travel{{/if}}{{#if tabs.isTransport}} rm-inventory-book__header--transport{{/if}}"{{#if compactHeader}} data-compact{{/if}}>
         {{#if tabs.isTravel}}
           <div
             class="rm-inventory-book__travel-parallax"
@@ -99,6 +99,11 @@
           </section>
         </div>
 
+        {{#if canResizeHeader}}
+          <button type="button" data-toggle-panorama aria-label="Панорама" aria-expanded="{{#if compactHeader}}false{{else}}true{{/if}}">
+            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i> Панорама
+          </button>
+        {{/if}}
         <div class="rm-inventory-book__controls">
           {{#if tabs.isCalendar}}
             <section class="rm-inventory-book__calendar-today rm-inventory-book__panel" aria-label="Сегодняшняя дата">
@@ -191,6 +196,11 @@
           <span>{{rmNum inventoryCount precision=0}} поз.</span>
           <span aria-hidden="true">·</span>
           <span>Стоимость вещей: <strong>{{summary.totalItemValueLabel}}</strong></span>
+          {{#unless inventoryFiltersActive}}
+            <button type="button" class="rm-button rm-button--small rm-inventory-folder-view-toggle" data-action="toggle-inventory-folders">
+              {{#if hideInventoryFolders}}Показать папки{{else}}Скрыть папки{{/if}}
+            </button>
+          {{/unless}}
         </div>
 
         <section class="rm-compact-toolbar">
@@ -217,14 +227,19 @@
             </select>
           </div>
           <div class="rm-inventory-toolbar-actions">
+            <button type="button" class="rm-icon-button" data-action="open-second-inventory" title="Открыть второе окно инвентаря" aria-label="Открыть второе окно инвентаря">
+              <i class="fa-solid fa-window-restore" aria-hidden="true"></i>
+            </button>
             <button type="button" class="rm-icon-button {{#if inventoryFiltersActive}}is-active{{/if}}" data-action="toggle-inventory-filters" title="Фильтры входящего лута" aria-label="Фильтры входящего лута" aria-pressed="{{inventoryFiltersActive}}">
               <i class="fa-solid fa-filter" aria-hidden="true"></i>
             </button>
-            {{#if canOrganizeInventory}}
-              <button type="button" class="rm-icon-button rm-inventory-folder-create" data-action="create-inventory-folder" title="Создать папку" aria-label="Создать папку">
-                <i class="fa-solid fa-folder-plus" aria-hidden="true"></i>
-              </button>
-            {{/if}}
+            {{#unless hideInventoryFolders}}
+              {{#if canOrganizeInventory}}
+                <button type="button" class="rm-icon-button rm-inventory-folder-create" data-action="create-inventory-folder" title="Создать папку" aria-label="Создать папку">
+                  <i class="fa-solid fa-folder-plus" aria-hidden="true"></i>
+                </button>
+              {{/if}}
+            {{/unless}}
           </div>
         </section>
 
@@ -341,11 +356,16 @@
                     <strong class="rm-inventory-folder-row__name">{{name}}</strong>
                     <span class="rm-inventory-folder-row__count">{{rmNum recursiveItemCount precision=0}} поз.</span>
                   </div>
-                  {{#if ../canOrganizeInventory}}
-                    <button type="button" class="rm-icon-button rm-inventory-folder-row__menu" data-action="open-inventory-folder-menu" title="Действия с папкой" aria-label="Действия с папкой">
-                      <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+                  <div class="rm-inventory-folder-row__actions">
+                    <button type="button" class="rm-icon-button" data-action="show-inventory-folder-info" data-folder-id="{{folderId}}" title="Информация о папке" aria-label="Информация о папке">
+                      <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
                     </button>
-                  {{/if}}
+                    {{#if ../canOrganizeInventory}}
+                      <button type="button" class="rm-icon-button rm-inventory-folder-row__menu" data-action="open-inventory-folder-menu" title="Действия с папкой" aria-label="Действия с папкой">
+                        <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+                      </button>
+                    {{/if}}
+                  </div>
                 </article>
               {{else}}
                 <article
@@ -371,7 +391,7 @@
                           <button type="button" class="rm-link-button rm-link-button--accent rm-compact-item__name" data-action="open-item-sheet" data-item-id="{{itemId}}">{{name}}</button>
                         {{else}}
                           {{#if canOpenEntry}}
-                            <button type="button" class="rm-link-button rm-link-button--accent rm-compact-item__name" data-action="open-compendium-entry" data-source-type="{{sourceType}}" data-source-id="{{sourceId}}" data-source-name="{{name}}">{{name}}</button>
+                            <button type="button" class="rm-link-button rm-link-button--accent rm-compact-item__name" data-action="open-item-source" data-item-id="{{itemId}}" data-source-type="{{sourceType}}" data-source-id="{{sourceId}}" data-source-name="{{name}}">{{name}}</button>
                           {{else}}
                             <strong class="rm-compact-item__name">{{name}}</strong>
                           {{/if}}
@@ -392,14 +412,14 @@
                       </button>
                       <p>
                         <span>Кол-во</span>
-                        <strong>{{rmNum quantity}}</strong>
+                        <strong>{{#if isMaterial}}{{rmNum quantity 12}}{{else}}{{rmNum quantity}}{{/if}}</strong>
                       </p>
                       <p>
                         <span>Вес</span>
-                        <strong>{{rmNum totalWeight}} фнт.</strong>
+                        <strong>{{#if isMaterial}}{{rmNum totalWeight 12}}{{else}}{{rmNum totalWeight}}{{/if}} фнт.</strong>
                       </p>
                       <p>
-                        <span>1 шт.</span>
+                        <span>{{#if isMaterial}}1 ед.{{else}}1 шт.{{/if}}</span>
                         <strong>{{#if priceLabel}}{{priceLabel}}{{else}}-{{/if}}</strong>
                       </p>
                     </div>
@@ -409,10 +429,10 @@
                     </button>
                     <div class="rm-compact-item__service-actions" hidden>
                       {{#if ../canDropInventoryItems}}
-                        <button type="button" data-action="take-item-self" data-item-id="{{itemId}}" data-item-name="{{name}}" data-quantity="{{quantity}}"></button>
+                        <button type="button" data-action="take-item-self" data-source-type="{{sourceType}}" data-item-id="{{itemId}}" data-item-name="{{name}}" data-quantity="{{quantity}}"></button>
 
                         {{#if canSell}}
-                          <button type="button" data-action="sell-item" data-item-id="{{itemId}}" data-item-name="{{name}}" data-quantity="{{quantity}}"></button>
+                          <button type="button" data-action="sell-item" data-source-type="{{sourceType}}" data-item-id="{{itemId}}" data-item-name="{{name}}" data-quantity="{{quantity}}"></button>
                         {{/if}}
 
                         {{#if ../canDismantleInventory}}
@@ -428,7 +448,7 @@
                       {{/if}}
 
                       {{#if ../canManage}}
-                        <button type="button" class="rm-button rm-button--small rm-button--secondary" data-action="edit-item-quantity" data-item-id="{{itemId}}" data-item-name="{{name}}" data-quantity="{{quantity}}">
+                        <button type="button" class="rm-button rm-button--small rm-button--secondary" data-action="edit-item-quantity" data-source-type="{{sourceType}}" data-item-id="{{itemId}}" data-item-name="{{name}}" data-quantity="{{quantity}}">
                           <i class="fa-solid fa-pen"></i>
                           <span>Изменить количество</span>
                         </button>
@@ -604,12 +624,13 @@
     {{/if}}
 
     {{#if tabs.isCraft}}
-      <section class="rm-panel rm-panel--full rm-panel--compact">
-        <div class="rm-panel__header rm-panel__header--compact">
-          <h3>Крафт</h3>
-          <span class="rm-muted">Заявки: {{rmNum craft.pendingRequestCount precision=0}} • Проекты: {{rmNum craft.projectCount precision=0}}</span>
-        </div>
+      <section class="rm-panel rm-panel--full rm-panel--compact rm-craft-tab-panel">
+        <div class="rm-panel__header rm-panel__header--compact"><h3>Крафт</h3></div>
+        <div data-craft-order-panel aria-live="polite"></div>
 
+        {{#if craft.hasDowntime}}
+        <details class="rm-craft-downtime rm-crafting__disclosure" {{#if craft.downtimeOpen}}open{{/if}}>
+          <summary>Заявки и проекты простоя</summary>
         <section class="rm-craft-toolbar">
           <div class="rm-field">
             <label>Поиск проектов</label>
@@ -699,6 +720,8 @@
             {{/if}}
           </section>
         </div>
+        </details>
+        {{/if}}
       </section>
     {{/if}}
 
@@ -1059,10 +1082,10 @@
 
                     {{#if ../downtime.canManage}}
                       <div class="rm-downtime-request__actions">
-                        <button type="button" class="rm-button rm-button--small rm-button--secondary" data-action="downtime-status" data-request-id="{{id}}" data-status="approved" data-tooltip="Одобрить: оставить недели в резерве и разрешить игроку выполнять целевые действия." {{#unless canApprove}}disabled{{/unless}}>Одобрить</button>
+                        <button type="button" class="rm-button rm-button--small rm-button--secondary" data-action="downtime-status" data-request-id="{{id}}" data-status="approved" {{#if isAlchemyCraft}}data-tooltip="Подтвердить наличие лаборатории, срок и расход заявки."{{else}}data-tooltip="Одобрить: оставить недели в резерве и разрешить игроку выполнять целевые действия."{{/if}} {{#unless canApprove}}disabled{{/unless}}>{{#if isAlchemyCraft}}Подтвердить лабораторию{{else}}Одобрить{{/if}}</button>
                         <button type="button" class="rm-button rm-button--small rm-button--secondary" data-action="downtime-status" data-request-id="{{id}}" data-status="returned" data-result="{{result}}" data-tooltip="Вернуть: снять резерв, вернуть недели игроку и отправить заявку на доработку." {{#unless canReturn}}disabled{{/unless}}>Вернуть</button>
-                        <button type="button" class="rm-button rm-button--small rm-button--danger" data-action="downtime-status" data-request-id="{{id}}" data-status="rejected" data-result="{{result}}" data-tooltip="Отклонить: отказать в заявке и вернуть зарезервированные недели." {{#unless canReject}}disabled{{/unless}}>Отклонить</button>
-                        <button type="button" class="rm-button rm-button--small rm-button--primary" data-action="downtime-status" data-request-id="{{id}}" data-status="completed" data-result="{{result}}" data-tooltip="Завершить: списать резерв в потраченные недели и закрыть заявку." {{#unless canComplete}}disabled{{/unless}}>Завершить</button>
+                        <button type="button" class="rm-button rm-button--small rm-button--danger" data-action="downtime-status" data-request-id="{{id}}" data-status="rejected" data-result="{{result}}" data-tooltip="Отклонить заявку или завершить возврат резерва." {{#unless canReject}}disabled{{/unless}}>{{#if alchemyRefundPending}}Вернуть запас{{else}}Отклонить{{/if}}</button>
+                        <button type="button" class="rm-button rm-button--small rm-button--primary" data-action="downtime-status" data-request-id="{{id}}" data-status="completed" data-result="{{result}}" {{#if isAlchemyCraft}}data-tooltip="Выдать готовое зелье после завершения работы по календарю."{{else}}data-tooltip="Завершить: списать резерв в потраченные недели и закрыть заявку."{{/if}} {{#unless canComplete}}disabled{{/unless}}>{{#if isAlchemyCraft}}Выдать зелье{{else}}Завершить{{/if}}</button>
                         <button
                           type="button"
                           class="rm-button rm-button--small rm-button--secondary"

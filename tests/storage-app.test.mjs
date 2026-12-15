@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { extname } from "node:path";
 import { MODULE_ID } from "../scripts/constants.js";
 import { createOverlayDom } from "./helpers/overlay-dom.mjs";
+import { StorageService, readStorageStateAtPath } from "../scripts/data/storage-service.js";
+import { buildStorageContainerRow } from "../scripts/data/storage-container-snapshot.js";
 
 class FakeApplicationV2 {
   constructor(options = {}) {
@@ -34,6 +37,142 @@ globalThis.HTMLElement = FakeElement;
 
 const storageAppModule = await import("../scripts/ui/storage-app.js?storage-app-test");
 const { StorageApp, formatStorageTransferError } = storageAppModule;
+
+test("storage window uses a template path accepted by Foundry", async () => {
+  const templatePath = StorageApp.PARTS.main.template;
+  assert.equal(extname(templatePath), ".hbs");
+  assert.equal(templatePath, `modules/${MODULE_ID}/templates/storage-app.hbs`);
+  const templateFile = new URL(`../${templatePath.slice(`modules/${MODULE_ID}/`.length)}`, import.meta.url);
+  assert.ok((await readFile(templateFile, "utf8")).trim());
+});
+
+test("harvesting action appears only on the root corpse storage window", async () => {
+  const app = new StorageApp({}, "corpse");
+  app.snapshot = { name: "Гарпия", canHarvest: true, rows: [] };
+  assert.equal((await app._prepareContext()).canHarvest, true);
+  app.snapshot.harvested = true;
+  assert.equal((await app._prepareContext()).harvested, true);
+  const template = await readFile(new URL("../templates/storage-app.hbs", import.meta.url), "utf8");
+  assert.match(template, /disabled>Уже разделан/);
+  app.path = ["inner"];
+  assert.equal((await app._prepareContext()).canHarvest, false);
+  assert.equal((await app._prepareContext()).harvested, false);
+});
+
+test("harvesting dialog passes the analogue and shows the authoritative result", async () => {
+  const { openCreatureHarvestingDialog } = await import("../scripts/ui/creature-harvesting-dialog.js");
+  const record = { id: "harpy", name: "Гарпия", rank: 1 };
+  const calls = [];
+  const dialogs = [];
+  await openCreatureHarvestingDialog(async request => {
+    calls.push(request);
+    if (request.action === "begin") return { outcome: "success", total: 21, dc: 21, loot: [{ name: "Кровь чудовища" }] };
+    return request.name ? { choices: [record], dc: 21, check: "wis:sur" }
+      : { choices: [], reason: "monster", message: "Такого чудовища нет в энциклопедии." };
+  }, { DialogV2: { async wait(dialog) {
+    dialogs.push(dialog);
+    if (dialogs.length === 1) return { action: "search", name: "Гарпия" };
+    if (dialogs.length === 2) {
+      const OriginalFormData = globalThis.FormData;
+      globalThis.FormData = class { get(key) { return { check: "int:arc", blood: "yes" }[key]; } };
+      try { return dialog.buttons.find(button => button.action === "begin").callback(null, { form: {} }); }
+      finally { globalThis.FormData = OriginalFormData; }
+    }
+    return null;
+  } } });
+  assert.deepEqual(calls, [{ action: "read" }, { action: "read", name: "Гарпия" },
+    { action: "begin", monsterId: "harpy", check: "int:arc", blood: true, name: "Гарпия" }]);
+  assert.match(dialogs[0].content, /Имя аналога/);
+  assert.match(dialogs[1].content, /Сл 21/);
+  assert.match(dialogs[1].content, /Есть кровь\?/);
+  assert.match(dialogs[2].content, /Кровь чудовища/);
+  assert.doesNotMatch(dialogs.map(dialog => dialog.content).join(""), /минут|время смерти/);
+});
+
+test("cancelled harvesting configuration sends no mutation under native dialog fallback", async () => {
+  const { openCreatureHarvestingDialog } = await import("../scripts/ui/creature-harvesting-dialog.js");
+  const actions = [];
+  const chosen = ["configure", "cancel", "close"];
+  await openCreatureHarvestingDialog(async ({ action }) => {
+    actions.push(action);
+    return { choices: [], reason: "type", config: {}, check: "wis:sur" };
+  }, { DialogV2: { async wait(dialog) {
+    const selected = chosen.shift();
+    const button = dialog.buttons.find(button => button.action === selected);
+    return (await button.callback()) ?? button.action;
+  } } });
+  assert.deepEqual(actions, ["read", "read"]);
+});
+
+test("retrying the harvest after cancelling opens the same native roll directly", async () => {
+  const { openCreatureHarvestingDialog } = await import("../scripts/ui/creature-harvesting-dialog.js");
+  const roll = { actorUuid: "Actor.hero", tokenUuid: "corpse", receipt: "same", check: "wis:sur", dc: 21, corpseName: "Гарпия" };
+  const calls = [];
+  const request = async ({ action }) => action === "read"
+    ? { choices: [], attempt: "requested", attemptMonsterId: "harpy", check: roll.check, dc: roll.dc, canRequest: true }
+    : { roll };
+  const options = { DialogV2: { async wait({ buttons }) {
+    const button = buttons.find(button => button.action === "begin");
+    assert.equal(button.label, "Бросить");
+    return button.callback();
+  } }, resolveActor: async uuid => ({ uuid, isOwner: true, async rollSkill(config, dialog) {
+    calls.push([uuid, config, dialog]);
+    return null;
+  } }) };
+  await openCreatureHarvestingDialog(request, options);
+  await openCreatureHarvestingDialog(request, options);
+  assert.deepEqual(calls, Array(2).fill(["Actor.hero", { ability: "wis", target: 21, skill: "sur" }, { configure: true }]));
+});
+
+test("narrative storage inspection renders saved instance read-only without following its source", async () => {
+  const { openStorageRowItem } = await import("../scripts/ui/storage-app.js");
+  const rendered = [];
+  class Sheet {
+    constructor(document) { this.document = document; }
+    async render() { assert.equal(this.isEditable, false); rendered.push(this.document.data); }
+  }
+  class ItemClass { constructor(data) { this.data = data; this.sheet = new Sheet(this); } }
+  const row = { sourceId: "Compendium.world.gear.Item.book", itemData: { _id: "source-book", name: "", type: "loot", system: { description: { value: "Saved chosen description" } },
+    flags: { "rebreya-main": { narrativeVariantId: "book-a", narrativeTitle: "Летопись" } } } };
+  const before = structuredClone(row);
+  assert.equal(await openStorageRowItem(row, { ItemClass }), true);
+  assert.equal(rendered[0].name, "Летопись");
+  assert.equal(rendered[0].system.description.value, "Saved chosen description");
+  assert.notEqual(rendered[0]._id, "source-book"); assert.deepEqual(row, before);
+  await openStorageRowItem(row, { ItemClass });
+  assert.match(rendered[0]._id, /^[a-zA-Z0-9]{16}$/u);
+  assert.notEqual(rendered[0]._id, rendered[1]._id);
+  const legacy = structuredClone(row);
+  delete legacy.itemData.flags["rebreya-main"].narrativeTitle;
+  await openStorageRowItem(legacy, { ItemClass, catalog: { byVariantId: new Map([["book-a", { title: "Летопись" }]]) } });
+  assert.equal(rendered[2].name, "Летопись");
+});
+
+test("saved preview repairs legacy metadata locally without losing quantity price or manual name", async () => {
+  let rendered;
+  class Sheet { constructor(item) { this.item = item; } async render() { rendered = this.item.data; } }
+  class ItemClass { constructor(data) { this.data = data; this.sheet = new Sheet(this); } }
+  const row = { itemData: { name: "Моё имя", type: "loot", system: { quantity: 1, price: { value: 25, denomination: "gp" }, description: { value: "<h3>Летопись</h3><p>Записки.</p>" } },
+    flags: { [MODULE_ID]: { narrativeVariantId: "saved", narrativeTitle: "Летопись", narrativeDescription: "Записки.", linkedTool: "Каллиграфа", value: 36000 } } } };
+  const before = structuredClone(row);
+  await storageAppModule.openStorageRowItem(row, { ItemClass });
+  assert.match(rendered.system.description.value, /Value.*36000/u);
+  assert.equal(rendered.name, "Моё имя"); assert.equal(rendered.system.quantity, 1);
+  assert.deepEqual(rendered.system.price, row.itemData.system.price);
+  assert.deepEqual(row, before);
+});
+
+test("saved Item inspection supplies the V2 document option and disables editing", async () => {
+  const { openStorageRowItem } = await import("../scripts/ui/storage-app.js");
+  let rendered = 0;
+  class SheetV2 extends foundry.applications.api.ApplicationV2 {
+    constructor(options) { super(options); this.document = options.document; }
+    async render() { assert.equal(this.document.data.name, "Дневник"); assert.equal(this.isEditable, false); rendered++; }
+  }
+  class ItemClass { constructor(data) { this.data = data; this.sheet = new SheetV2({ document: this }); } }
+  assert.equal(await openStorageRowItem({ itemData: { type: "loot", name: "Дневник", system: { description: { value: "Saved" } } } }, { ItemClass }), true);
+  assert.equal(rendered, 1);
+});
 
 test("storage transfer errors report accepted, failed and untouched rows", () => {
   assert.equal(
@@ -137,7 +276,11 @@ test("storage presents a separate physical coin stack per denomination", async (
   assert.deepEqual(context.coinRows.map(row => [row.denomination, row.quantity]), [["gp", 1], ["sp", 1], ["cp", 47]]);
   assert.equal(context.activePopover.denomination, "cp");
   assert.equal(context.activePopover.name, "47 мм");
-  assert.ok(context.coinRows.every(row => row.img.endsWith("-moneta.webp")));
+  assert.deepEqual(context.coinRows.map(row => row.img), [
+    "modules/rebreya-main/assets/top-down/items/coins/gp-01.webp",
+    "modules/rebreya-main/assets/top-down/items/coins/sp-01.webp",
+    "modules/rebreya-main/assets/top-down/items/coins/cp-47.webp"
+  ]);
 });
 
 test("a click inside a replaced grid does not immediately close its popover", async () => {
@@ -241,6 +384,7 @@ function createApp({
   const triggerResetCalls = [];
   const configCalls = [];
   const moduleApi = {
+    async openStorage() {},
     async getStorageSnapshot(...args) {
       if (getStorageSnapshot) return getStorageSnapshot(...args);
       return {
@@ -601,7 +745,45 @@ test("cancelled and stale party filter plans keep the storage row and request a 
   }
 });
 
-test("Journal rows expose a read-only view model and no transfer controls", async () => {
+test("storage filters implants and notes without fetching or changing the bulk claim scope", async () => {
+  let snapshotRequests = 0;
+  const { app } = createApp({
+    configure: false,
+    getStorageSnapshot: async () => {
+      snapshotRequests += 1;
+      return {
+        state: "opened",
+        rows: [
+          { rowId: "gear", sourceType: "gear", itemData: { type: "equipment" } },
+          { rowId: "implant", sourceType: "gear", itemData: { type: "equipment", flags: { [MODULE_ID]: { implant: {} } } } },
+          { rowId: "note", rowKind: "journal" }
+        ],
+        coins: { gp: 1 }
+      };
+    }
+  });
+  const listeners = new Map();
+  app.element = new class extends FakeElement {
+    addEventListener(name, callback) { listeners.set(name, callback); }
+  }();
+  const initial = await app._prepareContext();
+  assert.deepEqual(initial.typeOptions.map(({ value }) => value), ["all", "gear", "implant", "journal"]);
+  await app._onRender(initial, {});
+
+  for (const [value, rowId] of [["gear", "gear"], ["implant", "implant"], ["journal", "note"]]) {
+    await listeners.get("change")({ target: { value, matches: (selector) => selector === "[data-storage-type-filter]" } });
+    const context = await app._prepareContext();
+    assert.deepEqual(context.rows.map((row) => row.rowId), [rowId]);
+    assert.equal(context.coinRows.length, 0);
+    assert.equal(context.canClaimAll, true);
+    assert.equal(context.typeOptions.find((option) => option.selected)?.value, value);
+  }
+  app.snapshot.coins = {};
+  assert.equal((await app._prepareContext()).canClaimAll, true);
+  assert.equal(snapshotRequests, 1);
+});
+
+test("Journal rows expose read and transfer controls", async () => {
   const { app } = createApp({
     configure: true,
     getStorageSnapshot: async () => ({
@@ -624,8 +806,8 @@ test("Journal rows expose a read-only view model and no transfer controls", asyn
   const row = context.rows[0];
   assert.equal(row.isJournal, true);
   assert.equal(row.name, "Полевые заметки (прочитано)");
-  assert.equal(row.canDrag, false);
-  assert.equal(row.canClaim, false);
+  assert.equal(row.canDrag, true);
+  assert.equal(row.canClaim, true);
   assert.equal(row.canOpenSource, false);
   assert.equal(row.showQuantity, false);
   assert.equal(row.canDelete, true);
@@ -634,7 +816,9 @@ test("Journal rows expose a read-only view model and no transfer controls", asyn
   assert.match(template, /\{\{#if canDrag\}\}[\s\S]*?data-storage-row-drag[\s\S]*?\{\{\/if\}\}/u);
   assert.match(template, /\{\{#if activePopover\.isJournal\}\}[\s\S]*?data-action="storage-read-journal"[\s\S]*?\{\{\/if\}\}/u);
   const journalBranch = template.match(/\{\{#if activePopover\.isJournal\}\}([\s\S]*?)\{\{else\}\}/u)?.[1] ?? "";
-  assert.doesNotMatch(journalBranch, /storage-claim-self|storage-claim-party|data-storage-quantity|data-storage-row-drag/u);
+  assert.match(journalBranch, /storage-claim-self/u);
+  assert.match(journalBranch, /storage-claim-party/u);
+  assert.doesNotMatch(journalBranch, /data-storage-quantity/u);
 });
 
 test("storage row derives a visible broken suffix from the canonical persisted durability flag", async () => {
@@ -1169,6 +1353,7 @@ test("newer snapshot requests win and hook subscriptions are removed on close", 
     assert.deepEqual(removed.map(([name]) => name).sort(), [
       "deleteToken",
       "rebreya-main.storageUpdated",
+      "updateSetting",
       "updateToken"
     ]);
   }
@@ -1299,8 +1484,10 @@ test("storage portal retains canonical actions and resolves the replacement row 
   assert.equal(closeRenders,0,'closing preserves the focused row DOM');
   assert.equal(dom.document.activeElement,currentAnchor);
   assert.equal(currentAnchor.getAttribute('aria-expanded'),'false');
+  const previousSnapshot = app.snapshot;
   await app._onClose({}); assert.equal(dom.document.body.children.length,1);
-  assert.equal(app.snapshot.rows.length,1,'closing does not remove rows');
+  assert.equal(previousSnapshot.rows.length,1,'closing does not remove stored rows');
+  assert.equal(app.snapshot, null, 'closing invalidates the view cache');
 });
 
 test("storage popover keeps a stable row anchor without grid-index geometry", async () => {
@@ -1403,6 +1590,94 @@ test("container title opens a nested path and breadcrumbs return to the root", a
   await listeners.get("click")({ target: control("storage-breadcrumb", "", "0") });
   assert.deepEqual(app.path, []);
   assert.equal(app.snapshot.name, "Сундук");
+});
+
+test("entering unopened nested storage executes its first open before reading contents", async () => {
+  let generationCalls = 0;
+  const service = new StorageService({ generate: async () => {
+    generationCalls += 1;
+    return { rows: [{ rowId: "gem", name: "Самоцвет", quantity: 1 }], coins: {} };
+  } });
+  const token = {
+    id: "root", name: "Сундук", uuid: "Scene.scene.Token.chest", flags: {},
+    getFlag(scope, key) { return this.flags[scope]?.[key]; },
+    async update(patch) {
+      if (patch[`flags.${MODULE_ID}.storage`]) this.flags[MODULE_ID] = { storage: structuredClone(patch[`flags.${MODULE_ID}.storage`]) };
+      return this;
+    }
+  };
+  await service.configure(token, { state: "opened", manualRows: [buildStorageContainerRow({
+    containerId: "bag", name: "Сумка", state: { state: "unopened", template: { name: "Набор сумки", form: { itemCount: 1 } } }
+  }, { rowId: "bag-row" })] });
+  const { app } = createApp({ configure: false, appOptions: { characterTokenUuid: "Scene.scene.Token.hero" },
+    getStorageSnapshot: async (_uuid, request = {}) => {
+      const state = readStorageStateAtPath(token, request.path);
+      return { name: state.baseName, state: state.state, rows: [...state.manualRows, ...state.generatedRows], coins: {} };
+    }
+  });
+  const requests = [];
+  app.moduleApi.openStorage = async (uuid, request) => {
+    requests.push({ uuid, ...request });
+    return service.open(token, request);
+  };
+  const listeners = new Map();
+  app.element = new class extends FakeElement { addEventListener(name, callback) { listeners.set(name, callback); } }();
+  await app._prepareContext();
+  await app._onRender({}, {});
+  const control = { dataset: { action: "storage-open-container", rowId: "bag-row" }, closest() { return this; } };
+  await listeners.get("click")({ target: control });
+  assert.equal(generationCalls, 1);
+  assert.equal(app.snapshot.state, "opened");
+  assert.deepEqual(app.snapshot.rows.map(row => row.rowId), ["gem"]);
+  assert.deepEqual(requests, [{ uuid: token.uuid, path: ["bag-row"], characterTokenUuid: "Scene.scene.Token.hero" }]);
+});
+
+test("a denied nested open keeps the current breadcrumb and snapshot", async () => {
+  const root = { name: "Сундук", state: "opened", rows: [{ rowKind: "container", rowId: "bag", name: "Сумка", quantity: 1, container: { containerId: "bag" } }], coins: {} };
+  const { app } = createApp({ configure: false, getStorageSnapshot: async () => root });
+  app.moduleApi.openStorage = async () => { throw new Error("Заперто"); };
+  const listeners = new Map();
+  app.element = new class extends FakeElement { addEventListener(name, callback) { listeners.set(name, callback); } }();
+  await app._prepareContext();
+  await app._onRender({}, {});
+  const previous = console.error;
+  try {
+    console.error = () => {};
+    const control = { dataset: { action: "storage-open-container", rowId: "bag" }, closest() { return this; } };
+    await listeners.get("click")({ target: control });
+    assert.deepEqual(app.path, []);
+    assert.equal(app.snapshot.name, "Сундук");
+  } finally { console.error = previous; }
+});
+
+test("reopening a closed storage window fetches contents changed while it was closed", async () => {
+  let rows = [{ rowId: "old", name: "Меч", quantity: 1 }];
+  let reads = 0;
+  const { app } = createApp({ getStorageSnapshot: async () => {
+    reads += 1;
+    return { name: "Сундук", state: "opened", rows: structuredClone(rows), coins: {} };
+  } });
+  await app._prepareContext();
+  app.path = ["bag"];
+  app.pathNames = ["Сумка"];
+  await app._onClose({});
+  rows = [];
+  await app._prepareContext();
+  assert.equal(reads, 2);
+  assert.deepEqual(app.snapshot.rows, []);
+  assert.deepEqual(app.path, []);
+});
+
+test("an explicit reopen resets a cached window to its requested path and character", async () => {
+  const { app } = createApp();
+  await app._prepareContext();
+  app.path = ["old-bag"];
+  app.pathNames = ["Старая сумка"];
+  app.prepareOpen({ path: ["new-bag"], characterTokenUuid: "Scene.scene.Token.other" });
+  assert.deepEqual(app.path, ["new-bag"]);
+  assert.deepEqual(app.pathNames, []);
+  assert.equal(app.characterTokenUuid, "Scene.scene.Token.other");
+  assert.equal(app.snapshot, null);
 });
 
 test("GM configuration drop routes an item through the authoritative deposit API", async () => {

@@ -25,6 +25,40 @@ globalThis.CONST ??= {
 
 const magicItemsCompendium = await import("../scripts/data/magic-items-compendium.js");
 
+test("spell ring grants a free loading action even before attunement", () => {
+  const [item] = magicItemsCompendium.normalizeMagicItems(MAGIC_ITEMS.filter(i => i.id === "кольцо-хранения-заклинаний"));
+  const ring = magicItemsCompendium.createMagicItemData(item, new Map());
+  assert.equal(ring.system.attunement, "required");
+  const [charge] = Object.values(ring.system.activities);
+  assert.equal(charge.name, "Вложить заклинание");
+  assert.equal(charge.type, "utility");
+  assert.equal(charge.flags["rebreya-main"].magicItemRuntime.action, "store-spell");
+  assert.deepEqual(charge.consumption.targets, []);
+  assert.equal(charge.consumption.spellSlot, false);
+});
+
+
+test("Necklace of Fireballs is wondrous equipment with expendable beads", () => {
+  const original = MAGIC_ITEMS.find(item => item.id === "ожерелье-огненных-шаров");
+  const [item] = magicItemsCompendium.normalizeMagicItems([original]);
+  const created = magicItemsCompendium.createMagicItemData(item, new Map());
+  assert.equal(created.type, "equipment");
+  assert.equal(created.system.type.value, "wondrous");
+  assert.equal(created.flags["rebreya-main"].isConsumable, true);
+  assert.match(created.system.description.value, /1к6 \+ 3 бусины/u);
+});
+
+test("Elven Chain catalog projection records medium chain shirt consistently", () => {
+  const original = MAGIC_ITEMS.find(item => item.id === "эльфийская-кольчуга");
+  const [item] = magicItemsCompendium.normalizeMagicItems([original]);
+  const gear = [{ id: "shirt", name: "Кольчужная рубаха", armor: { type: "medium", baseItem: "chainshirt", value: 13, dex: 2 } }];
+  const created = magicItemsCompendium.createMagicItemData(item, new Map(), null, { gear });
+  assert.equal(created.system.type.value, "medium");
+  assert.equal(created.system.type.baseItem, "chainshirt");
+  assert.equal(created.flags["rebreya-main"].foundryBaseItem, "chainshirt");
+  assert.equal(created.flags["rebreya-main"].itemSubtype, "Кольчужная рубаха");
+});
+
 function makeMagicItem(overrides = {}) {
   return {
     name: "Щит +3",
@@ -52,7 +86,7 @@ test("magic item automation manifest audits every stable catalog row", () => {
 
   const manifest = magicItemsCompendium.buildMagicItemAutomationManifest();
   assert.equal(manifest.length, MAGIC_ITEMS.length);
-  assert.equal(manifest.length, 666);
+  assert.equal(manifest.length, 672);
   assert.equal(new Set(manifest.map((row) => row.id)).size, MAGIC_ITEMS.length);
   assert.deepEqual(
     manifest.map(({ id, name }) => ({ id, name })),
@@ -171,7 +205,7 @@ test("annotated common through rare items expose only approved automation", () =
   ]) {
     const armor = create(id);
     assert.deepEqual(armor.effects[0].changes.map(({ key, value }) => [key, value]), [
-      ["system.attributes.hp.bonuses.overall", `+${hp}`]
+      ["system.attributes.hp.tempmax", `+${hp}`]
     ], id);
     assert.equal(manifest.get(id).status, "partial", id);
   }
@@ -191,6 +225,54 @@ test("annotated common through rare items expose only approved automation", () =
     assert.deepEqual(activity.uses.recovery, [], id);
     assert.equal(manifest.get(id).status, "partial", id);
   }
+});
+
+test("fortifying armor refreshes only the managed effect on existing copies", async () => {
+  const { buildMagicItemAutomationProjection, buildEmbeddedMagicItemPatch } =
+    await import("../scripts/data/magic-item-embedded-sync.js");
+  const magicItemId = "укрепляющий-доспех-10";
+  const [item] = magicItemsCompendium.normalizeMagicItems(MAGIC_ITEMS.filter(row => row.id === magicItemId));
+  const packed = magicItemsCompendium.createMagicItemData(item, new Map());
+  const [current] = packed.effects;
+  const toNative = ({ changes, ...effect }) => ({
+    ...effect,
+    system: { ...effect.system, changes: changes.map(({ key, value, priority }) => ({
+      key, type: "add", value, priority, phase: "initial"
+    })) }
+  });
+  const packEffect = toNative(current);
+  const [change] = packEffect.system.changes;
+  const legacy = structuredClone(packEffect);
+  legacy.system.changes[0].key = "system.attributes.hp.bonuses.overall";
+  const custom = {
+    _id: "custom-effect",
+    system: { changes: [{ key: "system.attributes.ac.bonus", type: "add", value: 1 }] }
+  };
+  const owned = {
+    ...packed,
+    _id: "equipped-armor",
+    name: "Укрепляющий доспех +30 (Полулаты)",
+    effects: [custom, legacy],
+    system: { ...packed.system, equipped: true },
+    flags: { ...packed.flags, "rebreya-main": { ...packed.flags["rebreya-main"], signature: "old-catalog" } }
+  };
+  const projection = buildMagicItemAutomationProjection({ ...packed, effects: [packEffect] });
+  const resolution = { status: "resolved", magicItemId };
+  const patch = buildEmbeddedMagicItemPatch(owned, projection, resolution);
+
+  assert.equal(patch.status, "updated");
+  assert.deepEqual(patch.effectIdsToDelete, []);
+  assert.deepEqual(patch.update.effects, [custom, {
+    ...packEffect,
+    system: { ...packEffect.system, changes: [{ ...change, key: "system.attributes.hp.tempmax" }] }
+  }]);
+  const refreshed = { ...owned, ...patch.update, system: { ...owned.system, ...patch.update.system } };
+  assert.deepEqual(buildEmbeddedMagicItemPatch(refreshed, projection, resolution), { status: "unchanged" });
+
+  const manuallyCorrected = { ...refreshed, effects: [custom, {
+    ...legacy, system: { changes: [{ ...change, key: "system.attributes.hp.tempmax" }] }
+  }] };
+  assert.deepEqual(buildEmbeddedMagicItemPatch(manuallyCorrected, projection, resolution), { status: "unchanged" });
 });
 
 test("remaining uncommon and rare manual candidates expose their unambiguous actions", () => {
@@ -353,7 +435,7 @@ test("magic item automation gap report groups every rarity and flags manual pros
 
 test("catalog gap report locks current coverage totals by rarity", () => {
   const report = magicItemsCompendium.buildMagicItemAutomationGapReport();
-  assert.equal(report.total, 666);
+  assert.equal(report.total, 672);
   assert.deepEqual(
     report.rarities.map(({ rarity, total, full, partial, manual, manualCandidates }) => ({
       rarity,
@@ -365,9 +447,9 @@ test("catalog gap report locks current coverage totals by rarity", () => {
     })),
     [
       { rarity: "Обычный", total: 102, full: 34, partial: 16, manual: 52, candidates: 21 },
-      { rarity: "Необычный", total: 168, full: 70, partial: 50, manual: 48, candidates: 33 },
-      { rarity: "Редкий", total: 190, full: 66, partial: 61, manual: 63, candidates: 51 },
-      { rarity: "Очень редкий", total: 122, full: 37, partial: 41, manual: 44, candidates: 33 },
+      { rarity: "Необычный", total: 170, full: 70, partial: 52, manual: 48, candidates: 33 },
+      { rarity: "Редкий", total: 192, full: 66, partial: 64, manual: 62, candidates: 50 },
+      { rarity: "Очень редкий", total: 124, full: 37, partial: 43, manual: 44, candidates: 33 },
       { rarity: "Легендарный", total: 82, full: 26, partial: 28, manual: 28, candidates: 27 },
       { rarity: "Артефакт", total: 1, full: 0, partial: 0, manual: 1, candidates: 1 },
       { rarity: "Без редкости", total: 1, full: 0, partial: 0, manual: 1, candidates: 0 }
@@ -718,13 +800,15 @@ test("magic item compendium renders paragraphs and canonical markdown tables", (
   assert.match(html, /<p>Второй абзац\.<\/p>/u);
 });
 
-test("new ability belts resolve their named artwork into managed pack documents", async () => {
+test("new magic items and ability belts resolve their named artwork into managed pack documents", async () => {
   const names = [
     "Пояс дракона-вирма", "Пояс ловкости молодой феи", "Пояс ловкости взрослой феи",
     "Пояс ловкости древней феи", "Пояс ловкости матриарха фей",
     "Пояс мудрости молодого дракона", "Пояс мудрости взрослого дракона",
     "Пояс мудрости древнего дракона", "Пояс харизмы беса",
     "Пояс харизмы чёрного абишая", "Пояс харизмы исчадия преисподней",
+    "Писчее перо", "Флакон с кровью +1", "Флакон с кровью +2", "Флакон с кровью +3",
+    "Магический гримуар +1", "Магический гримуар +2", "Магический гримуар +3",
     "Пояс харизмы тиамат"
   ];
   const root = "modules/rebreya-main/templates/icons/Magic Items";
@@ -800,9 +884,9 @@ test("magic item compendium projects the approved passive automation matrix", ()
       true,
       item.id
     );
-    assert.equal(created.flags["rebreya-main"].magicItemAutomation.version, 4, item.id);
+    assert.equal(created.flags["rebreya-main"].magicItemAutomation.version, 6, item.id);
     const signature = JSON.parse(created.flags["rebreya-main"].signature);
-    assert.equal(signature.magicItemAutomation.version, 4, item.id);
+    assert.equal(signature.magicItemAutomation.version, 6, item.id);
     assert.deepEqual(signature.magicItemAutomation.effects, created.effects, item.id);
   }
 
@@ -955,7 +1039,7 @@ test("magic item compendium uses native magical bonuses without duplicate effect
   }
 });
 
-test("magic item compendium projects only unconditional flat spellcasting bonuses", () => {
+test("magic item compendium projects native spellcasting bonuses for all classes", () => {
   const sourceById = new Map(MAGIC_ITEMS.map((item) => [item.id, item]));
 
   for (const bonus of [1, 2, 3]) {
@@ -983,7 +1067,7 @@ test("magic item compendium projects only unconditional flat spellcasting bonuse
         key === "system.bonuses.msak.attack"
         || key === "system.bonuses.rsak.attack"
         || key === "system.bonuses.spell.dc"
-      ))), false, itemId);
+      ))), true, itemId);
     }
   }
 });
@@ -1675,71 +1759,40 @@ test("rogue mantle exposes shadow-step as a native teleport activity", () => {
   assert.doesNotMatch(activity.description.chatFlavor, /свободн/iu);
 });
 
-test("active CPR Antagonize resolves to its compendium UUID", async () => {
-  const pack = {
-    collection: "chris-premades.CPRSpells",
-    getIndex: async () => [{
-      _id: "bJRgW6qhbNU3KgoR",
-      name: "Враждебность / Antagonize",
-      system: { identifier: "antagonize" },
-      flags: {
-        "chris-premades": { info: { identifier: "antagonize", name: "Antagonize" } },
-        babele: { originalName: "Antagonize" }
-      }
-    }]
-  };
-  const game = {
-    modules: new Map([["chris-premades", { active: true }]]),
-    packs: new Map([["chris-premades.CPRSpells", pack]])
-  };
-
-  assert.equal(
-    await magicItemsCompendium.resolveOptionalCprSpellUuid(game, "Antagonize"),
-    "Compendium.chris-premades.CPRSpells.Item.bJRgW6qhbNU3KgoR"
-  );
-});
-
-test("inactive CPR does not read its spell pack", async () => {
-  let indexReads = 0;
-  const game = {
-    modules: new Map([["chris-premades", { active: false }]]),
-    packs: new Map([["chris-premades.CPRSpells", {
-      async getIndex() {
-        indexReads += 1;
-        return [{ _id: "bJRgW6qhbNU3KgoR", name: "Antagonize" }];
-      }
-    }]])
-  };
-
-  assert.equal(await magicItemsCompendium.resolveOptionalCprSpellUuid(game, "Antagonize"), "");
-  assert.equal(indexReads, 0);
-});
-
-test("rogue mantle omits Antagonize when CPR is unavailable", async () => {
+test("rogue mantle casts the local Antagonize with its original identity, DC and daily budget", () => {
   const source = MAGIC_ITEMS.find((item) => item.id === "мантия-плута");
   const [item] = magicItemsCompendium.normalizeMagicItems([source]);
-  const withoutCpr = magicItemsCompendium.createMagicItemData(item, new Map());
-  const withCpr = magicItemsCompendium.createMagicItemData(item, new Map(), null, {
-    cprAntagonizeUuid: "Compendium.chris-premades.CPRSpells.Item.cpr-antagonize"
-  });
-  const withoutNames = Object.values(withoutCpr.system.activities ?? {}).map((entry) => entry.name);
-  const antagonist = Object.values(withCpr.system.activities ?? {})
-    .find((entry) => entry.name === "Antagonize");
-
-  assert.equal(withoutNames.includes("Antagonize"), false);
-  assert.equal(antagonist.spell.uuid, "Compendium.chris-premades.CPRSpells.Item.cpr-antagonize");
+  const localUuid = "Compendium.world.rebreya-spells.Item.rbrAntagonize001";
+  const result = magicItemsCompendium.createMagicItemData(item, new Map());
+  const casts = Object.values(result.system.activities).filter(entry => entry.type === "cast");
+  assert.equal(casts.length, 1);
+  const [antagonist] = casts;
+  assert.equal(antagonist._id, "r4dqh51772ngy000");
+  assert.equal(antagonist.spell.uuid, localUuid);
   assert.deepEqual(antagonist.spell.challenge, { attack: null, save: 15, override: true });
+  assert.equal(antagonist.spell.level, 3);
+  assert.equal(antagonist.consumption.spellSlot, false);
   assert.deepEqual(antagonist.consumption.targets, [{ type: "activityUses", value: "1" }]);
   assert.equal(antagonist.uses.max, "1");
-  assert.deepEqual(antagonist.uses.recovery, [{
-    period: "dawn",
-    type: "recoverAll",
-    formula: ""
-  }]);
-  assert.notEqual(
-    withoutCpr.flags["rebreya-main"].signature,
-    withCpr.flags["rebreya-main"].signature
-  );
+  assert.deepEqual(antagonist.uses.recovery, [{ period: "dawn", type: "recoverAll", formula: "" }]);
+});
+
+test("local Antagonize is a usable native save spell with the existing world spell rules", async () => {
+  const { buildAntagonizeSpellItem } = await import("../scripts/data/antagonize-spell-item.js");
+  const item = buildAntagonizeSpellItem(), [save] = Object.values(item.system.activities);
+  assert.equal(item._id, "rbrAntagonize001");
+  assert.equal(item.system.level, 3);
+  assert.equal(item.system.school, "enc");
+  assert.equal(item.system.range.value, "30");
+  assert.deepEqual(item.system.properties, ["vocal", "somatic", "material"]);
+  assert.equal(save.type, "save");
+  assert.deepEqual(save.save.ability, ["wis"]);
+  assert.equal(save.damage.onSave, "half");
+  assert.equal(save.damage.parts[0].number, 4);
+  assert.equal(save.damage.parts[0].denomination, 4);
+  assert.deepEqual(save.damage.parts[0].types, ["psychic"]);
+  assert.equal(save.damage.parts[0].scaling.number, 1);
+  assert.deepEqual(item.flags["chris-premades"].macros.midi.item, ["antagonize"]);
 });
 
 test("second-pass passive automation keeps only unconditional bonuses across rarities", () => {
@@ -1934,7 +1987,7 @@ test("second-pass partial manifest notes name the exact manual remainder", () =>
   assert.match(byId.get("корона-бехолдеров-белаширры").reason, /симбиот|настрой/iu);
 });
 
-test("class-restricted spellcasting items keep their safe utility resources without global bonuses", () => {
+test("native spellcasting item effects keep their existing utility resources", () => {
   const sourceById = new Map(MAGIC_ITEMS.map((item) => [item.id, item]));
   const expected = new Map([
     ["амулет-благочестия-2", ["Божественный канал без расхода", "dawn"]],
@@ -1950,7 +2003,7 @@ test("class-restricted spellcasting items keep their safe utility resources with
       key.startsWith("system.bonuses.msak")
       || key.startsWith("system.bonuses.rsak")
       || key === "system.bonuses.spell.dc"
-    ))), false, itemId);
+    ))), true, itemId);
     assert.equal(Object.values(created.system.activities).some(({ name }) => name === activityName), true, itemId);
     assert.equal(created.system.uses.recovery[0]?.period, recoveryPeriod, itemId);
   }
@@ -2191,4 +2244,87 @@ test("magic item pack sync removes stale managed embedded ids and preserves unma
   assert.equal(updates[0]["system.activities.-=stale-managed-activity"], null);
   assert.equal(Object.hasOwn(updates[0], "system.activities.-=custom-activity"), false);
   assert.equal(updates[0].effects.some(({ _id }) => _id === "custom-effect"), true);
+});
+
+test("magic item description includes escaped attunement details, omitting empty and zero values", () => {
+  for (const [detail, expected] of [["только <маг>", /Настройка:<\/strong> только &lt;маг&gt;/u], ["0", null], ["", null]]) {
+    const [item] = magicItemsCompendium.normalizeMagicItems([makeMagicItem({ attunement: detail })]);
+    const html = magicItemsCompendium.createMagicItemData(item, new Map()).system.description.value;
+    if (expected) assert.match(html, expected); else assert.doesNotMatch(html, /<strong>Настройка:<\/strong>/u);
+  }
+});
+
+test("magic item with a clothing slot uses the clothing hero doll slot", () => {
+  const [item] = magicItemsCompendium.normalizeMagicItems([makeMagicItem({ itemSlot: "Одежда" })]);
+  const data = magicItemsCompendium.createMagicItemData(item, new Map());
+  assert.equal(data.flags["rebreya-main"].itemSlot, "");
+  assert.deepEqual(data.flags["rebreya-main"].heroDollSlots, ["clothing"]);
+});
+
+test("numeric attunement requirement is rendered as meaningful text", () => {
+  const [item] = magicItemsCompendium.normalizeMagicItems([makeMagicItem({ attunement: "1" })]);
+  assert.match(magicItemsCompendium.createMagicItemData(item, new Map()).system.description.value, /Настройка:<\/strong> Требуется/u);
+});
+
+ test("Sword of Vengeance prompts one Wisdom save for an attuned carrier damaged in combat", async () => {
+  const saves = [];
+  const actor = { uuid: "Scene.a.Token.new.Actor.npc", items: { contents: [
+    { flags: { "rebreya-main": { magicItemId: "меч-мести" } }, system: { attuned: true, equipped: false } },
+    { flags: { "rebreya-main": { magicItemId: "меч-мести" } }, system: { attuned: true, equipped: true } }
+  ] }, async rollSavingThrow(...args) { saves.push(args); return [{ total: 12 }]; } };
+  const combat = { started: true, combatants: { contents: [{ actor }] } };
+  const service = new magicItemsCompendium.MagicItemsCompendiumService({ gameProvider: () => ({ combats: { contents: [combat] } }) });
+  await service.applyDnd5eApplyDamage(actor, 4, {});
+  assert.equal(saves.length, 1); assert.equal(saves[0][0].ability, "wis"); assert.equal(saves[0][0].target, 15);
+  await service.applyDnd5eApplyDamage(actor, 3, {});
+  assert.equal(saves.length, 2);
+  await service.applyDnd5eApplyDamage(actor, 0, {});
+  await service.applyDnd5eApplyDamage(actor, -4, {});
+  assert.equal(saves.length, 2);
+  combat.started = false; await service.applyDnd5eApplyDamage(actor, 2, {});
+  combat.started = true; combat.combatants.contents = [{ actor: { uuid: "Scene.a.Token.old.Actor.npc" } }];
+  await service.applyDnd5eApplyDamage(actor, 2, {});
+  combat.combatants.contents = [{ actor }]; actor.items.contents.forEach(item => { item.system.attuned = false; });
+  await service.applyDnd5eApplyDamage(actor, 2, {}); assert.equal(saves.length, 2);
+});
+
+test("Sword of Vengeance requires attunement in its generated item", () => {
+  const original = MAGIC_ITEMS.find(item => item.id === "меч-мести");
+  const [item] = magicItemsCompendium.normalizeMagicItems([original]);
+  const data = magicItemsCompendium.createMagicItemData(item, new Map());
+  assert.equal(data.system.attunement, "required");
+  assert.match(data.system.description.value, /Настройка:<\/strong> Требуется/u);
+});
+
+test("Sword of Vengeance distinguishes Midi negative damage from positive healing/undo", async () => {
+  const saves = [];
+  const actor = {
+    uuid: "Actor.sword-owner",
+    system: { attributes: { hp: { value: 20, temp: 0 } } },
+    items: { contents: [{ flags: { "rebreya-main": { magicItemId: "меч-мести" } }, system: { attuned: true } }] },
+    async rollSavingThrow(...args) { saves.push(args); }
+  };
+  const combat = { started: true, combatants: { contents: [{ actor }] } };
+  const service = new magicItemsCompendium.MagicItemsCompendiumService({ gameProvider: () => ({ combats: { contents: [combat] } }) });
+  const damageOptions = {};
+  service.captureDnd5ePreApplyDamage(actor, -5, { "system.attributes.hp.value": 15 }, damageOptions);
+  actor.system.attributes.hp.value = 15;
+  await service.applyDnd5eApplyDamage(actor, -5, damageOptions);
+  assert.equal(saves.length, 1);
+  const healOptions = {};
+  service.captureDnd5ePreApplyDamage(actor, 5, { system: { attributes: { hp: { value: 20 } } } }, healOptions);
+  actor.system.attributes.hp.value = 20;
+  await service.applyDnd5eApplyDamage(actor, 5, healOptions);
+  assert.equal(saves.length, 1);
+  const undoHealOptions = { midi: { amount: -5 } };
+  service.captureDnd5ePreApplyDamage(actor, 5, { "system.attributes.hp.value": 15 }, undoHealOptions);
+  actor.system.attributes.hp.value = 15;
+  await service.applyDnd5eApplyDamage(actor, 5, undoHealOptions);
+  assert.equal(saves.length, 1);
+  const tempDamageOptions = {};
+  actor.system.attributes.hp.temp = 4;
+  service.captureDnd5ePreApplyDamage(actor, 3, { "system.attributes.hp.temp": 1 }, tempDamageOptions);
+  actor.system.attributes.hp.temp = 1;
+  await service.applyDnd5eApplyDamage(actor, 3, tempDamageOptions);
+  assert.equal(saves.length, 2);
 });

@@ -1,4 +1,4 @@
-﻿import { getRebreyaArtisanToolByGearId } from "./rebreya-tool-proficiencies.js";
+﻿import { getRebreyaArtisanToolByGearId } from "./rebreya-tool-proficiencies.js?v=1.6.29";
 
 import { inferRebreyaAmmunitionSubtype } from "./ammunition-types.js";
 
@@ -853,7 +853,7 @@ export function classifyGearEntry(item = {}) {
       systemTypeSubtype: "",
       baseItem: toolProfile.baseItem,
       toolAbility: toolProfile.ability,
-      folderPath: "Инструменты",
+      folderPath: explicitFolder || "Инструменты",
       heroDollSlots: [],
       firearmClass: "",
       sourceCategory: "Инструменты"
@@ -911,7 +911,7 @@ export function classifyGearEntry(item = {}) {
         systemTypeSubtype: "",
         baseItem: "",
         folderPath: "Снаряжение/Одежда",
-        heroDollSlots: buildHeroDollSlots(explicitSlots, inferSlotsFromName(item.name, ["chest"])),
+        heroDollSlots: isMechanizedClothing(item) ? ["clothing"] : buildHeroDollSlots(explicitSlots, inferSlotsFromName(item.name, ["chest"])),
         firearmClass: "",
         sourceCategory: equipmentType || "Снаряжение"
       };
@@ -1007,7 +1007,7 @@ export function classifyMagicItem(item = {}) {
   const isConsumable = item.isConsumable === true || normalizeText(item.isConsumable) === "true";
   const slotFallback = inferSlotsFromName(item.name, []);
 
-  if (isConsumable) {
+  if (isConsumable && item.id !== "ожерелье-огненных-шаров") {
     const consumable = itemType === normalizeText("Оружие") && isMagicAmmunitionSubtype(itemSubtype)
       ? buildMagicAmmunitionProfile(item)
       : normalizeMagicConsumableType(item);
@@ -1158,3 +1158,4 @@ export function classifyMagicItem(item = {}) {
   };
 }
 
+import { isMechanizedClothing } from "./mechanized-clothing.js?v=1.5.29";

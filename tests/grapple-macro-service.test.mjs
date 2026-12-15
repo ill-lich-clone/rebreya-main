@@ -5,12 +5,29 @@ import {
   buildGrappleMacroData,
   buildMoveGrappledMacroData,
   buildTwistedMacroData,
+  buildTreatWoundsMacroData,
   GRAPPLE_FOLDER_SOURCE_ID,
   GRAPPLE_MACRO_SOURCE_ID,
   GrappleMacroService,
   MOVE_GRAPPLED_MACRO_SOURCE_ID,
   TWISTED_MACRO_SOURCE_ID
 } from "../scripts/combat/grapple-macro-service.js";
+
+test("managed treat wounds macro handles only expected selection failure", async () => {
+  const command = buildTreatWoundsMacroData("folder").command;
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const execute = new AsyncFunction("game", command);
+  await assert.doesNotReject(() => execute({ rebreyaMain: { treatWounds: async () => { throw Object.assign(new Error("select healer"), { code: "invalid-tokens" }); } } }));
+  const failure = new Error("database unavailable");
+  await assert.rejects(() => execute({ rebreyaMain: { treatWounds: async () => { throw failure; } } }), error => error === failure);
+});
+
+test("managed macros provide a mounted toggle through the public API", async () => {
+  const env = environment();
+  const result = await env.service.syncManagedDocuments();
+  const macro = result.macros.find(entry => entry.name === "Верхом");
+  assert.equal(macro?.command, "await game.rebreyaMain?.toggleMounted?.();");
+});
 
 function collection(contents = []) {
   return { contents };
@@ -121,10 +138,10 @@ test("service reuses the oldest exact user Macro folder and preserves unmanaged 
   assert.equal(result.skipped, false);
   assert.equal(result.folder.id, "old-folder");
   assert.equal(env.folderCreates.length, 0);
-  assert.equal(env.macroCreates.length, 4);
+  assert.equal(env.macroCreates.length, 13);
   assert.strictEqual(env.game.macros.contents[0], userCollision);
   assert.equal(userCollision.command, undefined);
-  assert.deepEqual(result.macros.map((macro) => macro.folder), ["old-folder", "old-folder", "old-folder", "old-folder"]);
+  assert.deepEqual(result.macros.map((macro) => macro.folder), Array(13).fill("old-folder"));
 });
 
 test("service creates a managed folder, repairs managed macros, and becomes write-free", async () => {
@@ -146,16 +163,16 @@ test("service creates a managed folder, repairs managed macros, and becomes writ
 
   const first = await env.service.syncManagedDocuments();
   assert.equal(first.folder.name, "Ребрея");
-  assert.equal(first.macros.length, 4);
+  assert.equal(first.macros.length, 13);
   assert.equal(folderUpdates.length, 1);
   assert.equal(macroUpdates.length, 1);
-  assert.equal(env.macroCreates.length, 3);
+  assert.equal(env.macroCreates.length, 12);
   assert.equal(grapple.folder, "managed-folder");
 
   await env.service.syncManagedDocuments();
   assert.equal(folderUpdates.length, 1);
   assert.equal(macroUpdates.length, 1);
-  assert.equal(env.macroCreates.length, 3);
+  assert.equal(env.macroCreates.length, 12);
 });
 
 test("service creates the managed folder when no exact reusable folder exists", async () => {
@@ -167,5 +184,40 @@ test("service creates the managed folder when no exact reusable folder exists", 
 
   assert.equal(env.folderCreates.length, 1);
   assert.equal(result.folder.getFlag("rebreya-main", "sourceId"), GRAPPLE_FOLDER_SOURCE_ID);
-  assert.equal(env.macroCreates.length, 4);
+  assert.equal(env.macroCreates.length, 13);
+});
+
+test("spell storing ring uses one persistent world macro and a public command", async () => {
+  const env = environment();
+  const first = await env.service.syncManagedDocuments();
+  const macro = first.macros.find(m => m.name === "Кольцо хранения заклинаний");
+  assert.equal(macro.folder, first.folder.id);
+  assert.equal(macro.command, "await game.rebreyaMain?.openSpellStoringRing?.();");
+  const second = await env.service.syncManagedDocuments();
+  assert.equal(second.macros.find(m => m.id === macro.id), macro);
+  const eater = first.macros.find(m => m.name === "Пожиратель проклятий");
+  assert.equal(eater.command, "await game.rebreyaMain?.openCurseEater?.();");
+  assert.equal(second.macros.find(m => m.id === eater.id), eater);
+});
+
+
+test("installs and reuses Absorb Sand under Rebreya", async () => {
+  const env = environment();
+  const first = await env.service.syncManagedDocuments();
+  const second = await env.service.syncManagedDocuments();
+  const macro = first.macros.find(entry => entry.getFlag("rebreya-main", "sourceId") === "absorb-sand-macro");
+  assert.equal(macro.name, "Поглотить песок");
+  assert.equal(macro.folder, first.folder.id);
+  assert.equal(second.macros.find(entry => entry.id === macro.id), macro);
+  assert.equal(macro.command, "await game.rebreyaMain?.absorbSandFromSelection?.();");
+});
+
+test("managed recovery macro invokes the public recovery operation", async () => {
+  const env = environment(); await env.service.syncManagedDocuments();
+  const macro = env.game.macros.contents.find(item => item.name === "Уменьшить затихающий урон");
+  assert.ok(macro);
+  let calls = 0;
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  await new AsyncFunction("game", macro.command)({ rebreyaMain: { recoverDecayingDamage: async () => calls++ } });
+  assert.equal(calls, 1);
 });

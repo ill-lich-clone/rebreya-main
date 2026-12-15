@@ -1,9 +1,10 @@
-import { generateLootgenContainerResult } from "./lootgen-container-generation.js?v=1.4.317";
-import { pickLootgenNarrativeFields, selectLootgenNarrativeVariant } from "./lootgen-narrative-catalog.js?v=1.4.317";
+import { generateLootgenContainerResult } from "./lootgen-container-generation.js?v=1.4.396";
+import { pickLootgenNarrativeFields, selectLootgenNarrativeVariant } from "./lootgen-narrative-catalog.js?v=1.4.396";
 import { rollLootgenBrokenState } from "./lootgen-durability.js?v=1.4.154-corpse-storage-broken-name";
 import { rollLootgenMultipleAppearance } from "./lootgen-multiple-appearance.js?v=1.4.128-lootgen-multiplicity";
-import { chooseLootgenUpgradeVariant } from "./lootgen-upgrade-variants.js?v=1.4.278";
-import { getLootgenAggregationKey } from "./lootgen-item-descriptor.js?v=1.4.256";
+import { chooseLootgenUpgradeVariant } from "./lootgen-upgrade-variants.js?v=1.4.396";
+import { getLootgenAggregationKey } from "./lootgen-item-descriptor.js?v=1.4.396";
+import { createLootgenThemeContext } from "./lootgen-thematic-selection.js?v=1.4.363";
 
 const COIN_MULTIPLIERS = {
   pp: 1000,
@@ -104,6 +105,12 @@ function candidateIdentity(candidate) {
   return `${String(candidate?.sourceType ?? "")}:${String(candidate?.sourceId ?? "")}`;
 }
 
+function candidateWeight(candidate, currentQuantity, optimalQuantity) {
+  if (candidate.sourceType === "magicItem") return currentQuantity === 0 ? 1 : 0;
+  if (currentQuantity === 0) return 4;
+  return currentQuantity < optimalQuantity ? 2 : 0.5;
+}
+
 function withNarrativeVariant(candidate, random) {
   const variant = selectLootgenNarrativeVariant(candidate, random);
   if (!variant) return { ...candidate };
@@ -115,19 +122,6 @@ function withNarrativeVariant(candidate, random) {
     narrativeDescription: variant.description,
     stackable: false
   };
-}
-
-function candidateWeight(candidate, currentQuantity, optimalQuantity) {
-  if (candidate?.sourceType === "magicItem") {
-    return currentQuantity === 0 ? 1 : 0;
-  }
-  if (currentQuantity === 0) {
-    return 4;
-  }
-  if (currentQuantity < optimalQuantity) {
-    return 2;
-  }
-  return 0.5;
 }
 
 function normalizeCoins(coins = {}) {
@@ -258,6 +252,7 @@ export function generateLootgenResult({
   brokenEquipmentChance = 0,
   batchId = "",
   generatedAt = "",
+  seedRows = [],
   random = Math.random,
   enableUpgrades = false, upgradeChance = 0, maxUpgradesPerItem = 1, upgradeTypes = [], upgradeRanks = [],
   manifest = [], catalogReader = null,
@@ -296,7 +291,16 @@ export function generateLootgenResult({
   const safeMundanePool = priced((Array.isArray(mundanePool) ? mundanePool : [])
     .filter(row => !lootgenCoinDenomination(row) && !isLootgenUpgrade(row)));
   const safeMagicPool = priced((Array.isArray(magicPool) ? magicPool : []).filter(row => !isLootgenUpgrade(row)));
-  if(form.enableFilledContainers)return generateLootgenContainerResult({form,mundanePool:safeMundanePool,magicPool:safeMagicPool,catalogReader,manifest,random,createInstanceKey,batchId:String(batchId??" ").trim(),generatedAt,coinWeightPerCoinLb,priceDiagnostics,pick:weightedRandomPick,makeCoins:randomCoinsFromValue});
+  const candidatesByIdentity = new Map([...safeMundanePool, ...safeMagicPool].map(row => [candidateIdentity(row), row]));
+  const seed = (Array.isArray(seedRows) ? seedRows : []).filter(row => row && typeof row === "object").map(row => {
+    const flags = row.itemData?.flags?.["rebreya-main"] ?? row.container?.presentation?.itemData?.flags?.["rebreya-main"] ?? {};
+    const sourceId = row.composition?.sourceId ?? flags.gearId ?? flags.magicItemId ?? row.sourceId;
+    const sourceType = row.composition?.sourceType ?? (flags.gearId ? "gear" : flags.magicItemId ? "magicItem" : row.sourceType);
+    return candidatesByIdentity.get(candidateIdentity({ sourceType, sourceId })) ?? row;
+  });
+  const themeContext = createLootgenThemeContext(seed);
+  const quantityWeight = (candidate, quantity) => candidateWeight(candidate, quantity, form.optimalItemQuantity);
+  if(form.enableFilledContainers)return generateLootgenContainerResult({form,mundanePool:safeMundanePool,magicPool:safeMagicPool,catalogReader,manifest,random,createInstanceKey,batchId:String(batchId??" ").trim(),generatedAt,coinWeightPerCoinLb,priceDiagnostics,themeContext,quantityWeight,pick:weightedRandomPick,makeCoins:randomCoinsFromValue});
   if (!safeMundanePool.length && !safeMagicPool.length
     && !(form.includeCoins && Array.isArray(mundanePool) && mundanePool.some(lootgenCoinDenomination))) {
     throw new Error("Для выбранных параметров нет доступных предметов.");
@@ -306,7 +310,7 @@ export function generateLootgenResult({
   const forceMagicOnly = form.includeMagicItems && magicChance >= 0.999;
   const maxRows = form.itemCount;
   const safeBudgetValue = form.budgetValue;
-  const coinReserve = !form.includeCoins ? 0 : form.enableUpgrades
+  const coinReserve = !form.includeCoins ? 0 : !safeMundanePool.length && !safeMagicPool.length ? safeBudgetValue : form.enableUpgrades
     ? Math.floor(safeBudgetValue / 100) * form.coinBudgetPercent + Math.floor((safeBudgetValue % 100) * form.coinBudgetPercent / 100)
     : Math.floor(safeBudgetValue * form.coinBudgetPercent / 100);
   let remainingValue = safeBudgetValue - coinReserve;
@@ -318,21 +322,16 @@ export function generateLootgenResult({
     instanceKeys.add(key);return key;
   };
   const selectedIdentities = new Set();
-  const selectedCandidates = [];
   const quantitiesByIdentity = new Map();
+  const weightFor = candidate => quantityWeight(candidate, quantitiesByIdentity.get(candidateIdentity(candidate)) ?? 0) * themeContext.weight(candidate);
   const isAffordableUnselected = (entry) => {
     const identity = candidateIdentity(entry);
     if (selectedIdentities.has(identity)) {
       return false;
     }
     const value = Math.max(0, toInteger(entry?.value, 0));
-    return value <= remainingValue;
+    return value <= remainingValue && themeContext.weight(entry) > 0;
   };
-  const weightFor = (entry) => candidateWeight(
-    entry,
-    quantitiesByIdentity.get(candidateIdentity(entry)) ?? 0,
-    form.optimalItemQuantity
-  );
 
   for (let index = 0; index < maxRows && remainingValue > 0; index += 1) {
     if (form.enableUpgrades && attemptBudget.remaining-- <= 0) break;
@@ -354,7 +353,7 @@ export function generateLootgenResult({
         ? affordableMagic
         : (affordableMundane.length ? affordableMundane : affordableMagic);
     }
-    const picked = weightedRandomPick(sourcePool, () => 1, random);
+    const picked = weightedRandomPick(sourcePool, weightFor, random);
     if (!picked) {
       break;
     }
@@ -391,44 +390,33 @@ export function generateLootgenResult({
       selectedIdentities.delete(pickedKey);
     }
     const totalValue = selected.value * quantity;
-    selectedCandidates.push(selected);
     picks.push({ ...selected, quantity, totalValue });
-    quantitiesByIdentity.set(pickedKey, quantity);
+    // Composed magic copies have separate identities; only an ordinary magic pick closes that source.
+    if (selected.sourceType !== "magicItem" || !variant.descriptor) {
+      quantitiesByIdentity.set(pickedKey, (quantitiesByIdentity.get(pickedKey) ?? 0) + quantity);
+    }
+    themeContext.accept(selected);
     remainingValue = Math.max(0, remainingValue - totalValue);
   }
 
+  // Increase existing stacks so large budgets do not allocate a row per package.
+  const repeatable = picks.filter(row => row.sourceType !== "magicItem" && row.stackable !== false
+    && !row.descriptor && !row.narrativeVariantId && row.value > 0);
   while (remainingValue > 0 && (!form.enableUpgrades || attemptBudget.remaining-- > 0)) {
-    const repeatable = selectedCandidates.filter((entry) => (
-      entry.sourceType !== "magicItem"
-      && entry.stackable !== false
-      && entry.value > 0
-      && entry.value <= remainingValue
-    ));
-    const picked = weightedRandomPick(repeatable, weightFor, random);
-    if (!picked) {
-      break;
-    }
-
-    const pickedKey = candidateIdentity(picked);
-    let quantity = rollLootgenMultipleAppearance(picked.multipleAppearance ?? "1", random);
-    quantity = Math.min(quantity, Math.floor(remainingValue / picked.value));
-    quantity = Math.max(0, toInteger(quantity, 0));
-    if (quantity <= 0) {
-      break;
-    }
-
+    const picked = weightedRandomPick(repeatable.filter(row => row.value <= remainingValue), weightFor, random);
+    if (!picked) break;
+    const quantity = Math.min(rollLootgenMultipleAppearance(picked.multipleAppearance ?? "1", random), Math.floor(remainingValue / picked.value));
     const totalValue = picked.value * quantity;
-    picks.push({ ...picked, quantity, totalValue });
-    quantitiesByIdentity.set(
-      pickedKey,
-      (quantitiesByIdentity.get(pickedKey) ?? 0) + quantity
-    );
-    remainingValue = Math.max(0, remainingValue - totalValue);
+    picked.quantity += quantity;
+    picked.totalValue += totalValue;
+    const key = candidateIdentity(picked);
+    quantitiesByIdentity.set(key, (quantitiesByIdentity.get(key) ?? 0) + quantity);
+    remainingValue -= totalValue;
   }
 
   let rows = aggregateRows(picks);
   const spentValue = rows.reduce((sum, row) => sum + row.totalValue, 0);
-  const coins = randomCoinsFromValue(form.includeCoins ? remainingValue + coinReserve : 0, random);
+  const coins = randomCoinsFromValue(form.includeCoins ? coinReserve + remainingValue : 0, random);
   const safeBatchId = String(batchId ?? "").trim();
   rows = rows.map((row, index) => ({
     ...row,
@@ -439,6 +427,7 @@ export function generateLootgenResult({
     rows,
     coins,
     spentValue,
+    unusedValue: Math.max(0, safeBudgetValue - spentValue - coins.totalCopper),
     budgetValue: safeBudgetValue,
     totalItems: rows.reduce((sum, row) => sum + row.quantity, 0),
     generatedAt: String(generatedAt ?? ""),

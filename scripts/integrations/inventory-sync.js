@@ -1,9 +1,12 @@
+import { isInventoryMaterialItemData, readInventoryItemQuantity, inventoryMaterialQuantitiesMatch, captureInventoryItemQuantityState, buildInventoryItemQuantityRestorePatch, buildInventoryItemQuantityPatch, readInventoryItemUnitWeight, readInventoryItemUnitPrice } from "../data/inventory-material-quantity.js?v=1.4.377";
 import { MODULE_ID } from "../constants.js";
+import { isManagedPartyGroup } from "../data/group-context-service.js?v=1.5.90";
+import { promptStorageTransferQuantity } from "../ui/storage-transfer-ui.js?v=1.5.10";
 import {
   captureInventoryTransferIdentity,
   inventoryTransferIdentityMatches,
   SOCKET_EVENT_INVENTORY_SOURCE_DEPLETION_RESULT
-} from "../data/inventory-service.js?v=1.4.327";
+} from "../data/inventory-service.js?v=1.6.44";
 
 const PARTY_INVENTORY_TRANSFER_FLAG = "partyInventoryTransfer";
 const DEFAULT_REFRESH_DEBOUNCE_MS = 0;
@@ -16,6 +19,7 @@ let pendingTransferTimeout = null;
 const pendingAcceptedTransfers = new Map();
 const registeredSockets = new WeakSet();
 const inventoryRefreshSchedules = new WeakMap();
+const consumedSheetDrops = new Map();
 let transferSequence = 0;
 
 function cleanId(value) {
@@ -38,12 +42,11 @@ function itemUuidOf(item) {
 }
 
 function itemQuantityOf(item) {
-  const value = Number(item?.system?.quantity ?? item?.toObject?.()?.system?.quantity);
-  return Number.isFinite(value) ? Math.max(0, Math.round((value + Number.EPSILON) * 100) / 100) : 0;
+  return readInventoryItemQuantity(item?.toObject?.() ?? item);
 }
 
 function quantitiesMatch(left, right) {
-  return Math.abs(Number(left) - Number(right)) <= 1e-9;
+  return inventoryMaterialQuantitiesMatch(Number(left), Number(right));
 }
 
 function transferFlagOf(item) {
@@ -155,6 +158,8 @@ async function rollbackAcceptedTransfer(pending) {
   }
   const receipt = pending.targetReceipt;
   const currentQuantity = itemQuantityOf(pending.item);
+  if (receipt.afterQuantityState && JSON.stringify(captureInventoryItemQuantityState(pending.item?.toObject?.() ?? pending.item)) !== JSON.stringify(receipt.afterQuantityState)
+    && (!receipt.beforeQuantityState || JSON.stringify(captureInventoryItemQuantityState(pending.item?.toObject?.() ?? pending.item)) !== JSON.stringify(receipt.beforeQuantityState))) return false;
   pendingAcceptedTransfers.delete(pending.transferId);
   try {
     if (receipt.created === true) {
@@ -172,7 +177,7 @@ async function rollbackAcceptedTransfer(pending) {
         pendingAcceptedTransfers.set(pending.transferId, pending);
         return false;
       }
-      await pending.item.update({ "system.quantity": receipt.beforeQuantity });
+      await pending.item.update(receipt.beforeQuantityState ? buildInventoryItemQuantityRestorePatch(receipt.beforeQuantityState) : buildInventoryItemQuantityPatch(pending.item?.toObject?.() ?? pending.item, receipt.beforeQuantity));
     }
     return true;
   }
@@ -333,12 +338,12 @@ function getPendingTransfer(item, event = {}) {
     }
   }
   else if (changedQuantity === undefined
-    || !quantitiesMatch(changedQuantity, afterQuantity)
+    || !quantitiesMatch(changedQuantity, isInventoryMaterialItemData(item?.toObject?.() ?? item) ? item.system.quantity : afterQuantity)
     || afterQuantity <= expectedQuantity) {
     return null;
   }
 
-  const beforeQuantity = created ? 0 : Math.round((afterQuantity - expectedQuantity + Number.EPSILON) * 100) / 100;
+  const beforeQuantity = created ? 0 : Number((afterQuantity - expectedQuantity).toFixed(12));
 
   return {
     transferId,
@@ -351,7 +356,9 @@ function getPendingTransfer(item, event = {}) {
       created,
       beforeQuantity,
       afterQuantity,
-      delta: expectedQuantity
+      delta: expectedQuantity,
+      ...(isInventoryMaterialItemData(item?.toObject?.() ?? item) ? { afterQuantityState: captureInventoryItemQuantityState(item?.toObject?.() ?? item) } : {}),
+      ...(candidate.beforeQuantityState ? { beforeQuantityState: candidate.beforeQuantityState } : {})
     }
   };
 }
@@ -464,6 +471,17 @@ function isInventoryRelevantItem(item) {
   return actor?.type === "character" || actor?.type === "group";
 }
 
+const INVENTORY_NEUTRAL_ACTOR_PATHS = ["system.attributes.hp", `flags.${MODULE_ID}.reactionState`, "_stats", "_id"];
+
+function isInventoryNeutralActorChange(change, path = "") {
+  if (INVENTORY_NEUTRAL_ACTOR_PATHS.some(prefix => path === prefix || path.startsWith(`${prefix}.`))) return true;
+  if (!change || typeof change !== "object" || Array.isArray(change)) return false;
+  const entries = Object.entries(change);
+  return entries.length > 0 && entries.every(([key, value]) => (
+    isInventoryNeutralActorChange(value, path ? `${path}.${key}` : key)
+  ));
+}
+
 function isInventoryRelevantActor(actor) {
   return actor?.type === "character" || actor?.type === "group";
 }
@@ -475,13 +493,16 @@ function inventoryActorIdOf(document) {
   return cleanId(actor?.id);
 }
 
-async function refreshInventoryViews(moduleApi, actorIds = []) {
-  if (typeof moduleApi?.refreshInventoryViews === "function") {
-    await moduleApi.refreshInventoryViews({ actorIds });
-  }
+function inventoryActorReference(document) {
+  const actor = document?.type === "character" || document?.type === "group"
+    ? document : document?.parent ?? document?.actor ?? null;
+  const uuid = String(actor?.uuid ?? "").trim();
+  return uuid.startsWith("Scene.")
+    ? { actorIds: [], actorUuids: [uuid] }
+    : { actorIds: [inventoryActorIdOf(document)], actorUuids: [] };
 }
 
-function scheduleInventoryRefresh(moduleApi, actorIds = [], debounceMs = DEFAULT_REFRESH_DEBOUNCE_MS) {
+function scheduleInventoryRefresh(moduleApi, { actorIds, actorUuids }, debounceMs, refreshActorSheets) {
   if (!moduleApi) {
     return Promise.resolve(false);
   }
@@ -490,19 +511,25 @@ function scheduleInventoryRefresh(moduleApi, actorIds = [], debounceMs = DEFAULT
   if (!schedule) {
     schedule = {
       actorIds: new Set(),
+      actorUuids: new Set(),
+      sheetActorIds: new Set(),
+      sheetActorUuids: new Set(),
       timeout: null,
       waiters: []
     };
     inventoryRefreshSchedules.set(moduleApi, schedule);
   }
 
-  for (const actorId of actorIds ?? []) {
-    const normalizedActorId = cleanId(actorId);
-    if (normalizedActorId) {
-      schedule.actorIds.add(normalizedActorId);
-    }
+  for (const id of actorIds) {
+    if (!id) continue;
+    schedule.actorIds.add(id);
+    if (refreshActorSheets) schedule.sheetActorIds.add(id);
   }
-
+  for (const uuid of actorUuids) {
+    if (!uuid) continue;
+    schedule.actorUuids.add(uuid);
+    if (refreshActorSheets) schedule.sheetActorUuids.add(uuid);
+  }
   const completion = new Promise((resolve, reject) => {
     schedule.waiters.push({ resolve, reject });
   });
@@ -513,10 +540,21 @@ function scheduleInventoryRefresh(moduleApi, actorIds = [], debounceMs = DEFAULT
   const flush = async () => {
     schedule.timeout = null;
     const pendingActorIds = Array.from(schedule.actorIds);
+    const pendingActorUuids = Array.from(schedule.actorUuids);
+    const sheetActorIds = Array.from(schedule.sheetActorIds);
+    const sheetActorUuids = Array.from(schedule.sheetActorUuids);
     const waiters = schedule.waiters.splice(0);
     schedule.actorIds.clear();
+    schedule.actorUuids.clear();
+    schedule.sheetActorIds.clear();
+    schedule.sheetActorUuids.clear();
     try {
-      await refreshInventoryViews(moduleApi, pendingActorIds);
+      await moduleApi.refreshInventoryViews?.({
+        actorIds: pendingActorIds,
+        ...(pendingActorUuids.length ? { actorUuids: pendingActorUuids } : {}),
+        sheetActorIds,
+        sheetActorUuids
+      });
       waiters.forEach(({ resolve }) => resolve(true));
     }
     catch (error) {
@@ -534,6 +572,35 @@ function scheduleInventoryRefresh(moduleApi, actorIds = [], debounceMs = DEFAULT
   return completion;
 }
 
+function handlePartyInventorySheetDrop(actor, _sheet, data, moduleApi) {
+  const transfer = data?.flags?.[MODULE_ID]?.[PARTY_INVENTORY_TRANSFER_FLAG];
+  if (actor?.type !== "character" || actor.isToken === true || data?.type !== "Item"
+    || !cleanId(transfer?.transferId) || transfer.sourceItemUuid !== data.uuid) return;
+  const transferId = cleanId(transfer.transferId);
+  if (consumedSheetDrops.has(transferId)) return false;
+  if (pendingTransfer?.transferId === transferId) clearPendingTransfer();
+  const operation = Promise.resolve().then(async () => {
+    const source = globalThis.fromUuidSync?.(data.uuid) ?? await globalThis.fromUuid?.(data.uuid);
+    if (!source || !isManagedPartyGroup(source.parent)) throw new Error("Исходный групповой предмет недоступен.");
+    if (actor.isOwner !== true && globalThis.game?.user?.isGM !== true) throw new Error("Нет прав на персонажа назначения.");
+    const expectedSourceQuantity = itemQuantityOf(source);
+    const quantity = await promptStorageTransferQuantity(expectedSourceQuantity, {
+      material: isInventoryMaterialItemData(source.toObject?.() ?? source)
+    });
+    if (quantity === null) return;
+    await moduleApi.takeInventoryItemToCharacter(source.id, {
+      actorId: actor.id, groupActorId: source.parent.id, quantity,
+      expectedSourceQuantity, mutationId: transferId
+    });
+  }).catch(error => {
+    console.error(`${MODULE_ID} | Failed to transfer party inventory drop.`, error);
+    globalThis.ui?.notifications?.error?.(error.message || "Не удалось перенести предмет персонажу.");
+  });
+  consumedSheetDrops.set(transferId, operation);
+  if (consumedSheetDrops.size > 256) consumedSheetDrops.delete(consumedSheetDrops.keys().next().value);
+  return false;
+}
+
 export function registerInventorySyncHooks(moduleApi, { Hooks = globalThis.Hooks, debounceMs = DEFAULT_REFRESH_DEBOUNCE_MS, force = false } = {}) {
   if ((!force && hookRegistered) || typeof Hooks?.on !== "function") {
     return false;
@@ -541,6 +608,20 @@ export function registerInventorySyncHooks(moduleApi, { Hooks = globalThis.Hooks
 
   hookRegistered = true;
   registerSourceDepletionSocket();
+  Hooks.on("dropActorSheetData", (actor, sheet, data) => handlePartyInventorySheetDrop(actor, sheet, data, moduleApi));
+  Hooks.on("preUpdateItem", (item, changes, options, userId) => {
+    if (!isCurrentUserHook(userId) || !isCharacterItem(item) || !pendingTransfer || pendingTransfer.expiresAt < Date.now()) return;
+    const data = item?.toObject?.() ?? item;
+    const source = globalThis.fromUuidSync?.(pendingTransfer.sourceItemUuid);
+    const sourceData = source?.toObject?.() ?? source;
+    if (!isInventoryMaterialItemData(data) || !sourceData || !inventoryTransferIdentityMatches(item, pendingTransfer.expectedIdentity)) return;
+    const changedCount = changes?.["system.quantity"] ?? changes?.system?.quantity;
+    if (changedCount === undefined || Number(changedCount) !== Number(data.system.quantity) + Number(sourceData.system?.quantity)) return;
+    if (readInventoryItemUnitWeight(data) !== readInventoryItemUnitWeight(sourceData)
+      || JSON.stringify(readInventoryItemUnitPrice(data)) !== JSON.stringify(readInventoryItemUnitPrice(sourceData))) return false;
+    pendingTransfer.beforeQuantityState = captureInventoryItemQuantityState(data);
+    Object.assign(changes, buildInventoryItemQuantityPatch(data, Number((itemQuantityOf(item) + pendingTransfer.expectedQuantity).toFixed(12))));
+  });
   const onItemChange = async (item, changes = {}, options = {}, userId = "") => {
     const handledTransfer = await handleAcceptedPartyInventoryItem(item, {
       eventType: "updateItem",
@@ -548,7 +629,7 @@ export function registerInventorySyncHooks(moduleApi, { Hooks = globalThis.Hooks
       options
     }, userId, moduleApi);
     if (!handledTransfer && isInventoryRelevantItem(item)) {
-      await scheduleInventoryRefresh(moduleApi, [inventoryActorIdOf(item)], debounceMs);
+      await scheduleInventoryRefresh(moduleApi, inventoryActorReference(item), debounceMs, options.render === false);
     }
   };
   const onItemCreate = async (item, options = {}, userId = "") => {
@@ -560,13 +641,13 @@ export function registerInventorySyncHooks(moduleApi, { Hooks = globalThis.Hooks
       await initializeDurabilityItem(item, moduleApi);
     }
     if (!handledTransfer && isInventoryRelevantItem(item)) {
-      await scheduleInventoryRefresh(moduleApi, [inventoryActorIdOf(item)], debounceMs);
+      await scheduleInventoryRefresh(moduleApi, inventoryActorReference(item), debounceMs, options.render === false);
     }
     return handledTransfer;
   };
-  const onActorChange = async (actor) => {
+  const onActorChange = async (actor, options) => {
     if (isInventoryRelevantActor(actor)) {
-      await scheduleInventoryRefresh(moduleApi, [inventoryActorIdOf(actor)], debounceMs);
+      await scheduleInventoryRefresh(moduleApi, inventoryActorReference(actor), debounceMs, options?.render === false);
     }
   };
 
@@ -580,7 +661,7 @@ export function registerInventorySyncHooks(moduleApi, { Hooks = globalThis.Hooks
       console.error(`${MODULE_ID} | Failed to process updated inventory item.`, error);
     });
   });
-  Hooks.on("deleteItem", (item) => {
+  Hooks.on("deleteItem", (item, options) => {
     const deletedItemUuid = itemUuidOf(item);
     const matching = [...pendingAcceptedTransfers.values()].filter(
       (entry) => entry.sourceItemUuid === deletedItemUuid
@@ -589,13 +670,14 @@ export function registerInventorySyncHooks(moduleApi, { Hooks = globalThis.Hooks
       ? matching
       : matching.filter((entry) => entry.approved === true);
     Promise.all(pending.map((entry) => settleAcceptedTransfer(entry, { sourceDeleted: true })))
-      .then(() => onActorChange(item?.parent ?? item?.actor ?? null))
+      .then(() => onActorChange(item?.parent ?? item?.actor ?? null, options))
       .catch((error) => {
         console.error(`${MODULE_ID} | Failed to refresh inventory after item deletion.`, error);
       });
   });
-  Hooks.on("updateActor", (actor) => {
-    onActorChange(actor).catch((error) => {
+  Hooks.on("updateActor", (actor, changes = {}, options) => {
+    if (isInventoryNeutralActorChange(changes)) return;
+    onActorChange(actor, options).catch((error) => {
       console.error(`${MODULE_ID} | Failed to refresh inventory after actor update.`, error);
     });
   });

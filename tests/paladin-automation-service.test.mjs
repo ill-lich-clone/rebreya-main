@@ -1118,7 +1118,10 @@ test("Magistrate accusation smite strips target advantage after a failed Charism
   assert.deepEqual(accusationEffect.flags.dae.specialDuration, ["turnStartSource", "combatEnd"]);
 });
 
-test("Magistrate detention smite slows on success and suppresses reactions on failure", async () => {
+test("Magistrate detention smite slows on success and suppresses reactions on failure", async (t) => {
+  const currentGame = game;
+  currentGame.release = { generation: 14 };
+  t.after(() => { delete currentGame.release; });
   const paladin = magistratePaladinWithSmiteVariant("magistrate-detention-smite");
   const target = new TestActor({ id: "target", name: "Задержанный", items: [] });
   const service = new PaladinAutomationService({}, {
@@ -1138,6 +1141,11 @@ test("Magistrate detention smite slows on success and suppresses reactions on fa
   assert.equal(config.rolls.length, 1);
   assert.equal(effects.includes("detentionSlow"), true);
   assert.equal(effects.includes("detentionNoReaction"), true);
+  const slow = target.effects.contents[effects.indexOf("detentionSlow")];
+  assert.equal(slow.changes, undefined);
+  assert.deepEqual(slow.system.changes, ["burrow", "climb", "fly", "swim", "walk"].map(movement => ({
+    key: `system.attributes.movement.${movement}`, type: "add", value: -10, priority: 20
+  })));
 });
 
 test("Magistrate smite sends a constrained GM request when the player cannot update the target", async () => {
@@ -1301,7 +1309,10 @@ test("Magistrate source-next-turn effects expire at the start of the Paladin tur
   assert.deepEqual(deletedEffects.sort(), ["accusationNoAdvantage", "detentionNoReaction", "detentionSlow"]);
 });
 
-test("Sovereign Jurisdiction applies supervised law status to a hostile target", async () => {
+test("Sovereign Jurisdiction applies supervised law status to a hostile target", async (t) => {
+  const currentGame = game;
+  currentGame.release = { generation: 14 };
+  t.after(() => { delete currentGame.release; });
   const previousTargets = globalThis.game.user.targets;
   const jurisdiction = makeFeatureItem({
     id: "jurisdiction",
@@ -1345,6 +1356,10 @@ test("Sovereign Jurisdiction applies supervised law status to a hostile target",
   assert.equal(status.origin, paladin.uuid);
   assert.equal(status.transfer, false);
   assert.equal(status.duration.seconds, 60);
+  assert.equal(status.changes, undefined);
+  assert.deepEqual(status.system.changes, ["system.attributes.ac.bonus", "system.abilities.dex.bonuses.save"].map(key => ({
+    key, type: "add", value: -2, priority: 20
+  })));
   assert.equal(status.flags["rebreya-main"].paladinAutomation.sourceActorUuid, paladin.uuid);
 });
 
@@ -1962,4 +1977,93 @@ test("paladin divine smite automation hooks into midi pre-damage roll", async ()
     globalThis.Hooks = previousHooks;
     globalThis.game = previousGame;
   }
+});
+
+test("accusation smite uses the target's native dnd5e save", async () => {
+  const actor = magistratePaladinWithSmiteVariant("magistrate-accusation-smite");
+  const target = new TestActor({id: "native-target", items: []});
+  let saves = 0;
+  target.rollSavingThrow = async (config, dialog) => {
+    saves++;
+    assert.equal(config.ability, "cha");
+    assert.ok(config.target > 1);
+    assert.equal(dialog.configure, false);
+    return [{total: 1}];
+  };
+  const service = new PaladinAutomationService({}, {
+    promptDivineSmite: async () => ({slotLevel: 1, variantIds: ["magistrate-accusation-smite"]})
+  });
+  const workflow = makeWeaponWorkflow({actor, target});
+  await service.applyMidiPreDamageRoll(workflow, workflow.activity, makeDamageConfig());
+  assert.equal(saves, 1);
+  assert.ok(target.effects.contents.some(e => e.flags["rebreya-main"].paladinAutomation?.effect === "accusationNoAdvantage"));
+});
+
+test("v14 ordinary turn effects use the committed combatant on round rollover and only the active GM writes", () => {
+  const previousGame = globalThis.game, previousHooks = globalThis.Hooks;
+  const gm = {id:"authority",active:true,isGM:true}, calls = [], listeners = new Map();
+  globalThis.game = {user:gm,users:{activeGM:gm},release:{generation:14}};
+  globalThis.Hooks = {on(name, callback) {listeners.set(name,[...(listeners.get(name) ?? []),callback]);}};
+  try {
+    registerCombatHooks({paladinAutomationService:{async handleCombatTurnChange(combat, update) {
+      calls.push([combat.combatant.id,update.round,update.turn]);
+    }}});
+    const prev={round:1,turn:2,combatantId:"last"}, next={round:2,turn:0,combatantId:"first"};
+    const combat={combatant:{id:"first"}};
+    const fire=(event,...args)=>(listeners.get(event) ?? []).forEach(handler=>handler(combat,...args));
+    fire("combatTurn", next, {direction:1});
+    assert.deepEqual(calls,[]);
+    fire("combatTurnChange", prev, next);
+    fire("combatTurnChange", next, prev);
+    globalThis.game.user={id:"second-gm",active:true,isGM:true};
+    fire("combatTurnChange", prev, next);
+    assert.deepEqual(calls,[["first",2,0]]);
+  } finally {globalThis.game=previousGame;globalThis.Hooks=previousHooks;}
+});
+
+test("v14 fighter start automation runs once for a forward turn", async () => {
+  const previousGame = globalThis.game, previousHooks = globalThis.Hooks;
+  const gm = {id: "gm", active: true, isGM: true}, listeners = new Map(), calls = [];
+  globalThis.game = {user: gm, users: {activeGM: gm}, release: {generation: 14}};
+  globalThis.Hooks = {on(name, fn) { listeners.set(name, [...(listeners.get(name) ?? []), fn]); }};
+  try {
+    registerCombatHooks({fighterAutomationService: {
+      async handleCombatTurnChange(_combat, current) { calls.push(current.combatantId); },
+      async handleCombatTurnEnd() {}
+    }});
+    const previous = {round: 1, turn: 0, combatantId: "a"};
+    const current = {round: 1, turn: 1, combatantId: "b"};
+    for (const fn of listeners.get("combatTurnChange") ?? []) fn({}, previous, current);
+    assert.deepEqual(calls, ["b"]);
+    for (const fn of listeners.get("combatTurnChange") ?? []) fn({}, current, previous);
+    assert.deepEqual(calls, ["b", "a"], "backward turn retains its existing fighter check");
+  } finally { globalThis.game = previousGame; globalThis.Hooks = previousHooks; }
+});
+
+test("world magistrate targets are cached and invalidated on effect and actor changes", async () => {
+  const oldGame = globalThis.game;
+  const source = new TestActor({id: "source"}), target = new TestActor({id: "remote"});
+  let reads = 0, deleted = 0;
+  const hooks = new Map();
+  const service = new PaladinAutomationService({});
+  const events = {on(name, fn) { hooks.set(name, fn); }};
+  const actors = {get contents() { reads++; return [target]; }};
+  globalThis.game = {...oldGame, actors};
+  try {
+    service.registerMagistrateEffectIndex(events);
+    const combat = {combatants: {contents: [{actor: source}]}};
+    const turn = () => service.handleCombatTurnChange(combat, {current: {actor: source}});
+    await turn(); await turn();
+    assert.equal(reads, 2, "unchanged world is scanned once");
+    target.effects.contents.push({flags: {"rebreya-main": {paladinAutomation: {
+      kind: "magistrateEffect", duration: "sourceNextTurn", sourceActorUuid: source.uuid
+    }}}, async delete() { deleted++; }});
+    hooks.get("createActiveEffect")({parent: target});
+    await turn();
+    assert.equal(deleted, 1, "newly added world effect expires");
+    assert.equal(reads, 4);
+    hooks.get("deleteActor")(target);
+    await turn();
+    assert.equal(reads, 6);
+  } finally { globalThis.game = oldGame; }
 });

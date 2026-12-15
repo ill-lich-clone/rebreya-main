@@ -1,6 +1,7 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   CRAFTSMAN_ARCHETYPE_REGISTRY,
   CRAFTSMAN_CLASS_IDENTIFIER,
@@ -10,7 +11,7 @@ import {
 } from "../scripts/constants.js";
 import * as sheetIntegration from "../scripts/integrations/craftsman-archetype-sheet.js";
 
-const NATIVE_CHARACTER_FEATURES_URL = new URL(
+const NATIVE_CHARACTER_FEATURES_URL = process.env.REBREYA_FOUNDRY_DATA_ROOT ? join(process.env.REBREYA_FOUNDRY_DATA_ROOT, "systems/dnd5e/templates/actors/tabs/character-features.hbs") : new URL(
   "../../../systems/dnd5e/templates/actors/tabs/character-features.hbs",
   import.meta.url
 );
@@ -22,8 +23,8 @@ const ORIGINAL_GLOBALS = {
 };
 
 const TIDY_TEMPLATE = `/modules/${MODULE_ID}/templates/craftsman-tidy-class-subclasses.hbs`;
-const TIDY_BUNDLE_URL = new URL("../../tidy5e-sheet/tidy5e-sheet.js", import.meta.url);
-const TIDY_MANIFEST_URL = new URL("../../tidy5e-sheet/module.json", import.meta.url);
+const TIDY_BUNDLE_URL = process.env.REBREYA_FOUNDRY_DATA_ROOT ? join(process.env.REBREYA_FOUNDRY_DATA_ROOT, "modules/tidy5e-sheet/tidy5e-sheet.js") : new URL("../../tidy5e-sheet/tidy5e-sheet.js", import.meta.url);
+const TIDY_MANIFEST_URL = process.env.REBREYA_FOUNDRY_DATA_ROOT ? join(process.env.REBREYA_FOUNDRY_DATA_ROOT, "modules/tidy5e-sheet/module.json") : new URL("../../tidy5e-sheet/module.json", import.meta.url);
 
 function makeItem({
   id,

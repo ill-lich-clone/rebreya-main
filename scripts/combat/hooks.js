@@ -1,8 +1,18 @@
 import { MODULE_ID } from "../constants.js";
-import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
-import { registerGrappleHooks } from "./grapple-hooks.js";
+import { isSpellRing, prepareRingUse } from "../data/spell-storing-ring.js?v=1.6.50";
+import { startSteelWind } from "./renna-steel-wind.js?v=1.6.48";
+import { canUseCraftedPotion } from "../data/alchemy-crafting-rules.js?v=1.5.72";
+import { hasGroupedCombatPhases } from "../integrations/grouped-combat-effects.js?v=1.5.87";
+import { getActiveGm, isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
+import { registerGrappleHooks } from "./grapple-hooks.js?v=1.5.81";
+import { expireV13ShieldAtTurnStart, normalizeAppliedShield } from "../data/shield-spell-item.js?v=1.5.102";
+import { ignoreProneFireDisadvantage } from "./prone-fire.js?v=1.5.61";
+import { canApplyFirearmTuning, allowMagicalFirearmTuning, startTuningForAreaFire } from "./firearm-tuning.js?v=1.5.61";
+import { applyHardySpiritHealing, prepareHardySpiritUse } from "./hardy-spirit.js?v=1.6.25";
+import { changesUserAccess } from "../infrastructure/foundry/user-access-change.js?v=1.6.25";
 
 const HOOKS_REGISTERED_KEY = `${MODULE_ID}.combatHooksRegistered`;
+const TOKEN_MOVEMENT_UPDATE_FIELDS = new Set(["_id", "_stats", "_movementHistory", "x", "y", "elevation", "rotation"]);
 const CHARACTER_SHEET_RENDER_HOOKS = Object.freeze([
   "renderActorSheet",
   "renderActorSheet5eCharacter2",
@@ -17,6 +27,18 @@ function completeSorcererReactionCheckWhenNoSpellService(usageConfig = {}) {
   usageConfig.flags ??= {};
   usageConfig.flags[MODULE_ID] ??= {};
   usageConfig.flags[MODULE_ID].reactionCheckComplete = true;
+}
+
+function canUseActivityFromLiveToken(activity) {
+  const actor = activity?.actor ?? activity?.item?.actor;
+  if (actor?.isToken !== true) return true;
+  const token = actor.token, scene = token?.parent;
+  if (!token?.id || scene?.documentName !== "Scene" || typeof scene.tokens?.get !== "function") return true;
+  let current;
+  try { current = scene.tokens.get(token.id); } catch { return true; }
+  if (current === token) return true;
+  globalThis.ui?.notifications?.warn?.("Исходный токен больше не находится на этой сцене. Откройте лист заново с актуального токена.");
+  return false;
 }
 
 function combatTurnChangeDirection(previous = {}, current = {}) {
@@ -38,6 +60,94 @@ function combatTurnChangeDirection(previous = {}, current = {}) {
 }
 
 export function registerCombatHooks(moduleApi) {
+  Hooks.on("midi-qol.preTargetingV2", context => startSteelWind(context));
+  const sandChild = moduleApi?.sandChildService;
+  if (sandChild && globalThis.game?.system?.id === "dnd5e") {
+    const runSand = task => Promise.resolve(task).catch(error => console.error(`${MODULE_ID} | Sand Child automation failed.`, error));
+    Hooks.on("dnd5e.preUseActivity", (activity, usage, _dialog, message) => sandChild.prepareManifestation(activity, usage, message));
+    Hooks.on("dnd5e.postUseActivity", (activity, _usage, results) => { void runSand(sandChild.requestManifestation(activity, results)); });
+    Hooks.on("dnd5e.rollAttack", (rolls, { subject } = {}) => {
+      if (!rolls?.length || subject?.item?.type !== "weapon") return;
+      void runSand(sandChild.attackCompleted({ token: sandChild.tokenForActor(subject.actor), item: subject.item,
+        attackId: rolls[0], attackMode: rolls[0].options?.attackMode }));
+    });
+    Hooks.on("midi-qol.AttackRollComplete", workflow => {
+      if (!workflow?.attackRoll || workflow.item?.type !== "weapon") return;
+      void runSand(sandChild.attackCompleted({ token: workflow.token?.document ?? workflow.token ?? sandChild.tokenForActor(workflow.actor),
+        item: workflow.item, attackId: workflow.attackRoll, attackMode: workflow.attackRoll.options?.attackMode }));
+    });
+    Hooks.on("createItem", item => {
+      void runSand(sandChild.repairItem(item));
+      if (item.type === "equipment" && item.system?.equipped) void runSand(sandChild.reconcileActor(item.actor));
+    });
+    Hooks.on("updateItem", (item, changed) => {
+      if (item.type === "equipment" && (Object.hasOwn(changed.system ?? {}, "equipped") || Object.hasOwn(changed.system ?? {}, "type")
+        || Object.hasOwn(changed, "system.equipped") || Object.hasOwn(changed, "system.type.value"))) void runSand(sandChild.reconcileActor(item.actor));
+    });
+    for (const hook of ["createActiveEffect", "updateActiveEffect"]) Hooks.on(hook, (effect, changed) => {
+      if (effect.statuses?.size || changed?.statuses) void runSand(sandChild.reconcileActor(effect.actor ?? effect.parent));
+      void runSand(sandChild.observeManifestationEffect(effect));
+      if (effect.flags?.[MODULE_ID]?.sandChildManifestation) moduleApi.sandChildPlacement?.refreshTokenHud(effect.parent);
+    });
+    Hooks.on("deleteActiveEffect", effect => {
+      const state = effect.flags?.[MODULE_ID]?.sandChildManifestation;
+      if (!state) return;
+      moduleApi.sandChildPlacement?.close(state.tokenUuid);
+      moduleApi.sandChildPlacement?.refreshTokenHud(effect.parent);
+      void runSand(sandChild.observeManifestationEffect(effect));
+    });
+    const presentSandMovement = (token, user, observe) => {
+      const currentUser = globalThis.game?.user;
+      const localUser = user?.id === currentUser?.id;
+      if (!localUser && !sandChild.isActiveGM() && !token.actor?.testUserPermission?.(currentUser, "OWNER")) return;
+      const observation = observe();
+      moduleApi.sandChildPlacement?.closeStale();
+      void runSand(observation.then(opportunity => {
+        if (opportunity && localUser) return moduleApi.sandChildPlacement?.open(token, opportunity);
+      }));
+    };
+    const observeSandMovement = (token, movement, operation, user) => presentSandMovement(token, user,
+      () => sandChild.observeMovement(token, movement, user, operation));
+    Hooks.on("moveToken", observeSandMovement);
+    Hooks.on("updateToken", (token, changed, operation, userId) => {
+      if (Object.hasOwn(changed.flags?.[MODULE_ID] ?? {}, "sandChildCover")
+        || Object.hasOwn(changed, `flags.${MODULE_ID}.sandChildCover`)) moduleApi.sandChildPlacement?.refreshTokenHud(token.actor);
+      const recorded = Object.hasOwn(changed, "_movementHistory");
+      if (!recorded && !["x", "y", "width", "height", "elevation"].some(key => Object.hasOwn(changed, key))) return;
+      const native = token.movement;
+      const route = operation?._movement?.[token.id];
+      if (route && native?.id === route.id) {
+        if (native.state === "completed") observeSandMovement(token, native, operation, native.user);
+        return;
+      }
+      if (route?.pending?.waypoints?.length) return;
+      const game = globalThis.game;
+      const user = game?.users?.get?.(userId) ?? (game?.user?.id === userId ? game.user : null);
+      if (recorded && user && !operation?.isUndo && !operation?.isPaste) {
+        presentSandMovement(token, user, () => sandChild.observeRecordedMovement(token, user, operation ?? {}));
+        return;
+      }
+      void runSand(sandChild.forgetToken(token, { blockRecorded: true }));
+      moduleApi.sandChildPlacement?.closeStale();
+      void runSand(sandChild.reconcileCover(token));
+    });
+    Hooks.on("createToken", token => {
+      if (token.actorLink) void runSand(sandChild.reconcileActor(token.actor));
+    });
+    for (const event of ["createTile", "updateTile", "deleteTile"]) Hooks.on(event, tile => {
+      void runSand(sandChild.observeTile(tile, event === "deleteTile"));
+    });
+    Hooks.on("updateWorldTime", worldTime => {
+      moduleApi.sandChildPlacement?.closeStale();
+      void runSand(sandChild.expireSand(worldTime));
+    });
+    Hooks.on("combatTurnChange", () => moduleApi.sandChildPlacement?.closeStale());
+    Hooks.on("canvasReady", canvas => { void runSand(sandChild.initializeScene(canvas?.scene ?? globalThis.canvas?.scene)); });
+    Hooks.on("deleteToken", token => {
+      moduleApi.sandChildPlacement?.close(token.uuid);
+      void runSand(sandChild.forgetToken(token, { removed: true }));
+    });
+  }
   const hasStatusService = Boolean(moduleApi?.combatStatusService);
   const hasAttackService = Boolean(moduleApi?.combatAttackService);
   const hasRaceService = Boolean(moduleApi?.raceAutomationService);
@@ -60,7 +170,9 @@ export function registerCombatHooks(moduleApi) {
   const simpleUpgrades = moduleApi?.itemUpgradeAutomationService;
   const hasGrappleService = Boolean(moduleApi?.grappleAutomationService);
   const hasMagicItemsCompendium = Boolean(moduleApi?.magicItemsCompendium);
-  if (!hasStatusService && !hasAttackService && !hasRaceService && !hasFighterService && !hasSorcererService && !hasElementalAdeptService && !hasPaladinService && !hasPaladinDogmaService && !hasRogueService && !hasAttackRollBoostService && !hasPerformerService && !hasBardicInspirationCompatService && !hasEnvironmentService && !hasSpellService && !hasReactionCapabilityIndex && !hasRuneKnightService && !hasSizeService && !hasCurseEaterService && !hasGrappleService && !hasMagicItemsCompendium && !curseUpgrades && !simpleUpgrades) {
+  const hasAlchemyBombService = Boolean(moduleApi?.alchemyBombRuntimeService);
+  const hasAlchemyReagentService = Boolean(moduleApi?.alchemyReagentService);
+  if (!moduleApi?.reactionQueueService && !moduleApi?.midiReactionAdapter && !hasStatusService && !hasAttackService && !hasRaceService && !hasFighterService && !hasSorcererService && !hasElementalAdeptService && !hasPaladinService && !hasPaladinDogmaService && !hasRogueService && !hasAttackRollBoostService && !hasPerformerService && !hasBardicInspirationCompatService && !hasEnvironmentService && !hasSpellService && !hasReactionCapabilityIndex && !hasRuneKnightService && !hasSizeService && !hasCurseEaterService && !hasGrappleService && !hasMagicItemsCompendium && !hasAlchemyBombService && !hasAlchemyReagentService && !curseUpgrades && !simpleUpgrades) {
     return;
   }
 
@@ -68,6 +180,163 @@ export function registerCombatHooks(moduleApi) {
     return;
   }
   game[HOOKS_REGISTERED_KEY] = true;
+  if (game.system?.id === "dnd5e") {
+    Hooks.on("dnd5e.preUseActivity", prepareHardySpiritUse);
+    Hooks.on("dnd5e.postUseActivity", (activity, _usage, results) => {
+      void applyHardySpiritHealing(activity, results).catch(error => console.error(`${MODULE_ID} | Hardy Spirit healing failed.`, error));
+    });
+  }
+
+  if (hasPaladinService) moduleApi.paladinAutomationService.registerMagistrateEffectIndex?.(Hooks);
+
+  Hooks.on("dnd5e.preUseActivity", canUseActivityFromLiveToken);
+
+  if (hasAttackService) {
+    Hooks.on("midi-qol.DamageRollComplete", workflow => moduleApi.combatAttackService.applyMidiMountedChargeDamage?.(workflow).catch(error => {
+      console.error(`${MODULE_ID} | Mounted weapon damage failed.`, error);
+      globalThis.ui?.notifications?.warn?.(error.message);
+      return true;
+    }));
+    Hooks.on("dnd5e.preCalculateDamage", (actor, damages, options) => moduleApi.combatAttackService.applyMountedChargePreCalculateDamage?.(actor, damages, options) ?? true);
+    Hooks.on("midi-qol.preCheckHits", workflow=>moduleApi.combatAttackService.applyMidiFirearmMisfire?.(workflow));
+    Hooks.on("midi-qol.hitsChecked", workflow=>moduleApi.combatAttackService.applyMidiFirearmMisfire?.(workflow,{afterHits:true}));
+    Hooks.on("midi-qol.preDamageRoll", workflow=>moduleApi.combatAttackService.canRollFirearmDamage?.(workflow));
+    Hooks.on("renderChatLog", (_app,html)=>moduleApi.combatAttackService.refreshFirearmChatActions?.(html?.[0]??html));
+    Hooks.on("dnd5e.postAttackRollConfiguration", (rolls,config)=>moduleApi.combatAttackService.validateAmmunitionRollConfiguration?.(rolls,config));
+    Hooks.on("midi-qol.preAttackRoll", workflow=>moduleApi.combatAttackService.prepareAmmunitionWorkflow?.(workflow));
+    Hooks.on("midi-qol.preDamageRoll", (workflow,activity,config)=>{if(config && workflow?.rebreyaAmmunitionShot){config.rebreyaAmmunitionShot=workflow.rebreyaAmmunitionShot;const data=workflow.rebreyaAmmunitionShot.data;if(data)config.ammunition=new Item.implementation({...structuredClone(data),system:{...structuredClone(data.system),quantity:1}},{parent:activity?.actor??workflow.actor});}return true;});
+    Hooks.on("renderChatMessageHTML", (message,html)=>moduleApi.combatAttackService.renderAmmunitionNotice?.(message,html));
+    Hooks.on("midi-qol.preAttackRollConfig", workflow => ignoreProneFireDisadvantage(workflow));
+    Hooks.on("dnd5e.preApplyEnchantment", (item, data, {activity}={}) => canApplyFirearmTuning(item,activity,data));
+    Hooks.on("dnd5e.canEnchant", (activity,item,errors) => allowMagicalFirearmTuning(activity,item,errors));
+    Hooks.on("dnd5e.postUseActivity", activity => { startTuningForAreaFire(activity,Number(game.time?.worldTime)).catch(error=>console.error(`${MODULE_ID} | Failed to start firearm tuning.`,error)); });
+  }
+
+  if (moduleApi?.alchemyCraftingService) {
+    const preventExpiredPotion = (activity) => {
+      if (canUseCraftedPotion(activity?.item, globalThis.game?.time?.worldTime ?? 0)) return true;
+      const pending = activity?.item?.flags?.[MODULE_ID]?.alchemyCraft?.pending;
+      globalThis.ui?.notifications?.warn?.(pending ? "Выдача зелья ещё подтверждается." : "Срок хранения полевого зелья истёк.");
+      return false;
+    };
+    Hooks.on("dnd5e.preUseActivity", preventExpiredPotion);
+    Hooks.on("dnd5e.preActivityConsumption", preventExpiredPotion);
+    Hooks.on("preDeleteItem", (item, options) => {
+      const flags = item?.flags?.[MODULE_ID];
+      if (!flags?.alchemyCraft?.pending && !flags?.alchemyAspectCredit
+        && (!flags?.alchemyPlantDebit || options?.rebreyaAlchemyExtraction)) return true;
+      globalThis.ui?.notifications?.warn?.("Выдача алхимии ещё подтверждается.");
+      return false;
+    });
+  }
+
+  if (hasAlchemyReagentService) {
+    const service = moduleApi.alchemyReagentService;
+    const report = (error) => {
+      console.error(`${MODULE_ID} | Failed to track potion reagents.`, error);
+      globalThis.ui?.notifications?.error?.(error?.message ?? "Не удалось учесть реагенты зелья.");
+    };
+    Hooks.on("dnd5e.preUseActivity", (activity, usage, dialog, message) => {
+      try { return service.handlePreUse(activity, usage, dialog, message); }
+      catch (error) { report(error); return false; }
+    });
+    Hooks.on("dnd5e.preActivityConsumption", (activity) => {
+      try { return service.handlePreConsumption(activity); }
+      catch (error) { report(error); return false; }
+    });
+    Hooks.on("dnd5e.postUseActivity", (activity, usage, results) => {
+      service.handleUse(activity, usage, results).catch(report);
+      return true;
+    });
+    Hooks.on("updateItem", (item, changed, _options, userId) => {
+      Promise.resolve(service.observeItemConsumption(item, changed, userId)).catch(report);
+    });
+    Hooks.on("deleteItem", (item, _options, userId) => {
+      Promise.resolve(service.observeItemConsumption(item, {}, userId, { deleted: true })).catch(report);
+    });
+    Hooks.on("midi-qol.RollComplete", (workflow) => {
+      service.handleMidiComplete(workflow).catch(report);
+      return true;
+    });
+    Hooks.on("midi-qol.preAbort", (workflow) => {
+      service.handleMidiAbort(workflow).catch(report);
+      return true;
+    });
+    Hooks.on("updateWorldTime", (worldTime, deltaSeconds) => service.refreshOpenSheets(worldTime, deltaSeconds));
+  }
+
+  if (hasAttackService) {
+    Hooks.on("midi-qol.hitsChecked", async workflow => {
+      await moduleApi.combatAttackService.resolveWhirlwindHits(workflow);
+      return moduleApi.combatAttackService.chooseWhirlwindEffectTarget(workflow);
+    });
+    Hooks.on("dnd5e.preCalculateDamage", (actor, damages, options) => moduleApi.combatAttackService.applyWhirlwindDamage(actor, damages, options));
+    Hooks.on("dnd5e.activityConsumption", (activity, _usage, _message, updates) => moduleApi.combatAttackService.routeWhirlwindConsumption(activity, updates));
+    Hooks.on("midi-qol.preDamageRoll", async workflow => {
+      await moduleApi.combatAttackService.resolveWhirlwindHits(workflow);
+      return moduleApi.combatAttackService.chooseWhirlwindEffectTarget(workflow);
+    });
+    Hooks.on("midi-qol.preApplyDynamicEffects", workflow => moduleApi.combatAttackService.scopeWhirlwindEffects(workflow));
+    for (const hook of ["midi-qol.postApplyDynamicEffects", "midi-qol.preAbort"]) {
+      Hooks.on(hook, workflow => moduleApi.combatAttackService.scopeWhirlwindEffects(workflow, true));
+    }
+  }
+
+  if (moduleApi.midiReactionAdapter) {
+    Hooks.on("midi-qol.midiReady", () => moduleApi.midiReactionAdapter.initialize());
+    if (globalThis.game?.release?.generation >= 14) Hooks.on("preCreateActiveEffect", normalizeAppliedShield);
+    Hooks.on("midi-qol.preDamageRollComplete", workflow => moduleApi.midiReactionAdapter.prepareMagicMissileReactions(workflow));
+    Hooks.on("dnd5e.calculateDamage", (actor, damages, options) => moduleApi.midiReactionAdapter.applyMagicMissileShield(actor, damages, options));
+    if (globalThis.game?.release?.generation === 13) {
+      Hooks.on("combatTurnChange", (combat, previous, current) => {
+        if (isActiveGmClient(globalThis.game) && combatTurnChangeDirection(previous, current) > 0) {
+          return expireV13ShieldAtTurnStart(combat.combatant?.actor);
+        }
+      });
+    }
+  }
+  if (moduleApi.reactionQueueService) {
+    Hooks.on("userConnected", (user, connected) => moduleApi.reactionQueueService.recoverExpiredReactionMessages(connected === false ? user.id : undefined));
+    Hooks.on("renderChatMessageHTML", (message, html) => moduleApi.reactionQueueService.renderChatDecision?.(message, html));
+  }
+
+  if (hasAlchemyBombService) {
+    Hooks.on("midi-qol.preItemRollV2", async ({ workflow } = {}) => {
+      try {
+        return await moduleApi.alchemyBombRuntimeService.prepareWorkflow(workflow);
+      }
+      catch (error) {
+        console.error(`${MODULE_ID} | Failed to prepare alchemy bomb workflow.`, error);
+        globalThis.ui?.notifications?.error?.(error?.message ?? "Не удалось подготовить бросок бомбы.");
+        return false;
+      }
+    });
+    for (const event of ["preWaitForSaves", "preCheckSaves", "preAllRollsComplete", "preApplyDynamicEffects"]) {
+      Hooks.on(`midi-qol.${event}`, async (workflow) => {
+        await moduleApi.alchemyBombRuntimeService.excludeBombTarget(workflow);
+        return true;
+      });
+    }
+    Hooks.on("midi-qol.RollComplete", async (workflow) => {
+      try {
+        await moduleApi.alchemyBombRuntimeService.completeWorkflow(workflow);
+      }
+      catch (error) {
+        console.error(`${MODULE_ID} | Failed to complete alchemy bomb workflow.`, error);
+        globalThis.ui?.notifications?.error?.(error?.message ?? "Не удалось применить эффект бомбы.");
+      }
+      return true;
+    });
+    Hooks.on("midi-qol.preAbort", async (workflow) => {
+      await moduleApi.alchemyBombRuntimeService.abortWorkflow(workflow).catch((error) => {
+        console.error(`${MODULE_ID} | Failed to abort alchemy bomb workflow.`, error);
+      });
+      return true;
+    });
+    Hooks.on("updateWorldTime", (worldTime) => moduleApi.alchemyBombRuntimeService
+      .cleanupExpiredStickyZones(worldTime)
+      .catch((error) => console.error(`${MODULE_ID} | Failed to clean expired sticky bomb zones.`, error)));
+  }
 
   if (simpleUpgrades) {
     const run = promise => Promise.resolve(promise).catch(error => console.error(`${MODULE_ID} | Simple item upgrade sync failed.`, error));
@@ -75,11 +344,24 @@ export function registerCombatHooks(moduleApi) {
       Hooks.on(event, (document, options) => run(simpleUpgrades.handleChanged(document, options)));
     }
     for (const event of ["updateActor", "updateItem", "updateActiveEffect"]) {
-      Hooks.on(event, (document, _changed, options) => run(simpleUpgrades.handleChanged(document, options)));
+      Hooks.on(event, (document, changed, options) => run(simpleUpgrades.handleChanged(document, options, changed)));
+    }
+    Hooks.on("createToken", token => run(simpleUpgrades.handleWeaponModLightTokenChange?.(token)));
+    Hooks.on("updateToken", (token, changed = {}) => {
+      const ownerChanged = Object.hasOwn(changed, "actorId") || Object.hasOwn(changed, "actorLink");
+      if (ownerChanged) return run(simpleUpgrades.handleWeaponModLightTokenChange?.(token, { ownerChanged }));
+      if (["x", "y", "rotation", "elevation", "width", "height", "shape"].some(key => Object.hasOwn(changed, key))) {
+        return run(simpleUpgrades.moveWeaponModLights?.(token));
+      }
+    });
+    Hooks.on("deleteToken", token => run(simpleUpgrades.handleWeaponModLightTokenChange?.(token, { deleted: true })));
+    for (const event of ["userConnected", "updateUser"]) {
+      Hooks.on(event, () => simpleUpgrades.invalidateWeaponModLightsOnAuthorityLoss?.());
     }
   }
 
   if (curseUpgrades) {
+    curseUpgrades.registerWorldExpiryIndex?.(Hooks);
     const report = error => console.error(`${MODULE_ID} | Curse upgrade automation failed.`, error);
     const run = promise => Promise.resolve(promise).catch(report);
     Hooks.on("preUpdateActor", (actor, changed, options) => curseUpgrades.preUpdateActor(actor, changed, options));
@@ -92,7 +374,7 @@ export function registerCombatHooks(moduleApi) {
     Hooks.on("dnd5e.preRollDeathSave", config => curseUpgrades.preDeathSave(config));
     Hooks.on("dnd5e.rollInitiative", (actor, combatants) => run(curseUpgrades.initiative(actor, combatants)));
     Hooks.on("updateCombatant", (combatant, changed) => { if (Object.hasOwn(changed, "initiative")) return run(curseUpgrades.initiative(combatant.actor, [combatant])); });
-    Hooks.on("combatTurnChange", (combat, previous, current) => run(curseUpgrades.combatChanged(combat, previous, current)));
+    Hooks.on("combatTurnChange", (combat, previous, current) => hasGroupedCombatPhases(combat) ? undefined : run(curseUpgrades.combatChanged(combat, previous, current)));
     Hooks.on("updateWorldTime", () => run(curseUpgrades.expireOutsideCombat()));
     Hooks.on("dnd5e.preRollDamage", config => curseUpgrades.damage.preRollDamage(config));
     Hooks.on("dnd5e.preApplyDamage", (actor, amount, updates, options) => curseUpgrades.preApplyDamage(actor, amount, updates, options));
@@ -116,6 +398,23 @@ export function registerCombatHooks(moduleApi) {
   }
 
   if (hasMagicItemsCompendium) {
+    Hooks.on("dnd5e.preUseActivity", (activity, usage) => {
+      if (activity?.flags?.[MODULE_ID]?.magicItemRuntime?.action === "store-spell" && isSpellRing(activity.item)) {
+        void moduleApi.openSpellStoringRing(activity.item);
+        return false;
+      }
+      return prepareRingUse(activity, usage);
+    });
+    Hooks.on("dnd5e.preActivityConsumption", prepareRingUse);
+    Hooks.on("dnd5e.preApplyDamage", (actor, amount, updates, options) => {
+      return moduleApi.magicItemsCompendium.captureDnd5ePreApplyDamage?.(actor, amount, updates, options) ?? true;
+    });
+    Hooks.on("dnd5e.applyDamage", (actor, amount, options) => {
+      moduleApi.magicItemsCompendium.applyDnd5eApplyDamage?.(actor, amount, options)?.catch((error) => {
+        console.error(`${MODULE_ID} | Failed to roll Sword of Vengeance save.`, error);
+      });
+      return true;
+    });
     Hooks.on("dnd5e.rollHitDie", (rolls, context) => {
       try {
         return moduleApi.magicItemsCompendium.applyDnd5eRollHitDie(rolls, context);
@@ -151,6 +450,15 @@ export function registerCombatHooks(moduleApi) {
     });
     Hooks.on("deleteItem", (item, options) => {
       service.handleItemChanged(item, options).catch(handleError);
+    });
+    Hooks.on("createActiveEffect", (effect, options) => {
+      service.handleActiveEffectChanged(effect, null, options).catch(handleError);
+    });
+    Hooks.on("updateActiveEffect", (effect, changed, options) => {
+      service.handleActiveEffectChanged(effect, changed, options).catch(handleError);
+    });
+    Hooks.on("deleteActiveEffect", (effect, options) => {
+      service.handleActiveEffectChanged(effect, null, options).catch(handleError);
     });
     Hooks.on("dnd5e.preUseActivity", (activity, usageConfig) => {
       try {
@@ -203,38 +511,72 @@ export function registerCombatHooks(moduleApi) {
     for (const hookName of ["createItem", "updateItem", "deleteItem"]) {
       Hooks.on(hookName, refreshParentActor);
     }
-    for (const hookName of ["createActiveEffect", "updateActiveEffect", "deleteActiveEffect"]) {
+    for (const hookName of ["createActiveEffect", "deleteActiveEffect"]) {
       Hooks.on(hookName, refreshParentActor);
     }
-    Hooks.on("createToken", (tokenDocument) => index.refreshToken(tokenDocument));
-    Hooks.on("updateToken", (tokenDocument) => index.refreshToken(tokenDocument));
-    Hooks.on("deleteToken", (tokenDocument) => index.removeToken(
-      tokenDocument?.uuid ?? tokenDocument?.document?.uuid ?? tokenDocument?.id
-    ));
-    Hooks.on("updateUser", () => index.rebuildScene(globalThis.canvas?.scene));
-    Hooks.on("deleteCombat", (combat) => index.invalidateScene(
-      combat?.scene?.id ?? combat?.scene?._id ?? combat?.scene ?? globalThis.canvas?.scene?.id
-    ));
+    Hooks.on("updateActiveEffect", (effect, changed) => {
+      const actor = parentActor(effect);
+      if (actor) index.refreshActor(actor, { effect, changed });
+    });
+    Hooks.on("createToken", (tokenDocument) => {
+      index.refreshToken(tokenDocument);
+    });
+    Hooks.on("updateToken", (tokenDocument,changed = {},options) => {
+      if (Object.keys(changed).some(key => !TOKEN_MOVEMENT_UPDATE_FIELDS.has(key))) index.refreshToken(tokenDocument);
+      moduleApi.combatAttackService?.noteChargeMovement?.(tokenDocument, changed);
+      moduleApi.combatAttackService?.handleWeaponModTokenMove?.(tokenDocument,changed,options)?.catch(error=>console.error(`${MODULE_ID} | Weapon mod movement failed.`,error));
+    });
+    Hooks.on("deleteToken", (tokenDocument) => {
+      index.removeToken(tokenDocument?.uuid ?? tokenDocument?.document?.uuid ?? tokenDocument?.id);
+    });
+    Hooks.on("updateUser", (_user, changes) => {
+      if (changesUserAccess(changes)) index.rebuildScene(globalThis.canvas?.scene);
+    });
+  }
+
+  const clearCombatReaction = (combat, combatant) => moduleApi.combatAttackService?.handleReactionCombatEnd?.(combat, combatant);
+  if (hasAttackService || hasReactionCapabilityIndex) {
+    Hooks.on("deleteCombat", combat => {
+      moduleApi.reactionCapabilityIndex?.invalidateScene(combat?.scene?.id ?? combat?.scene?._id ?? combat?.scene ?? globalThis.canvas?.scene?.id);
+      moduleApi.combatAttackService?.handleWeaponModTurnChange?.(combat, { ended: true })?.catch(error => console.error(`${MODULE_ID} | Weapon mod combat cleanup failed.`, error));
+      return clearCombatReaction(combat);
+    });
+  }
+  if (hasAttackService) {
+    Hooks.on("deleteCombatant", combatant => clearCombatReaction(combatant.parent, combatant));
+    if (moduleApi.midiReactionAdapter) {
+      Hooks.on("midi-qol.preSetReactionUsed", actor => moduleApi.combatAttackService.isReactionTracked(actor));
+    }
   }
 
   if (hasRuneKnightService) {
-    const handleRuneKnightItem = (item) => {
+    const handleRuneKnightItem = (item, ...args) => {
+      const userId = args.at(-1);
+      if (typeof userId === "string" && game.user?.id !== userId) return;
       moduleApi.runeKnightAutomationService.handleEmbeddedItemChange(item).catch((error) => {
         console.error(`${MODULE_ID} | Failed to synchronize Rune Knight item resources.`, error);
       });
     };
-    const handleRuneKnightEffect = (effect) => {
+    const handleRuneKnightEffect = (effect, ...args) => {
+      const userId = args.at(-1);
+      if (typeof userId === "string" && game.user?.id !== userId) return;
       moduleApi.runeKnightAutomationService.handleEmbeddedEffectChange(effect).catch((error) => {
         console.error(`${MODULE_ID} | Failed to synchronize Rune Knight source effects.`, error);
       });
     };
-    for (const hookName of ["createItem", "updateItem", "deleteItem"]) {
+    for (const hookName of ["createItem", "updateItem"]) {
       Hooks.on(hookName, handleRuneKnightItem);
     }
+    Hooks.on("deleteItem", (item, options, userId) => {
+      const activeGm = getActiveGm(game);
+      if (!activeGm) return handleRuneKnightItem(item, options, userId);
+      if (activeGm.id === game.user?.id) return handleRuneKnightItem(item);
+    });
     for (const hookName of ["createActiveEffect", "updateActiveEffect"]) {
       Hooks.on(hookName, handleRuneKnightEffect);
     }
-    Hooks.on("deleteActiveEffect", (effect) => {
+    Hooks.on("deleteActiveEffect", (effect, _options, userId) => {
+      if (userId && game.user?.id !== userId) return;
       moduleApi.runeKnightAutomationService.handleEmbeddedEffectDeletion(effect).catch((error) => {
         console.error(`${MODULE_ID} | Failed to restore Rune Knight form state.`, error);
       });
@@ -310,6 +652,7 @@ export function registerCombatHooks(moduleApi) {
         return true;
       }
     });
+    Hooks.on("dnd5e.rollDamage", (rolls) => moduleApi.runeKnightAutomationService.commitDnd5eGiantMightDamage(rolls));
     Hooks.on("preCreateActiveEffect", (effect, data, options) => {
       try {
         return moduleApi.runeKnightAutomationService.prepareActiveEffectCreate(effect, data, options);
@@ -330,11 +673,7 @@ export function registerCombatHooks(moduleApi) {
     });
     Hooks.on("midi-qol.preTargetSave", async (target, workflow, saveDetails) => {
       try {
-        await moduleApi.runeKnightAutomationService.applyMidiStormPreRoll(saveDetails, "save", {
-          actor: target?.actor ?? target?.document?.actor,
-          token: target,
-          workflow
-        });
+        await moduleApi.runeKnightAutomationService.applyMidiTargetSave(target, workflow, saveDetails);
       }
       catch (error) {
         console.error(`${MODULE_ID} | Failed to resolve Storm Rune before a saving throw.`, error);
@@ -371,13 +710,31 @@ export function registerCombatHooks(moduleApi) {
   }
 
   if (hasStatusService) {
+    Hooks.on("midi-qol.RollComplete", (workflow) => {
+      return moduleApi.combatStatusService.handleMidiRollComplete(workflow).then(async changed => {
+        if (changed) await moduleApi.publishDecayingRecoveryForWorkflow?.(workflow);
+        return changed;
+      }).catch((error) => {
+        console.error(`${MODULE_ID} | Failed to advance decaying damage after Midi-QOL workflow.`, error);
+        return false;
+      });
+    });
+
     Hooks.on("updateActor", (actor, changed) => {
+      if (changed && Object.keys(changed).some(key =>
+        key === "ownership" || key === "==ownership" || key === "-=ownership" || key.startsWith("ownership.")
+      )) {
+        moduleApi.combatStatusService.handleActorOwnershipUpdate?.(actor).catch((error) => {
+          console.error(`${MODULE_ID} | Failed to reconcile frightened effects after ownership change.`, error);
+        });
+      }
       moduleApi.combatStatusService.handleActorHpUpdate(actor, changed).catch((error) => {
         console.error(`${MODULE_ID} | Failed to handle actor HP update for status sync.`, error);
       });
     });
 
     Hooks.on("renderTokenHUD", (app, html) => {
+      moduleApi.sandChildPlacement?.bindTokenHud(app, html);
       moduleApi.combatStatusService.bindTokenHud(app, html).catch((error) => {
         console.error(`${MODULE_ID} | Failed to bind token HUD status interactions.`, error);
       });
@@ -441,6 +798,7 @@ export function registerCombatHooks(moduleApi) {
   }
 
   const advanceSorcererCooldowns = (combat, previous, current) => {
+    if (hasGroupedCombatPhases(combat)) return;
     if (!isActiveGmClient(globalThis.game) || combatTurnChangeDirection(previous, current) <= 0) {
       return;
     }
@@ -449,19 +807,8 @@ export function registerCombatHooks(moduleApi) {
     });
   };
 
-  Hooks.on("combatTurn", (combat, updateData, updateOptions) => {
-    if (hasStatusService) {
-      moduleApi.combatStatusService.handleCombatTurnChange(combat, updateData, updateOptions).catch((error) => {
-        console.error(`${MODULE_ID} | Failed to handle combat turn status processing.`, error);
-      });
-    }
-
-    if (hasAttackService) {
-      moduleApi.combatAttackService.handleCombatTurnChange(combat, updateData, updateOptions).catch((error) => {
-        console.error(`${MODULE_ID} | Failed to handle combat turn reaction processing.`, error);
-      });
-    }
-
+  const onOrdinaryTurn = (combat, updateData, updateOptions) => {
+    if (hasGroupedCombatPhases(combat)) return;
     if (hasRaceService) {
       try {
         moduleApi.raceAutomationService.handleCombatTurnChange(combat, updateData, updateOptions);
@@ -471,7 +818,20 @@ export function registerCombatHooks(moduleApi) {
       }
     }
 
+    if (Number(globalThis.game?.release?.generation) >= 14 && !isActiveGmClient(globalThis.game)) return;
+    if (hasAttackService) {
+      moduleApi.combatAttackService.handleCombatTurnChange(combat, updateData, updateOptions).catch((error) => {
+        console.error(`${MODULE_ID} | Failed to handle combat turn reaction processing.`, error);
+      });
+    }
+
     if (hasFighterService) {
+      const previous = updateOptions?.previous ?? updateData?.previous;
+      if (previous?.turn != null) {
+        moduleApi.fighterAutomationService.handleCombatTurnEnd(combat, previous).catch((error) => {
+          console.error(`${MODULE_ID} | Failed to expire fighter turn effects.`, error);
+        });
+      }
       moduleApi.fighterAutomationService.handleCombatTurnChange(combat, updateData, updateOptions).catch((error) => {
         console.error(`${MODULE_ID} | Failed to handle combat turn fighter automation.`, error);
       });
@@ -488,15 +848,50 @@ export function registerCombatHooks(moduleApi) {
         console.error(`${MODULE_ID} | Failed to handle paladin turn automation.`, error);
       });
     }
-  });
+  };
+  if (Number(globalThis.game?.release?.generation) >= 14) {
+    Hooks.on("combatTurnChange", (combat, previous, current) => {
+      const direction = combatTurnChangeDirection(previous, current);
+      if (direction > 0) onOrdinaryTurn(combat, { ...current, current, previous }, { direction, current, previous });
+    });
+  } else {
+    Hooks.on("combatTurn", onOrdinaryTurn);
+  }
 
   if (hasSorcererService) {
     Hooks.on("combatTurnChange", advanceSorcererCooldowns);
   }
 
+  if (moduleApi.reactionQueueService) {
+    for (const phase of ["ReactionFilter", "AttackRollComplete", "preTargetDamageApplication", "RollComplete", "preAbort"]) {
+      Hooks.on(`midi-qol.${phase}`, (...args) => moduleApi.reactionQueueService.dispatchMidi?.(phase, ...args));
+    }
+  }
+
   if (hasAttackService) {
+    for(const event of ["createChatMessage","updateChatMessage"])Hooks.on(event,message=>{
+      moduleApi.combatAttackService.handleWeaponModAttackMessage?.(message)?.catch(error=>{
+        console.error(`${MODULE_ID} | Weapon mod target resolution failed.`,error);
+        globalThis.ui?.notifications?.warn?.(error.message);
+      });
+    });
+    Hooks.on("preUpdateItem", (item, changed, options = {}) => {
+      if (options?.recursive === false) {
+        // Other connected clients also receive the replacement and may still use the old hook.
+        if (options.isAdvancement === true) (options[MODULE_ID] ??= {}).firearmPropertySync = true;
+        return;
+      }
+      moduleApi.combatAttackService.omitUnchangedFirearmPropertyOrder?.(item, changed);
+    });
     Hooks.on("updateItem", (item, changed, options = {}) => {
-      if (options?.[MODULE_ID]?.firearmPropertySync === true) {
+      if (!options?.[MODULE_ID]?.whirlwindSync) {
+        moduleApi.combatAttackService.repairWhirlwindActivities?.(item)?.catch(error => {
+          console.error(`${MODULE_ID} | Failed to synchronize whirlwind activity.`, error);
+        });
+      }
+      // Advancement sends the full Item source, including unchanged properties.
+      if (options?.[MODULE_ID]?.firearmPropertySync === true
+        || (options?.isAdvancement === true && options.recursive === false)) {
         return;
       }
       moduleApi.combatAttackService.synchronizeFirearmPropertyState(item, changed).catch((error) => {
@@ -506,12 +901,14 @@ export function registerCombatHooks(moduleApi) {
 
     const repairFirearmActor = (app) => {
       const actor = app?.actor ?? app?.document ?? null;
+      moduleApi.combatAttackService.repairWhirlwindActivities?.(actor)?.catch(error => console.error(`${MODULE_ID} | Whirlwind repair failed.`, error));
       moduleApi.combatAttackService.repairFirearmActivities(actor).catch((error) => {
         console.error(`${MODULE_ID} | Failed to repair firearm activities.`, error);
       });
     };
     const repairFirearmItem = (app) => {
       const item = app?.document ?? app?.item ?? null;
+      moduleApi.combatAttackService.repairWhirlwindActivities?.(item)?.catch(error => console.error(`${MODULE_ID} | Whirlwind repair failed.`, error));
       moduleApi.combatAttackService.repairFirearmActivities(item).catch((error) => {
         console.error(`${MODULE_ID} | Failed to repair firearm item activities.`, error);
       });
@@ -531,6 +928,10 @@ export function registerCombatHooks(moduleApi) {
     ]) {
       Hooks.on(hookName, repairFirearmItem);
     }
+
+    Hooks.on("midi-qol.preTargetingV2", ({ workflow, usage, message }) => {
+      return moduleApi.combatAttackService.prepareWhirlwindUse(workflow.activity, usage, message);
+    });
 
     Hooks.on("dnd5e.preUseActivity", (activity, usageConfig, dialogConfig, messageConfig) => {
       try {
@@ -657,6 +1058,10 @@ export function registerCombatHooks(moduleApi) {
       }
     });
 
+    Hooks.on("dnd5e.preApplyDamage", (actor, amount, updates, options) => {
+      moduleApi.combatAttackService.captureMidiDeadlyDamage?.(actor, amount, updates, options);
+    });
+
     Hooks.on("dnd5e.applyDamage", (actor, amount, options) => {
       try {
         return moduleApi.combatAttackService.applyDnd5eApplyDamage(
@@ -707,6 +1112,7 @@ export function registerCombatHooks(moduleApi) {
 
     Hooks.on("midi-qol.hitsChecked", async (workflow) => {
       try {
+        if(moduleApi.combatAttackService.canRollFirearmDamage?.(workflow)===false)return true;
         if (hasAttackRollBoostService) {
           await moduleApi.attackRollBoostService.applyMidiHitsChecked(workflow);
         }
@@ -1009,6 +1415,36 @@ export function registerCombatHooks(moduleApi) {
   }
 
   if (hasBardicInspirationCompatService) {
+    const bard = moduleApi.bardicInspirationCompatService;
+    const runFlourish = async (method, ...args) => {
+      try { return await bard[method]?.(...args) ?? true; }
+      catch (error) {
+        console.error(`${MODULE_ID} | Blade Flourish failed.`, error);
+        globalThis.ui?.notifications?.warn?.(error.message);
+        return true;
+      }
+    };
+    Hooks.on("midi-qol.preAttackRoll", workflow => runFlourish("applyMidiBladeFlourishPreAttack", workflow));
+    Hooks.on("midi-qol.DamageRollComplete", workflow => runFlourish("applyMidiBladeFlourishDamage", workflow));
+    Hooks.on("dnd5e.preCalculateDamage", (actor, damages, options) => bard.applyBladeFlourishPreCalculateDamage?.(actor, damages, options) ?? true);
+    Hooks.on("updateCombat", (combat, changes, options) => {
+      if (options?.turnEvents === false && options[MODULE_ID]?.groupedNative === true) return true;
+      return Object.hasOwn(changes ?? {}, "round") || Object.hasOwn(changes ?? {}, "turn")
+        ? runFlourish("handleBladeFlourishCombatTurn", combat) : true;
+    });
+    Hooks.on("deleteCombat", combat => runFlourish("handleBladeFlourishCombatEnd", combat));
+    Hooks.on("deleteCombatant", combatant => runFlourish("handleBladeFlourishCombatantRemoved", combatant));
+    const reconcileFlourish = scene => {
+      if (!isActiveGmClient(globalThis.game)) return true;
+      const actors = [...(globalThis.game?.actors?.contents ?? []), ...(scene?.tokens?.contents ?? []).map(token => token.actor)].filter(Boolean);
+      return runFlourish("reconcileBladeFlourishEffects", actors);
+    };
+    Hooks.on("canvasReady", canvas => reconcileFlourish(canvas?.scene ?? canvas));
+    Hooks.on("userConnected", () => reconcileFlourish(globalThis.canvas?.scene));
+    void reconcileFlourish(globalThis.canvas?.scene);
+    for (const hook of ["dnd5e.preUseActivity", "dnd5e.preActivityConsumption"]) {
+      Hooks.on(hook, (activity, usageConfig) => moduleApi.bardicInspirationCompatService.applyDnd5ePreUseActivity(activity, usageConfig));
+    }
     Hooks.on("dnd5e.postUseActivity", (activity, usageConfig, results) => {
       moduleApi.bardicInspirationCompatService.applyDnd5ePostUseActivity(
         activity,
@@ -1016,6 +1452,7 @@ export function registerCombatHooks(moduleApi) {
         results
       ).catch((error) => {
         console.error(`${MODULE_ID} | Failed to synchronize bardic inspiration compatibility.`, error);
+        globalThis.ui?.notifications?.warn(error.message);
       });
       return true;
     });
@@ -1134,6 +1571,14 @@ export function registerCombatHooks(moduleApi) {
   }
 
   if (hasFighterService) {
+    Hooks.on("dnd5e.preUseActivity", (activity, usageConfig) => (
+      moduleApi.fighterAutomationService.prepareDnd5eManeuverUse(activity, usageConfig)
+    ));
+    Hooks.on("deleteItem", (item, _options, userId) => {
+      moduleApi.fighterAutomationService.handleDominanceItemChange(item, userId).catch((error) => {
+        console.error(`${MODULE_ID} | Failed to synchronize the fighter dominance pool.`, error);
+      });
+    });
     Hooks.on("createItem", (item, options, userId) => {
       moduleApi.fighterAutomationService.handleCreatedItem(item, options, userId).catch((error) => {
         console.error(`${MODULE_ID} | Failed to handle fighter starting equipment.`, error);
@@ -1157,6 +1602,8 @@ export function registerCombatHooks(moduleApi) {
     }
 
     Hooks.on("combatTurnChange", (combat, previous, current) => {
+      if (Number(globalThis.game?.release?.generation) >= 14 && combatTurnChangeDirection(previous, current) > 0) return;
+      if (hasGroupedCombatPhases(combat)) return;
       void previous;
       moduleApi.fighterAutomationService.handleCombatTurnChange(combat, current ?? {}).catch((error) => {
         console.error(`${MODULE_ID} | Failed to handle combat turn-change fighter automation.`, error);
@@ -1185,7 +1632,7 @@ export function registerCombatHooks(moduleApi) {
       return true;
     });
 
-    Hooks.on("midi-qol.RollComplete", (workflow) => {
+    const captureFighterAttack = (workflow) => {
       try {
         return moduleApi.fighterAutomationService.applyMidiRollComplete(workflow);
       }
@@ -1193,6 +1640,17 @@ export function registerCombatHooks(moduleApi) {
         console.error(`${MODULE_ID} | Failed to capture fighter MIDI workflow.`, error);
         return true;
       }
+    };
+    Hooks.on("midi-qol.AttackRollComplete", captureFighterAttack);
+    Hooks.on("midi-qol.RollComplete", captureFighterAttack);
+    Hooks.on("midi-qol.preDamageRollComplete", async (workflow) => {
+      try {
+        await moduleApi.fighterAutomationService.applyMidiManeuverDamage(workflow);
+      }
+      catch (error) {
+        console.error(`${MODULE_ID} | Failed to apply fighter maneuver damage.`, error);
+      }
+      return true;
     });
   }
 
@@ -1356,5 +1814,8 @@ export function registerCombatHooks(moduleApi) {
         return true;
       }
     });
+  }
+  if (hasAttackService) {
+    Hooks.on("midi-qol.preDamageRoll", (workflow, _activity, config) => moduleApi.combatAttackService.prepareWhirlwindExtraDamage(workflow, config));
   }
 }

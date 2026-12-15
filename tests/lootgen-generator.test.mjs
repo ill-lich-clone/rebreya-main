@@ -6,7 +6,84 @@ import {
   normalizeLootgenForm
 } from "../scripts/data/lootgen-generator.js";
 
+test("thematic preferences do not block affordable rows or budget spending", () => {
+  const candidate = (sourceId, name, typeLabel) => ({ sourceType: "gear", sourceId, name, typeLabel, value: 10, multipleAppearance: "1", stackable: true });
+  for (const [pool] of [
+    [[candidate("longsword", "Длинный меч", "Оружие"), candidate("sleeping-bag", "Спальный мешок", "Снаряжение"), candidate("shield", "Щит", "Броня"), candidate("chainmail", "Кольчуга", "Броня")], ["longsword", "shield", "chainmail"]],
+    [[candidate("greatsword", "Двуручный меч", "Оружие"), candidate("shield", "Щит", "Броня"), candidate("chainmail", "Кольчуга", "Броня")], ["greatsword", "chainmail"]],
+    [[candidate("ryukzak", "Рюкзак", "Снаряжение"), candidate("hammer", "Боевой молот", "Оружие"), candidate("sleeping-bag", "Спальный мешок", "Снаряжение"), candidate("blanket", "Одеяло", "Снаряжение")], ["ryukzak", "sleeping-bag", "blanket"]],
+    [[candidate("longbow", "Длинный лук", "Оружие"), candidate("bolts", "Арбалетные болты", "Боеприпас"), candidate("arrows", "Стрелы", "Боеприпас")], ["longbow", "arrows"]]
+  ]) {
+    const result = generateLootgenResult({ mundanePool: pool, itemCount: 4, budgetValue: 1000, includeCoins: false, random: () => 0 });
+    assert.deepEqual(result.rows.map(row => row.sourceId).sort(), pool.map(row => row.sourceId).sort());
+    assert.ok(result.rows.every(row => row.quantity >= 1));
+    assert.equal(result.spentValue, result.budgetValue);
+  }
+});
+
+test("ordinary quantities spend the item budget before the reserved coins", () => {
+  const result = generateLootgenResult({ mundanePool: [{ sourceType: "gear", sourceId: "ration", name: "Рацион", value: 100, multipleAppearance: "1", stackable: true }],
+    budgetValue: 1000, itemCount: 1, coinBudgetPercent: 10, includeCoins: true, random: () => 0 });
+  assert.equal(result.rows[0].quantity, 9);
+  assert.equal(result.spentValue, 900);
+  assert.equal(result.coins.totalCopper, 100);
+});
+
+test("existing manual equipment anchors the next generated items without duplicating its role", () => {
+  const weapon = { sourceType: "gear", sourceId: "greatsword", name: "Двуручный меч", typeLabel: "Оружие", value: 10 };
+  const result = generateLootgenResult({ seedRows: [weapon], mundanePool: [weapon,
+    { sourceType: "gear", sourceId: "shield", name: "Щит", value: 10 },
+    { sourceType: "gear", sourceId: "armor", name: "Кольчуга", value: 10 }], itemCount: 1, budgetValue: 100, includeCoins: false, random: () => 0.9 });
+  assert.deepEqual(result.rows.map(row => row.sourceId), ["armor"]);
+});
+
+test("manual native equipment outside the filtered catalog retains its handedness as a thematic seed", () => {
+  const result = generateLootgenResult({ seedRows: [{ name: "Реликвия", sourceId: "outside-rank-filter", itemData: { type: "weapon", name: "Реликвия", system: { properties: ["two"] } } }],
+    mundanePool: [{ sourceType: "gear", sourceId: "shield", name: "Щит", value: 10 }, { sourceType: "gear", sourceId: "armor", name: "Кольчуга", value: 10 }],
+    itemCount: 1, budgetValue: 100, includeCoins: false, random: () => 0.5 });
+  assert.deepEqual(result.rows.map(row => row.sourceId), ["armor"]);
+});
+
 const variantA={variantId:"book-a",gearId:"book",sourceName:"Книга",title:"A",description:"Первый",rank:0};
+
+const ordinary = (value, multipleAppearance = "1", sourceId = "package") => ({
+  sourceType: "gear", sourceId, name: sourceId, value, multipleAppearance, stackable: true
+});
+
+for (const [value, formula, budget, quantity, unused] of [
+  [10000, "2", 1000000, 100, 0],
+  [1, "1", 1000000, 1000000, 0],
+  [10, "2", 50, 5, 0],
+  [30, "1", 100, 3, 10]
+]) {
+  test(`ordinary refill spends ${budget} with price ${value} and formula ${formula}`, () => {
+    const result = generateLootgenResult({ mundanePool: [ordinary(value, formula)], budgetValue: budget,
+      itemCount: 1, optimalItemQuantity: 4, includeCoins: false, random: () => 0 });
+    assert.equal(result.rows.length, 1);
+    assert.equal(result.rows[0].quantity, quantity);
+    assert.equal(result.spentValue, budget - unused);
+    assert.equal(result.unusedValue, unused);
+  });
+}
+
+test("each refill package rerolls authored dice before clipping the final quantity", () => {
+  let draws = 0;
+  const result = generateLootgenResult({ mundanePool: [ordinary(1, "2d2")], budgetValue: 7,
+    itemCount: 1, includeCoins: false, random: () => { draws++; return 0; } });
+  assert.equal(result.rows[0].quantity, 7);
+  assert.equal(result.spentValue, 7);
+  assert.equal(result.unusedValue, 0);
+  assert.equal(draws, 12);
+});
+
+test("soft quantity target changes the distribution without limiting spending", () => {
+  for (const [optimalItemQuantity, quantities] of [[1, [1, 9]], [4, [4, 6]]]) {
+    const result = generateLootgenResult({ mundanePool: [ordinary(1, "1", "A"), ordinary(1, "1", "B")],
+      budgetValue: 10, itemCount: 2, optimalItemQuantity, includeCoins: false, random: () => 0.25 });
+    assert.deepEqual(result.rows.map(row => row.quantity).sort((a,b) => a-b), quantities);
+    assert.equal(result.spentValue, 10);
+  }
+});
 const variantB={variantId:"book-b",gearId:"book",sourceName:"Книга",title:"B",description:"Последний",rank:0};
 
 test("upgrades, enchantments and curses never enter random loot in either pool", () => {
@@ -364,6 +441,7 @@ test("lootgen generator produces a reusable result payload within the configured
     },
     spentValue: 400,
     budgetValue: 500,
+    unusedValue: 0,
     totalItems: 2,
     generatedAt: "01.08.2026, 12:00:00",
     directCoinGrantId: "lootgen:test-batch:coins",

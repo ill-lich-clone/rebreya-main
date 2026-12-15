@@ -1,16 +1,18 @@
-import { splitLegacyCoinRows, migrateLegacyCoinRowsInState } from "./storage-service.js";
+import { isInventoryMaterialItemData, readInventoryItemQuantity, withInventoryItemQuantity } from "./inventory-material-quantity.js?v=1.4.377";
+import { splitLegacyCoinRows, migrateLegacyCoinRowsInState, migrateSyntheticCoinPileRowsInState } from "./storage-service.js?v=1.5.75";
 import { MODULE_ID } from "../constants.js";
-import { GROUND_PILE_PRESET_ID } from "./builtin-storage-presets.js";
+import { storageRowsCanStack } from "./storage-row-stacking.js?v=1.4.396";
+import { GROUND_PILE_PRESET_ID } from "./builtin-storage-presets.js?v=1.5.48";
 import {
   buildStorageTokenState,
   readStorageCoinDenomination,
   readStorageState
-} from "./storage-service.js?v=1.4.200-storage-broken-presentation";
-import { isStorageJournalRow } from "./storage-container-snapshot.js?v=1.4.317";
+} from "./storage-service.js?v=1.5.75";
+import { isStorageJournalRow } from "./storage-container-snapshot.js?v=1.4.396";
 import {
   deriveGroundPilePresentation,
   isGroundPileToken
-} from "./storage-pile-presentation.js?v=1.4.322";
+} from "./storage-pile-presentation.js?v=1.5.91";
 import {
   buildGroundPileTokenLayout,
   deterministicStorageTokenRotation,
@@ -46,6 +48,27 @@ function presentationLayout(presentation, width, height, rotation) {
   }, rotation);
 }
 
+function automaticPresentationLayout(presentation, rows, coins, rotation) {
+  const tiny = presentation.categoryKey === "coins" || (["single", "journal-note"].includes(presentation.categoryKey)
+    && rows.length === 1 && rows[0]?.rowKind !== "container" && !rows[0]?.container && !hasPositiveCoins(coins));
+  const size = presentation.tokenSize ?? (tiny ? 0.5 : 1);
+  return presentationLayout(presentation, presentation.tokenWidth ?? size, presentation.tokenHeight ?? size, rotation);
+}
+
+function groundPileSizing(token, groundFlag, previousLayout, nextLayout) {
+  const valid = value => Number.isFinite(value) && value > 0;
+  const current = { width: token.width, height: token.height, scaleX: token.texture?.scaleX ?? 1, scaleY: token.texture?.scaleY ?? 1 };
+  const previous = { width: previousLayout.width, height: previousLayout.height, scaleX: previousLayout.textureScale, scaleY: previousLayout.textureScale };
+  const custom = (keys, flag) => keys.every(key => valid(current[key]))
+    && (groundFlag[flag] === true || keys.some(key => Math.abs(current[key]
+      - (valid(groundFlag.autoLayout?.[key]) ? groundFlag.autoLayout[key] : previous[key])) > 1e-6));
+  return {
+    autoLayout: { width: nextLayout.width, height: nextLayout.height, scaleX: nextLayout.textureScale, scaleY: nextLayout.textureScale },
+    customFootprint: custom(["width", "height"], "customFootprint"),
+    customTextureScale: custom(["scaleX", "scaleY"], "customTextureScale")
+  };
+}
+
 function collectionValues(collection) {
   if (Array.isArray(collection?.contents)) return collection.contents;
   if (Array.isArray(collection)) return collection;
@@ -76,7 +99,7 @@ function readFlag(document, key) {
 }
 
 function rowQuantity(row) {
-  return Math.max(1, Math.trunc(Number(row?.quantity ?? row?.itemData?.system?.quantity ?? 1)) || 1);
+  return isInventoryMaterialItemData(row?.itemData) ? Number(row.quantity ?? readInventoryItemQuantity(row.itemData)) : Math.max(1, Math.trunc(Number(row?.quantity ?? row?.itemData?.system?.quantity ?? 1)) || 1);
 }
 
 function rowIdentity(row) {
@@ -159,11 +182,13 @@ export class StorageGroundPileService {
   constructor({
     gameProvider = () => globalThis.game,
     isActiveGm = () => true,
+    prepareRows = async (rows) => rows,
     idFactory = () => globalThis.foundry?.utils?.randomID?.() ?? Math.random().toString(36).slice(2)
   } = {}) {
     this.gameProvider = gameProvider;
     this.isActiveGm = isActiveGm;
     this.idFactory = idFactory;
+    this.prepareRows = prepareRows;
     this.sceneMutationTasks = new Map();
   }
 
@@ -190,7 +215,7 @@ export class StorageGroundPileService {
   #prepareRow(row, quantity) {
     const available = rowQuantity(row);
     const amount = Number(quantity);
-    if (!Number.isSafeInteger(amount) || amount < 1 || amount > available) {
+    if ((isInventoryMaterialItemData(row?.itemData) ? !Number.isFinite(amount) || amount <= 0 || Number(amount.toFixed(12)) !== amount : !Number.isSafeInteger(amount) || amount < 1) || amount > available) {
       throw new Error(`Количество должно быть целым числом от 1 до ${available}.`);
     }
     const prepared = clone(row);
@@ -205,7 +230,7 @@ export class StorageGroundPileService {
     prepared.quantity = amount;
     prepared.itemData ??= {};
     prepared.itemData.system ??= {};
-    prepared.itemData.system.quantity = amount;
+    prepared.itemData = withInventoryItemQuantity(prepared.itemData, amount);
     return prepared;
   }
 
@@ -233,7 +258,7 @@ export class StorageGroundPileService {
     };
     const rows = visibleRows(state);
     const hasCoins = hasPositiveCoins(unclaimedCoins(state));
-    const tinyGroundItem = presentation.categoryKey === "coins" || (rows.length === 1
+    const tinyGroundItem = presentation.categoryKey === "coins" || (["single", "journal-note"].includes(presentation.categoryKey) && rows.length === 1
       && rows[0]?.rowKind !== "container"
       && !rows[0]?.container
       && !hasCoins);
@@ -256,6 +281,11 @@ export class StorageGroundPileService {
         : deterministicStorageTokenRotation(presentation.rotationSeed, presentation.rotationMode))
       : 0;
     const layout = presentationLayout(presentation, targetWidth, targetHeight, rotation);
+    const previousRotation = previousPresentation.rotationMode === "cardinal" && !isGroundPileCardinalRotation(Number(token.rotation))
+      ? deterministicStorageTokenRotation(previousPresentation.rotationSeed, "cardinal") : Number(token.rotation ?? 0);
+    const previousLayout = automaticPresentationLayout(previousPresentation, visibleRows(previousState), unclaimedCoins(previousState), previousRotation);
+    const sizing = groundPileSizing(token, groundPile, previousLayout, layout);
+    Object.assign(groundPile, sizing);
     const gridSize = Math.max(1, Number(token?.parent?.grid?.size ?? token?.parent?.grid?.sizeX ?? 100) || 100);
     const currentWidth = Math.max(0.5, Number(token?.width ?? 1));
     const currentHeight = Math.max(0.5, Number(token?.height ?? 1));
@@ -274,11 +304,10 @@ export class StorageGroundPileService {
       "sight.enabled": false,
       name: presentation.name,
       "texture.src": presentation.img,
-      "texture.scaleX": layout.textureScale,
-      "texture.scaleY": layout.textureScale,
+      ...(!sizing.customTextureScale ? { "texture.scaleX": layout.textureScale, "texture.scaleY": layout.textureScale } : {}),
       ...(presentation.rotationMode === "cardinal" ? { "texture.fit": "contain" } : {}),
       rotation: layout.rotation,
-      ...resize,
+      ...(!sizing.customFootprint ? resize : {}),
       ...(clean(ownerUserId) ? { delta: ownedSyntheticActorDelta(token?.delta, ownerUserId) } : {})
     });
     return normalized;
@@ -385,6 +414,7 @@ export class StorageGroundPileService {
       if ((groundFlag.mutationIds ?? []).includes(stableMutationId)) {
         return { created: false, merged: false, duplicate: true, token: existing, state: readStorageState(existing) };
       }
+      rows = await this.prepareRows(rows);
       const state = readStorageState(existing);
       const claimed = new Set(state.claimedRowIds);
       const manualRows = state.manualRows.map(clone);
@@ -395,17 +425,18 @@ export class StorageGroundPileService {
         }
         const identity = rowIdentity(incoming);
         const stackIndex = manualRows.findIndex((entry) => (
-          !claimed.has(clean(entry?.rowId)) && rowIdentity(entry) === identity
+          !claimed.has(clean(entry?.rowId)) && rowIdentity(entry) === identity && (!isInventoryMaterialItemData(incoming.itemData) || storageRowsCanStack(entry, incoming))
+          && storageRowsCanStack(entry, incoming)
         ));
         if (stackIndex < 0) {
           manualRows.push(clone(incoming));
           continue;
         }
         const next = clone(manualRows[stackIndex]);
-        next.quantity = rowQuantity(next) + rowQuantity(incoming);
+        next.quantity = Number((rowQuantity(next) + rowQuantity(incoming)).toFixed(12));
         next.itemData ??= {};
         next.itemData.system ??= {};
-        next.itemData.system.quantity = next.quantity;
+        next.itemData = withInventoryItemQuantity(next.itemData, next.quantity);
         manualRows[stackIndex] = next;
       }
       const incomingCoins = normalizedCoins(coins);
@@ -432,6 +463,7 @@ export class StorageGroundPileService {
       return { created: false, merged: true, duplicate: false, token: existing, state: next };
     }
 
+    rows = await this.prepareRows(rows);
     const actor = this.#resolvePileActor(game);
     if (!actor) throw new Error("Служебный актёр наземной кучи не восстановлен.");
     const incomingCoins = normalizedCoins(coins);
@@ -454,7 +486,7 @@ export class StorageGroundPileService {
     });
     const prototype = clone(actor?.prototypeToken?.toObject?.() ?? actor?.prototypeToken ?? {});
     const hasCoins = hasPositiveCoins(incomingCoins);
-    const tinyGroundItem = presentation.categoryKey === "coins" || (rows.length === 1
+    const tinyGroundItem = presentation.categoryKey === "coins" || (["single", "journal-note"].includes(presentation.categoryKey) && rows.length === 1
       && rows[0]?.rowKind !== "container"
       && !rows[0]?.container
       && !hasCoins);
@@ -505,6 +537,13 @@ export class StorageGroundPileService {
           groundPile: {
             enabled: true,
             coinPile: presentation.categoryKey === "coins",
+            autoLayout: {
+              width: layout.width, height: layout.height,
+              scaleX: presentation.topDownItem ? layout.textureScale : Number(prototype.texture?.scaleX ?? 1),
+              scaleY: presentation.topDownItem ? layout.textureScale : Number(prototype.texture?.scaleY ?? 1)
+            },
+            customFootprint: false,
+            customTextureScale: false,
             mutationIds: [stableMutationId]
           }
         }
@@ -555,10 +594,30 @@ export class StorageGroundPileService {
             /^icons\/commodities\/currency\/(?:coins-plain-gold|coins-assorted-mix-(?:platinum|silver|copper))\.webp$/u.test(clean(token.texture?.src))
             || /^modules\/rebreya-main\/assets\/top-down\/items\/gear\/(?:platinovaya|zolotaya|serebryannaya|mednaya)-moneta\.webp$/u.test(clean(token.texture?.src))
           );
-          const migration = migrateLegacyCoinRowsInState(current)
-            ?? (legacyCoinIcon ? { state: current, convertedRows: 0 } : null);
-          if (!migration) continue;
+          const wrappers = migrateSyntheticCoinPileRowsInState(current);
           const groundFlag = clone(readFlag(token, "groundPile")) ?? {};
+          const categoryPresentation = deriveGroundPilePresentation(visibleRows(current), {
+            coins: unclaimedCoins(current), readJournalRowIds: current.readJournalRowIds,
+            preserveEmptyCoinPile: groundFlag.coinPile === true
+          });
+          const currentTexture = clean(token.texture?.src);
+          const categoryRepair = ["weapons", "firearms", "armor"].includes(categoryPresentation.categoryKey)
+            && /^modules\/rebreya-main\/assets\/(?:top-down\/items\/|storage\/piles\/)/u.test(currentTexture)
+            && currentTexture !== categoryPresentation.img;
+          const legacyRows = migrateLegacyCoinRowsInState(wrappers?.state ?? current);
+          const migration = wrappers || legacyRows ? {
+            state: legacyRows?.state ?? wrappers.state,
+            convertedRows: (wrappers?.convertedRows ?? 0) + (legacyRows?.convertedRows ?? 0)
+          } : (legacyCoinIcon || categoryRepair ? { state: current, convertedRows: 0 } : null);
+          if (!["width", "height", "scaleX", "scaleY"].every(key => Number.isFinite(groundFlag.autoLayout?.[key]) && groundFlag.autoLayout[key] > 0)) {
+            const baselineRotation = categoryPresentation.rotationMode === "cardinal" && !isGroundPileCardinalRotation(Number(token.rotation))
+              ? deterministicStorageTokenRotation(categoryPresentation.rotationSeed, "cardinal") : Number(token.rotation ?? 0);
+            const baseline = automaticPresentationLayout(categoryPresentation, visibleRows(current), unclaimedCoins(current), baselineRotation);
+            await token.update({ [`flags.${MODULE_ID}.groundPile`]: {
+              ...groundFlag, ...groundPileSizing(token, groundFlag, baseline, baseline)
+            } });
+          }
+          if (!migration) continue;
           const presentation = deriveGroundPilePresentation(visibleRows(migration.state), {
             coins: unclaimedCoins(migration.state),
             preserveEmptyCoinPile: groundFlag.coinPile === true,

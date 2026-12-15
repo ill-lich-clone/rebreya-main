@@ -1,5 +1,5 @@
 import { MODULE_ID } from "../constants.js";
-import { storageTokenCenter } from "./storage-access.js";
+import { storageTokenCenter } from "./storage-access.js?v=1.4.197-door-trigger-target";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
 
 export const STORAGE_OPEN_SOUND_PATH = `modules/${MODULE_ID}/assets/storage/sounds/chest-open.mp3`;

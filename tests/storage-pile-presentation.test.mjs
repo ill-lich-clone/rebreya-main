@@ -4,6 +4,25 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { MODULE_ID } from "../scripts/constants.js";
+
+test("weapon and armor stacks become category piles without changing ammunition stack art", () => {
+  for (const [type, systemType, category, name] of [
+    ["weapon", "martialM", "weapons", "Куча оружия"], ["equipment", "heavy", "armor", "Куча доспехов"]
+  ]) {
+    const row = { name: "Предмет", img: "single.webp", quantity: 2, itemData: { type, system: { type: { value: systemType } } } };
+    assert.equal(deriveGroundPilePresentation([row]).categoryKey, category);
+    assert.equal(deriveGroundPilePresentation([row]).name, name);
+    assert.equal(deriveGroundPilePresentation([{ ...row, quantity: 1 }]).categoryKey, "single");
+    assert.equal(deriveGroundPilePresentation([row, { ...row, name: "Другой" }]).categoryKey, category);
+  }
+  assert.equal(deriveGroundPilePresentation([{ name: "Стрела", img: "arrow.webp", typeLabel: "Боеприпас", quantity: 20 }]).img, "arrow.webp");
+  assert.equal(deriveGroundPilePresentation([
+    { typeLabel: "Оружие" }, { name: "Неизвестный предмет", itemData: { type: "equipment", system: { type: { value: "trinket" } } } }
+  ]).categoryKey, "mixed-items");
+  assert.equal(deriveGroundPilePresentation([{
+    quantity: 3, itemData: { type: "weapon", flags: { [MODULE_ID]: { managed: true, equipmentType: "Огнестрельное оружие" } } }
+  }]).categoryKey, "firearms");
+});
 import {
   deriveGroundPilePlacement,
   deriveGroundPilePresentation,
@@ -69,6 +88,59 @@ test("single managed gear and material rows use their canonical top-down texture
       }
     }
   }]).img, `modules/${MODULE_ID}/assets/top-down/items/material/material-10.webp`);
+});
+
+test("single catalog magic armor uses its scene artwork and armor footprint", () => {
+  const row = {
+    sourceType: "magicItem",
+    sourceId: "доспех-1",
+    name: "Доспех +1",
+    img: "icons/original-item-icon.webp",
+    quantity: 1,
+    itemData: {
+      type: "equipment",
+      system: { type: { value: "heavy" } },
+      flags: { [MODULE_ID]: { sourceType: "magicItem", magicItemId: "доспех-1" } }
+    }
+  };
+  const single = deriveGroundPilePresentation([row]);
+  assert.equal(single.img, "modules/rebreya-main/assets/top-down/items/magic/dospekh-1.png");
+  assert.equal(single.tokenSize, 1);
+  assert.equal(single.topDownItem, true);
+  assert.equal(deriveGroundPilePresentation([{ ...row, quantity: 2 }]).categoryKey, "armor");
+  assert.equal(deriveGroundPilePresentation([row, { ...row }]).categoryKey, "armor");
+  assert.equal(deriveGroundPilePresentation([{
+    ...row, itemData: { ...row.itemData, flags: {} }
+  }]).img, "icons/original-item-icon.webp");
+});
+
+test("single managed alchemy row uses its top-down texture instead of the Foundry icon", () => {
+  assert.deepEqual(deriveGroundPilePresentation([{
+    sourceType: "consumable",
+    sourceId: "Compendium.world.rebreya-alchemy.Item.healing-potion",
+    name: "Зелье лечения (1 ур.)",
+    img: "modules/rebreya-main/templates/icons/Alchemy/77-zel-e-lecheniya-1-ur.webp",
+    typeLabel: "Зелье",
+    quantity: 1,
+    itemData: {
+      flags: {
+        [MODULE_ID]: {
+          managed: true,
+          sourceType: "alchemyProduct",
+          alchemyProductId: "alchemy-77",
+          topDownImage: "modules/rebreya-main/assets/top-down/items/alchemy/77-zel-e-lecheniya-1-ur.webp"
+        }
+      }
+    }
+  }]), {
+    name: "Зелье лечения (1 ур.)",
+    img: `modules/${MODULE_ID}/assets/top-down/items/alchemy/77-zel-e-lecheniya-1-ur.webp`,
+    categoryKey: "single",
+    topDownItem: true,
+    tokenSize: 0.5,
+    textureScale: 1,
+    rotationSeed: "consumable:Compendium.world.rebreya-alchemy.Item.healing-potion"
+  });
 });
 
 test("single managed armor uses a full grid cell with its curated texture scale", () => {

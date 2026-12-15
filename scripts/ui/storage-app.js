@@ -1,19 +1,67 @@
-import { buildStorageCoinRow } from "../data/storage-service.js";
+import { isInventoryMaterialItemData, readInventoryItemQuantity } from "../data/inventory-material-quantity.js?v=1.4.377";
+import { buildStorageCoinRow } from "../data/storage-service.js?v=1.5.75";
+import { deriveStorageCoinImage } from "../data/storage-pile-presentation.js?v=1.5.91";
 import { MODULE_ID } from "../constants.js";
+import { buildNarrativeItemRepairPatch, loadLootgenNarrativeCatalog } from "../data/lootgen-narrative-catalog.js?v=1.4.396";
 import { getAppElement } from "../ui.js";
-import { AnchoredOverlay, bindAnchoredTooltips } from "./anchored-overlay.js?v=1.4.247-anchored-overlays";
-import { placeTokenOverlay, storageTokenViewportBounds } from "./storage-token-overlay.js";
+import { AnchoredOverlay, bindAnchoredTooltips } from "./anchored-overlay.js?v=1.4.392";
+import { placeTokenOverlay, storageTokenViewportBounds } from "./storage-token-overlay.js?v=1.4.197-door-trigger-target";
 import { openStorageJournalViewer } from "./storage-journal-viewer.js?v=1.4.221-journal-readonly-dialog";
-import { formatDurabilityItemName } from "../data/durability-item-presentation.js?v=1.4.154-broken-item-name";
-import { isDurabilityEligible } from "../data/durability-rules.js?v=1.4.200-storage-broken-presentation";
+import { openCreatureHarvestingDialog } from "./creature-harvesting-dialog.js?v=1.6.22";
+import { formatDurabilityItemName } from "../data/durability-item-presentation.js?v=1.4.200-storage-broken-presentation";
+import { isDurabilityEligible } from "../data/durability-rules.js?v=1.4.195-storage-row-broken";
+import { isImplantItem } from "../data/implant-service.js?v=1.6.54";
+import { isJournalRecordItem } from "../data/journal-record-item.js?v=1.4.217-journal-record-items";
 import {
   buildStorageDragData,
   parseStorageDragData,
   promptStorageTransferQuantity,
   storageGridColumns
-} from "./storage-transfer-ui.js";
+} from "./storage-transfer-ui.js?v=1.5.10";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
+
+const STORAGE_TYPE_OPTIONS = [
+  { value: "all", label: "Все" },
+  { value: "gear", label: "Снаряжение" },
+  { value: "implant", label: "Импланты" },
+  { value: "journal", label: "Записки" }
+];
+
+function matchesStorageType(row, filter) {
+  if (filter === "all") return true;
+  if (row.rowKind === "journal" || isJournalRecordItem(row.itemData)) return filter === "journal";
+  if (row.rowKind === "container") return false;
+  if (isImplantItem(row.itemData)) return filter === "implant";
+  return filter === "gear" && (row.sourceType === "gear" || ["equipment", "weapon", "tool"].includes(row.itemData?.type));
+}
+
+/** Inspect the saved physical instance, with editing disabled and no persistent document creation. */
+export async function openStorageRowItem(row, { ItemClass = globalThis.CONFIG?.Item?.documentClass ?? globalThis.Item?.implementation ?? globalThis.Item, catalog } = {}) {
+  if (!row?.itemData?.type || typeof ItemClass !== "function") return false;
+  const data = structuredClone(row.itemData);
+  let repair = buildNarrativeItemRepairPatch(data);
+  if (!repair?.name && !clean(data.name) && data.flags?.[MODULE_ID]?.narrativeVariantId) {
+    repair = buildNarrativeItemRepairPatch(data, catalog ?? await loadLootgenNarrativeCatalog());
+  }
+  if (repair?.name) data.name = repair.name;
+  if (repair?.system) data.system = { ...data.system, ...repair.system };
+  for (const field of ["_id", "id", "folder", "sort", "_stats"]) delete data[field];
+  data._id = globalThis.foundry?.utils?.randomID?.()
+    ?? globalThis.crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+  data.ownership = { default: globalThis.CONST?.DOCUMENT_OWNERSHIP_LEVELS?.OBSERVER ?? 2 };
+  const item = new ItemClass(data);
+  const sourceSheet = item.sheet;
+  if (!sourceSheet?.render) return false;
+  const ReadOnlyStoredItemSheet = class extends sourceSheet.constructor {
+    get isEditable() { return false; }
+  };
+  const sheet = sourceSheet instanceof ApplicationV2
+    ? new ReadOnlyStoredItemSheet({ document: item })
+    : new ReadOnlyStoredItemSheet(item, { editable: false });
+  await sheet.render(true);
+  return true;
+}
 const COIN_KEYS = ["pp", "gp", "sp", "cp"];
 const STORAGE_TRANSFER_TYPES = new Set(["text/plain", "text", "application/json"]);
 const TEXTURE_MODES = Object.freeze([
@@ -158,6 +206,7 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.pathNames = (Array.isArray(options.pathNames) ? options.pathNames : []).map(clean).filter(Boolean).slice(0, 8);
     this.rootName = clean(options.rootName);
     this.configure = options.configure === true;
+    this.typeFilter = "all";
     this.openStorageJournalViewer = options.openStorageJournalViewer ?? openStorageJournalViewer;
     this.anchorRequested = options.anchorToToken === true;
     this.anchorDetached = false;
@@ -176,6 +225,17 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   get title() {
     return clean(this.snapshot?.name) || clean(this.options?.window?.title) || "Сундук";
+  }
+
+  prepareOpen({ path = [], characterTokenUuid = "" } = {}) {
+    this.snapshotRequest += 1;
+    this.snapshot = null;
+    this.activeRowId = "";
+    this.typeFilter = "all";
+    this.path = (Array.isArray(path) ? path : []).map(clean).filter(Boolean).slice(0, 8);
+    this.pathNames = [];
+    this.characterTokenUuid = clean(characterTokenUuid);
+    this.rowPopover?.close();
   }
 
   #pathRequest() {
@@ -228,17 +288,16 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const coins = normalizeCoins(this.snapshot?.coins);
     const hasTextureSet = TEXTURE_MODES.every(({ mode }) => clean(this.snapshot?.textures?.[mode]));
     const snapshotRows = this.snapshot?.rows ?? [];
-    const hasCoins = COIN_KEYS.some((key) => coins[key] > 0);
-    const coinImages = { pp: "platinovaya", gp: "zolotaya", sp: "serebryannaya", cp: "mednaya" };
-    const coinRows = COIN_KEYS.filter(key => coins[key] > 0).map(denomination => ({
+    const nonzeroCoinKeys = COIN_KEYS.filter((key) => coins[key] > 0);
+    const hasCoins = nonzeroCoinKeys.length > 0;
+    const coinRows = (this.typeFilter === "all" ? nonzeroCoinKeys : []).map(denomination => ({
       ...buildStorageCoinRow({ manualCoins: coins }, `__coins:${denomination}`),
       name: coinsLabel({ [denomination]: coins[denomination] }),
-      img: `modules/rebreya-main/assets/top-down/items/gear/${coinImages[denomination]}-moneta.webp`,
+      img: deriveStorageCoinImage({ [denomination]: coins[denomination] }),
       expanded: this.activeRowId === `__coins:${denomination}`
     }));
-    const gridItemCount = snapshotRows.length + coinRows.length;
-    const gridColumns = storageGridColumns(gridItemCount);
-    const rows = snapshotRows.map((row) => {
+    const gridColumns = storageGridColumns(snapshotRows.length + nonzeroCoinKeys.length);
+    const rows = snapshotRows.filter((row) => matchesStorageType(row, this.typeFilter)).map((row) => {
       const isJournal = row.rowKind === "journal";
       const isContainer = row.rowKind === "container" && Boolean(row.container);
       const durability = row.itemData?.flags?.[MODULE_ID]?.durability;
@@ -261,14 +320,14 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
         rowId: clean(row.rowId),
         name: displayName,
         img: clean(row.img ?? row.itemData?.img),
-        quantity: Math.max(1, Number(row.quantity ?? 1)),
+        quantity: isInventoryMaterialItemData(row.itemData) ? Number(row.quantity ?? readInventoryItemQuantity(row.itemData)) : Math.max(1, Number(row.quantity ?? 1)),
         typeLabel: clean(row.typeLabel ?? row.itemData?.type) || "Предмет",
         sourceType: clean(row.sourceType),
         sourceId: clean(row.sourceId),
         isJournal,
-        canDrag: !isJournal,
-        canClaim: !isJournal,
-        canOpenSource: !isJournal && Boolean(clean(row.sourceId)),
+        canDrag: true,
+        canClaim: true,
+        canOpenSource: !isJournal && Boolean(clean(row.sourceId) || row.itemData?.type),
         isContainer,
         primaryAction: isContainer ? "storage-open-container" : "storage-toggle-row",
         canEdit: configurationEnabled && !isJournal,
@@ -307,13 +366,17 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
       state: clean(this.snapshot?.state) || "unopened",
       isEmpty: this.snapshot?.state === "empty",
       canManage,
+      canHarvest: !this.path.length && this.snapshot?.canHarvest === true,
+      harvested: !this.path.length && this.snapshot?.harvested === true,
       rows,
       activePopover,
       breadcrumbs,
       hasBreadcrumbs: breadcrumbs.length > 1,
       hasRows: rows.length > 0,
-      hasGridItems: gridItemCount > 0,
-      canClaimAll: !this.configure && (rows.some((row) => row.canClaim) || hasCoins),
+      hasGridItems: rows.length > 0 || coinRows.length > 0,
+      hasContents: snapshotRows.length > 0 || hasCoins,
+      typeOptions: STORAGE_TYPE_OPTIONS.map((option) => ({ ...option, selected: option.value === this.typeFilter })),
+      canClaimAll: !this.configure && (snapshotRows.some((row) => row.rowKind !== "journal") || hasCoins),
       claimAllPending: this.claimAllPending,
       gridColumns,
       coins,
@@ -374,9 +437,7 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
       this.activeRowId = "";
       void this.#renderCurrent();
     }, listenerOptions);
-    const gridCount = (this.snapshot?.rows?.length ?? 0)
-      + COIN_KEYS.filter((key) => Number(this.snapshot?.coins?.[key] ?? 0) > 0).length;
-    const columns = storageGridColumns(gridCount);
+    const columns = context?.gridColumns ?? 3;
     root.style?.setProperty?.("--rm-storage-columns", String(columns));
     const viewportWidth = Math.max(320, Number(globalThis.innerWidth) || 1920);
     const width = this.configure ? 430 : Math.min(viewportWidth - 32, Math.max(286, (columns * 80) + 46));
@@ -421,6 +482,12 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async #onStorageChange(event) {
     const input = event.target;
+    if (input?.matches?.("[data-storage-type-filter]")) {
+      this.typeFilter = input.value;
+      this.activeRowId = "";
+      await this.#renderCurrent();
+      return;
+    }
     if (input?.matches?.("[data-storage-broken]")) {
       const rowId = clean(input.dataset?.rowId);
       try {
@@ -494,6 +561,9 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
     subscribe("updateToken", (token) => (
       this.#matchesToken(token) ? this.scheduleSnapshotRefresh() : undefined
     ));
+    subscribe("updateSetting", setting => {
+      if (setting.key === `${MODULE_ID}.creatureHarvestRecords` && this.snapshot?.canHarvest) this.scheduleSnapshotRefresh();
+    });
     subscribe("deleteToken", (token) => (
       this.#matchesToken(token) ? this.close?.() : undefined
     ));
@@ -503,8 +573,7 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   async _onClose(options) {
-    this.snapshotRequest += 1;
-    this.activeRowId = "";
+    this.prepareOpen({ characterTokenUuid: this.characterTokenUuid });
     this.rowPopover?.destroy();
     this.rowPopover = null;
     this.renderListenersAbortController?.abort();
@@ -541,9 +610,8 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
   async #claimRow(rowId, destination) {
     const row = this.#rowById(rowId);
     if (!row) throw new Error("Предмет хранилища уже недоступен.");
-    if (row.rowKind === "journal") throw new Error("Записи журнала нельзя перемещать.");
-    const available = Math.max(1, Math.trunc(Number(row.quantity ?? 1)) || 1);
-    const quantity = await promptStorageTransferQuantity(available);
+    const available = isInventoryMaterialItemData(row.itemData) ? Number(row.quantity ?? readInventoryItemQuantity(row.itemData)) : Math.max(1, Math.trunc(Number(row.quantity ?? 1)) || 1);
+    const quantity = await promptStorageTransferQuantity(available, { material: isInventoryMaterialItemData(row.itemData) });
     if (quantity === null) return false;
     return this.moduleApi.claimStorageRow(
       this.tokenUuid,
@@ -585,9 +653,14 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (!row || row.rowKind !== "container" || !row.container) {
       throw new Error("Вложенный контейнер уже недоступен.");
     }
-    this.path.push(clean(row.rowId));
+    const nextPath = [...this.path, clean(row.rowId)];
+    if (!this.configure) {
+      await this.moduleApi.openStorage(this.tokenUuid, { ...this.#pathRequest(), path: nextPath });
+    }
+    this.path = nextPath;
     this.pathNames.push(clean(row.name) || "Контейнер");
     this.activeRowId = "";
+    this.typeFilter = "all";
     this.snapshot = null;
     await this.scheduleSnapshotRefresh();
   }
@@ -596,6 +669,7 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const row = this.#rowById(rowId);
     if (!row) throw new Error("Предмет хранилища уже недоступен.");
     if (row.rowKind === "journal") throw new Error("Запись журнала доступна только для чтения.");
+    if (await openStorageRowItem(row)) return;
     const sourceId = clean(row.sourceId);
     if (sourceId.includes(".") && typeof globalThis.fromUuid === "function") {
       const document = await globalThis.fromUuid(sourceId);
@@ -634,6 +708,13 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const rowId = clean(control.dataset.rowId);
     event.preventDefault?.();
     try {
+      if (action === "storage-harvest") {
+        await openCreatureHarvestingDialog(request => this.moduleApi.harvestStorage(this.tokenUuid, {
+          ...request, characterTokenUuid: this.characterTokenUuid
+        }));
+        await this.#refresh();
+        return;
+      }
       if (action === "storage-close-popover") {
         if (this.rowPopover?.element) {
           this.rowPopover.close({ restoreFocus: true });
@@ -670,6 +751,7 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
         this.path = this.path.slice(0, index);
         this.pathNames = this.pathNames.slice(0, index);
         this.activeRowId = "";
+        this.typeFilter = "all";
         this.snapshot = null;
         await this.scheduleSnapshotRefresh();
         return;
@@ -784,12 +866,12 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const source = event.target?.closest?.("[data-storage-row-drag]");
     if (!source || !event.dataTransfer) return;
     const row = this.#rowById(clean(source.dataset.rowId));
-    if (!row || row.rowKind === "journal") return;
+    if (!row) return;
     const payload = buildStorageDragData({
       tokenUuid: this.tokenUuid,
       path: this.path,
       rowId: clean(row.rowId),
-      quantity: Math.max(1, Math.trunc(Number(row.quantity ?? 1)) || 1)
+      quantity: isInventoryMaterialItemData(row.itemData) ? Number(row.quantity ?? readInventoryItemQuantity(row.itemData)) : Math.max(1, Math.trunc(Number(row.quantity ?? 1)) || 1)
     });
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData("text/plain", JSON.stringify(payload));
@@ -824,7 +906,7 @@ export class StorageApp extends HandlebarsApplicationMixin(ApplicationV2) {
         return;
       }
       const inspected = await this.moduleApi.inspectStorageDepositSource(data);
-      const quantity = await promptStorageTransferQuantity(inspected.available);
+      const quantity = await promptStorageTransferQuantity(inspected.available, { material: inspected.material === true });
       if (quantity === null) return;
       await this.moduleApi.depositStorageItem(
         this.tokenUuid,

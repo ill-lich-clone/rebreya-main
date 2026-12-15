@@ -97,7 +97,7 @@ test("CityEconomyApp retains GM analytics and exposes only planned public contro
   assert.doesNotMatch(template, /rm-public-city-hero__image/u);
   assert.match(template, /data-city-image-url="\{\{publicCityImageUrl\}\}"/u);
   assert.match(source, /dataset\.cityImageUrl[\s\S]*style\.setProperty\("background-image"/u);
-  assert.match(mainSource, /import\("\.\/ui\/city-app\.js\?v=1\.4\.136-public-city-background"\)/u);
+  assert.match(mainSource, /import\("\.\/ui\/city-app\.js\?v=1\.6\.54"\)/u);
   assert.doesNotMatch(source, /travelState|originCityId|destinationCityId/u);
   for (const action of [
     "city-public-tab",
@@ -127,4 +127,13 @@ test("CityEconomyApp retains GM analytics and exposes only planned public contro
   for (const forbidden of ["priceModifierPercent", "production", "demand", "balance", "surplus", "deficit", "selfSufficiencyRate"]) {
     assert.equal(publicBranch.includes(forbidden), false, forbidden);
   }
+});
+
+test("shop filtering and inventory visibility belong to the GM branch", async () => {
+  const html = await readFile(new URL("../templates/city-app.hbs", import.meta.url), "utf8");
+  const [player, gm] = html.split("<!-- public-city:end -->");
+  assert.doesNotMatch(player,/data-trader-search|inventoryKnown/);
+  assert.match(gm,/data-trader-search/);
+  assert.match(gm,/data-trader-text="[^"]*{{name}}[^"]*{{merchantName}}[^"]*{{merchantRole}}[^"]*{{shopSubtype}}/);
+  assert.match(gm,/{{#if inventoryKnown}}[\s\S]*{{totalQuantity}}[\s\S]*Нет данных/);
 });

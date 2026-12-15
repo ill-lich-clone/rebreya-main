@@ -1,10 +1,12 @@
+import { isPlainFirearmBonus } from "./firearm-mastery.js";
+import { buildHardySpiritPatch, HARDY_SPIRIT_ACTIVITY_ID, isHardySpirit } from "./hardy-spirit.js?v=1.6.25";
 import {
   ACTIONS_COMPENDIUM_NAME,
   FEATS_COMPENDIUM_LABEL,
   FEATS_COMPENDIUM_NAME,
   GLOSSARY_COMPENDIUM_NAME,
   MODULE_ID
-} from "../constants.js?v=1.4.317";
+} from "../constants.js";
 import { bringAppToFront } from "../ui.js";
 import {
   buildNamedIconLookup,
@@ -14,11 +16,13 @@ import {
   normalizeFolderPath,
   resolveNamedIcon
 } from "./compendium-utils.js?v=1.4.327";
+import { createCurseEaterActivity, CURSE_EATER_ACTIVITY_ID } from "./curse-eater-activity.js?v=1.6.51";
 import { syncManagedDocumentsOnActiveGm } from "./managed-compendium-sync.js?v=1.4.330";
-import { buildSlug } from "./item-classification.js";
+import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
+import { buildSlug } from "./item-classification.js?v=1.6.29";
 import { renderDescriptionMarkdown } from "./markdown-description.js";
-import { getActionReferenceDefinitions } from "./actions-compendium.js?v=1.4.317";
-import { loadGlossaryReferenceDefinitions } from "./glossary-compendium.js?v=1.4.317";
+import { getActionReferenceDefinitions } from "./actions-compendium.js?v=1.6.22";
+import { loadGlossaryReferenceDefinitions } from "./glossary-compendium.js?v=1.4.330";
 import { buildCompendiumItemReferenceIndex } from "./compendium-item-reference-index.js?v=1.4.317";
 import { linkFeatDescriptionHtml } from "./feat-reference-linker.js?v=1.4.317";
 
@@ -316,7 +320,34 @@ export function createPerformerActivePerformanceActivity() {
   };
 }
 
+function isGeneratedMasteryEffect(effect) {
+  const changes=effect?.system?.changes ?? effect?.changes;
+  return effect?._id==="f7ea1e0efb14c7e8" && effect.flags?.[MODULE_ID]?.automation===true && changes?.length===1
+    && effect.name==="Броски атаки" && (!effect.description || effect.description==="<p>+1 к броскам атаки</p>")
+    && effect.disabled!==true && effect.transfer!==false && !effect.statuses?.length
+    && (effect.duration?.value??effect.duration?.seconds??effect.duration?.rounds??effect.duration?.turns)==null
+    && ["system.bonuses.rwak.attack","system.rolls.attack.rwak.bonus"].includes(changes[0].key) && isPlainFirearmBonus(changes[0]);
+}
+
+function sharesLegacyMasteryEffect(activities) {
+  return Object.entries(activities??{}).some(([id,activity])=>id!=="2dde62360d721684" && activity.effects?.some(ref=>ref._id==="f7ea1e0efb14c7e8"));
+}
+
 function applyFeatAutomationOverrides(feat) {
+  const hardySpirit = buildHardySpiritPatch(feat);
+  if (hardySpirit) return { ...feat, system: { ...feat.system, ...hardySpirit.system } };
+  if (feat.featId === "master-ognestrelnogo-oruzhiya") {
+    const activityId="2dde62360d721684",legacyEffectId="f7ea1e0efb14c7e8",effectId="rmFirearmTune001",old=feat.system.activities?.[activityId] ?? {};
+    if(old.type!=="utility" || old.flags?.[MODULE_ID]?.automation!==true || !old.effects?.some(effect=>effect._id===legacyEffectId) || sharesLegacyMasteryEffect(feat.system.activities))return feat;
+    const effects=feat.effects.filter(effect=>!isGeneratedMasteryEffect(effect));
+    if(effects.some(effect=>effect._id===effectId || effect._id===legacyEffectId))return feat;
+    return {...feat,system:{...feat.system,activities:{...feat.system.activities,[activityId]:{...old,_id:activityId,type:"enchant",
+      activation:{type:"minute",value:10,...old.activation},enchant:{self:false},restrictions:{allowMagical:true,type:"weapon",categories:[],properties:[]},
+      effects:old.effects.map(ref=>ref._id===legacyEffectId?{...ref,_id:effectId}:ref),flags:{...old.flags,[MODULE_ID]:{...old.flags?.[MODULE_ID],firearmTuning:true}},
+      description:{...old.description,chatFlavor:old.description?.chatFlavor || "Настройка огнестрельного оружия на +1 к атаке."}}}},
+      effects:[...effects,{_id:effectId,name:"Настройка огнестрельного оружия",type:"enchantment",transfer:false,changes:[],disabled:false,
+        duration:{startTime:null,seconds:null},flags:{[MODULE_ID]:{firearmTuning:{startedAt:null}}}}]};
+  }
   if (feat.featId === CURSE_EATER_FEAT_ID) {
     const moduleFlags = isPlainObject(feat.flags?.[MODULE_ID]) ? foundry.utils.deepClone(feat.flags[MODULE_ID]) : {};
     return {
@@ -324,7 +355,7 @@ function applyFeatAutomationOverrides(feat) {
       effects: [],
       system: {
         ...feat.system,
-        activities: {}
+        activities: { [CURSE_EATER_ACTIVITY_ID]: createCurseEaterActivity() }
       },
       flags: {
         ...feat.flags,
@@ -333,7 +364,7 @@ function applyFeatAutomationOverrides(feat) {
           automation: {
             ...(isPlainObject(moduleFlags.automation) ? moduleFlags.automation : {}),
             status: "active",
-            notes: "Ступени 1–7 автоматизированы сервисом Пожирателя проклятий; ступень 8 вручную."
+            notes: "Ступени 1–7 автоматизированы. На ступени 8 автоматически добавляется +1 ко всем характеристикам. Штрафы снимает Мастер."
           }
         }
       }
@@ -377,6 +408,59 @@ export function normalizeFeatItems(rawItems = []) {
   return (Array.isArray(rawItems) ? rawItems : [])
     .map((item, index) => normalizeFeatItem(item, index, usedIds))
     .filter((item) => item.name);
+}
+
+/** Build a narrow migration only for the old generated firearm-master automation. */
+export function buildLegacyFirearmMasteryPatch(item) {
+  const source=typeof item?.toObject==="function"?item.toObject():item;
+  if(source?.type!=="feat" || source.system?.identifier!=="master-ognestrelnogo-oruzhiya")return null;
+  const activity=source.system?.activities?.["2dde62360d721684"],effect=(source.effects??[]).find(entry=>entry._id==="f7ea1e0efb14c7e8");
+  if(sharesLegacyMasteryEffect(source.system?.activities))return null;
+  if(activity?.type==="enchant" && activity.flags?.[MODULE_ID]?.automation===true && activity.flags[MODULE_ID].firearmTuning===true
+    && isGeneratedMasteryEffect(effect) && !activity.effects?.some(ref=>ref._id===effect._id)
+    && activity.effects?.some(ref=>ref._id==="rmFirearmTune001") && source.effects.some(e=>e._id==="rmFirearmTune001" && e.type==="enchantment" && e.flags?.[MODULE_ID]?.firearmTuning)){
+    return {_id:source._id,effects:source.effects.filter(e=>e._id!==effect._id)};
+  }
+  if(activity?.type!=="utility" || activity.flags?.[MODULE_ID]?.automation!==true || !activity.effects?.some(entry=>entry._id==="f7ea1e0efb14c7e8"))return null;
+  if(effect && !isGeneratedMasteryEffect(effect))return null;
+  const projected=normalizeFeatItems([source])[0];
+  if(projected?.system?.activities?.["2dde62360d721684"]?.type!=="enchant")return null;
+  return {_id:source._id,system:{activities:projected.system.activities},effects:projected.effects};
+}
+
+export async function syncLegacyFirearmMastery(gameState) {
+  if(!isActiveGmClient(gameState))return;
+  for(const actor of gameState.actors?.contents ?? [])for(const item of actor.items?.contents ?? []){
+    const patch=buildLegacyFirearmMasteryPatch(item);if(!patch)continue;
+    try{
+      if(!isActiveGmClient(gameState))return;
+      if(item.effects?.get?.("f7ea1e0efb14c7e8") || item.toObject?.().effects?.some(effect=>effect._id==="f7ea1e0efb14c7e8"))
+        await item.deleteEmbeddedDocuments("ActiveEffect",["f7ea1e0efb14c7e8"]);
+      if(!patch.system)continue;
+      if(!isActiveGmClient(gameState))return;
+      delete patch._id;await item.update(patch);
+    }catch(error){console.error(`${MODULE_ID} | Failed to migrate firearm mastery on ${actor.name ?? actor.id}.`,error);}
+  }
+}
+
+export async function repairOwnedHardySpirit(item, gameState = globalThis.game) {
+  if (!isHardySpirit(item) || !item.actor || !isActiveGmClient(gameState)) return false;
+  const patch = buildHardySpiritPatch(item);
+  if (!patch) return false;
+  await item.update({
+    "system.uses": patch.system.uses,
+    [`system.activities.${HARDY_SPIRIT_ACTIVITY_ID}`]: patch.system.activities[HARDY_SPIRIT_ACTIVITY_ID]
+  }, { render: false });
+  return true;
+}
+
+export async function syncOwnedHardySpirit(gameState = globalThis.game) {
+  if (!isActiveGmClient(gameState)) return;
+  for (const actor of gameState.actors?.contents ?? []) {
+    for (const item of actor.items?.contents ?? []) {
+      if (isHardySpirit(item)) await repairOwnedHardySpirit(item, gameState);
+    }
+  }
 }
 
 function buildFeatFolderPath(feat) {
@@ -755,6 +839,7 @@ export class FeatsCompendiumService {
         return data;
       }
     });
+    await syncLegacyFirearmMastery(game);
     return game.packs.get(PACK_ID) ?? pack;
   }
 

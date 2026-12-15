@@ -10,6 +10,11 @@ import {
   createAlchemyItemData,
   resolveAlchemyConsumableSubtype
 } from "../scripts/data/alchemy-compendium.js";
+import {
+  buildAlchemyActivities,
+  buildAlchemyConsumableUses,
+  getAlchemyAutomationDefinition
+} from "../scripts/data/alchemy-automation.js";
 import { getAlchemyTypeRules } from "../scripts/data/alchemy-product-rules.js";
 import { createStableGearDocumentId } from "../scripts/data/gear-document-ids.js";
 
@@ -149,6 +154,7 @@ test("alchemy description escapes source text and exposes the complete non-empty
   });
   const html = buildAlchemyDescriptionHtml(value);
 
+  assert.match(html, /^<section class="rebreya-gear-item">/u);
   assert.doesNotMatch(html, /<script|<img/iu);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/u);
   assert.match(html, /Катализатор &amp; усиление/u);
@@ -159,7 +165,7 @@ test("alchemy description escapes source text and exposes the complete non-empty
   assert.match(html, /Позитивная энергия[\s\S]*2/u);
   assert.match(html, /Клык &lt;дракона&gt;/u);
   assert.match(html, /Частный катализатор[\s\S]*Секретов нет/u);
-  assert.match(html, /Зависимость от веществ/u);
+  assert.doesNotMatch(html, /Правила|Зависимость от веществ/u);
 
   const ordered = [
     "Эффект",
@@ -176,8 +182,7 @@ test("alchemy description escapes source text and exposes the complete non-empty
     "Обязательный компонент",
     "Сл создания",
     "Частный катализатор",
-    "Упрощённое создание",
-    "Правила"
+    "Упрощённое создание"
   ];
   let cursor = -1;
   for (const marker of ordered) {
@@ -199,7 +204,7 @@ test("alchemy description escapes source text and exposes the complete non-empty
   assert.doesNotMatch(sparse, /Эффект катализатора|Требования|Зона|Обязательный компонент|Сл создания|Частный катализатор|Упрощённое создание/u);
 });
 
-test("alchemy Item projection uses maximum price, rank weight, no automation, and complete managed flags", () => {
+test("alchemy Item projection uses maximum price, rank weight, selective automation, and complete managed flags", () => {
   const previousConst = globalThis.CONST;
   const previousConfig = globalThis.CONFIG;
   globalThis.CONST = { DOCUMENT_OWNERSHIP_LEVELS: { OBSERVER: 2 } };
@@ -223,7 +228,8 @@ test("alchemy Item projection uses maximum price, rank weight, no automation, an
     assert.deepEqual(data.system.weight, { value: 1, units: "lb" });
     assert.equal(data.system.rarity, "common");
     assert.deepEqual(data.system.type, { value: "potion", subtype: "" });
-    assert.deepEqual(data.system.activities, {});
+    assert.equal(Object.values(data.system.activities)[0]?.type, "utility");
+    assert.deepEqual(data.system.uses, { spent: 0, max: "1", recovery: [], autoDestroy: true });
     assert.deepEqual(data.effects, []);
     assert.deepEqual(flags, {
       managed: true,
@@ -253,7 +259,116 @@ test("alchemy Item projection uses maximum price, rank weight, no automation, an
   }
 });
 
-test("all 230 catalog products project to stable consumables with unique artwork", async () => {
+test("the nine basic healing potions expose native selected-target healing activities", () => {
+  const expectedFormulas = [
+    "1d4 + 1", "2d4 + 2", "3d4 + 3", "4d4 + 4", "6d4 + 6",
+    "8d4 + 8", "10d4 + 10", "15d4 + 15", "25d4 + 25"
+  ];
+  const healingProducts = productionCatalog.filter((entry) => (
+    Number(entry.sourceNumber) >= 77 && Number(entry.sourceNumber) <= 85
+  ));
+
+  assert.equal(healingProducts.length, 9);
+  healingProducts.forEach((entry, index) => {
+    const definition = getAlchemyAutomationDefinition(entry);
+    const activities = buildAlchemyActivities(entry);
+    const [activity] = Object.values(activities);
+
+    assert.equal(definition.kind, "healing");
+    assert.equal(definition.formula, expectedFormulas[index]);
+    assert.equal(activity._id, Object.keys(activities)[0]);
+    assert.equal(activity.type, "heal");
+    assert.equal(activity.activation.type, "action");
+    assert.deepEqual(activity.target.affects, {
+      count: "1",
+      type: "creature",
+      choice: true,
+      special: ""
+    });
+    assert.equal(activity.target.prompt, true);
+    assert.equal(activity.healing.custom.formula, expectedFormulas[index]);
+    assert.deepEqual(activity.healing.types, ["healing"]);
+    assert.deepEqual(activity.consumption.targets, [{
+      type: "itemUses",
+      target: "",
+      value: "1",
+      scaling: { mode: "", formula: "" }
+    }]);
+    assert.deepEqual(buildAlchemyConsumableUses(entry), {
+      spent: 0,
+      max: "1",
+      recovery: [],
+      autoDestroy: true
+    });
+  });
+});
+
+test("ordinary potions expose stable drink actions with authored activation and reagent metadata", () => {
+  for (const [number, activation] of [[1, "action"], [37, "bonus"], [73, "minute"]]) {
+    const entry = productionCatalog.find((product) => product.sourceNumber === number);
+    const definition = getAlchemyAutomationDefinition(entry);
+    const first = buildAlchemyActivities(entry);
+    const [activity] = Object.values(first);
+    assert.equal(definition.kind, "potion", entry.id);
+    assert.deepEqual(first, buildAlchemyActivities(structuredClone(entry)));
+    assert.equal(activity.type, "utility");
+    assert.equal(activity.name, "Выпить зелье");
+    assert.equal(activity.activation.type, activation);
+    assert.equal(activity.activation.value, 1);
+    assert.equal(activity.target.affects.count, "1");
+    assert.equal(activity.consumption.targets[0].type, "itemUses");
+    assert.deepEqual(activity.flags[MODULE_ID].alchemyReagent, {
+      reagentLevel: entry.reagentLevel, duration: entry.duration
+    });
+  }
+});
+
+test("all 63 bombs expose stable fixed-DC save activities and normalized runtime definitions", () => {
+  const bombs = productionCatalog.filter((entry) => entry.productType === "Бомба");
+  assert.equal(bombs.length, 63);
+
+  for (const entry of bombs) {
+    const definition = getAlchemyAutomationDefinition(entry);
+    const firstActivities = buildAlchemyActivities(entry);
+    const secondActivities = buildAlchemyActivities(structuredClone(entry));
+    const [activity] = Object.values(firstActivities);
+
+    assert.equal(definition.kind, "bomb", entry.id);
+    assert.equal(definition.dc, 11 + entry.rank, entry.id);
+    assert.equal(definition.radius, entry.rank <= 3 ? 5 : entry.rank <= 6 ? 10 : 15, entry.id);
+    assert.deepEqual(firstActivities, secondActivities, entry.id);
+    assert.equal(activity._id, Object.keys(firstActivities)[0], entry.id);
+    assert.equal(activity.type, "save", entry.id);
+    assert.equal(activity.name, "Бросить бомбу", entry.id);
+    assert.equal(activity.activation.type, "attack", entry.id);
+    assert.equal(activity.save.dc.formula, String(11 + entry.rank), entry.id);
+    assert.equal(activity.target.prompt, false, entry.id);
+    assert.deepEqual(activity.target.template, {
+      count: "1",
+      contiguous: false,
+      type: "radius",
+      size: String(definition.radius),
+      width: "",
+      height: "",
+      units: "ft"
+    }, entry.id);
+    assert.deepEqual(activity.consumption.targets, [{
+      type: "itemUses",
+      target: "",
+      value: "1",
+      scaling: { mode: "", formula: "" }
+    }], entry.id);
+    assert.deepEqual(activity.flags[MODULE_ID].alchemyBomb, definition, entry.id);
+    assert.deepEqual(buildAlchemyConsumableUses(entry), {
+      spent: 0,
+      max: "1",
+      recovery: [],
+      autoDestroy: true
+    }, entry.id);
+  }
+});
+
+test("all 230 catalog products project stable consumables with potion and bomb activities", async () => {
   const previousConst = globalThis.CONST;
   const previousConfig = globalThis.CONFIG;
   globalThis.CONST = { DOCUMENT_OWNERSHIP_LEVELS: { OBSERVER: 2 } };
@@ -268,7 +383,13 @@ test("all 230 catalog products project to stable consumables with unique artwork
     assert.equal(new Set(items.map((entry) => entry.img)).size, 230);
     assert.equal(new Set(items.map((entry) => entry.flags[MODULE_ID].topDownImage)).size, 230);
     assert.ok(items.every((entry) => entry.type === "consumable"));
-    assert.ok(items.every((entry) => Object.keys(entry.system.activities).length === 0 && entry.effects.length === 0));
+    const automated = items.filter((entry) => Object.keys(entry.system.activities).length === 1);
+    const manual = items.filter((entry) => Object.keys(entry.system.activities).length === 0);
+    assert.equal(automated.length, 172);
+    assert.equal(manual.length, 58);
+    assert.ok(automated.every((entry) => entry.system.uses?.max === "1" && entry.system.uses.autoDestroy === true));
+    assert.ok(manual.every((entry) => entry.system.uses === undefined));
+    assert.ok(items.every((entry) => entry.effects.length === 0));
   }
   finally {
     globalThis.CONST = previousConst;
@@ -409,7 +530,7 @@ test("alchemy compendium validates all assets before mutation and synchronizes o
     assert.equal(documents.some((entry) => entry.id === "stale-managed"), false);
     assert.equal(documents.find((entry) => flagOf(entry, "alchemyProductId") === first.id)?.name, first.name);
     assert.equal(documents.find((entry) => flagOf(entry, "alchemyProductId") === second.id)?.name, second.name);
-    assert.deepEqual(currentFirst.system.activities, {});
+    assert.deepEqual(currentFirst.system.activities, buildAlchemyActivities(first));
     assert.deepEqual(currentFirst.effects, []);
     assert.deepEqual(deletedEffects, [["ActiveEffect", ["legacy-effect"]]]);
     assert.ok(mutations.some((entry) => entry === "create:229"));

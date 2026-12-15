@@ -73,6 +73,8 @@ const {
   registerMagicWeaponTemplateHook,
 } = await import("../scripts/integrations/magic-weapon-template.js");
 
+const { resolveTopDownItemTexture } = await import("../scripts/data/top-down-item-texture-resolver.js");
+
 function makeLongsword() {
   return {
     id: "longsword",
@@ -591,6 +593,28 @@ test("createMagicWeaponTemplateUpdate applies base weapon data while preserving 
   assert.equal((update.system.description.value.match(/Вы получаете бонус к броскам атаки и урона, совершённым этим магическим оружием\./gu) ?? []).length, 1);
 });
 
+test("a configured magic weapon keeps its one catalog scene sprite after a base form is chosen", () => {
+  const id = "оружие-1";
+  const item = new FakeItem({
+    name: "Оружие +1",
+    system: {},
+    flags: { "rebreya-main": { sourceType: "magicItem", magicItemId: id } }
+  });
+  const itemData = createMagicWeaponTemplateUpdate(item, makeDagger(), 1);
+  assert.equal(itemData.system.type.baseItem, "dagger");
+  const flags = itemData.flags["rebreya-main"];
+  assert.equal(flags.gearId, "dagger");
+  assert.equal(flags.magicEquipmentGearId, "dagger");
+  const row = { sourceType: "magicItem", sourceId: id, itemData };
+  const img = "modules/rebreya-main/assets/top-down/items/magic/oruzhie-1.png";
+  assert.equal(resolveTopDownItemTexture(row), img);
+
+  flags.sourceId = row.sourceId = "dagger";
+  assert.equal(resolveTopDownItemTexture(row), img);
+  flags.magicEquipmentGearId = "rapira";
+  assert.equal(resolveTopDownItemTexture(row), null);
+});
+
 test("createMagicArmorTemplateUpdate applies base armor data while preserving magic source", () => {
   const armorTemplate = makeChefArmor();
   const item = new FakeItem({
@@ -825,9 +849,9 @@ test("handleCreatedMagicWeaponItem still prompts on the current user's create ho
   assert.equal(item.updates[0].data.name, "Длинный меч +2");
 });
 
-test("handleCreatedMagicWeaponItem ignores other users and non-character items", async () => {
+test("handleCreatedMagicWeaponItem ignores other users and unsupported actor types", async () => {
   const otherUserItem = new FakeItem();
-  const npcItem = new FakeItem({ actorType: "npc" });
+  const npcItem = new FakeItem({ actorType: "vehicle" });
   const moduleApi = {
     getModel: async () => ({
       gear: [makeLongsword()],
@@ -850,6 +874,28 @@ test("handleCreatedMagicWeaponItem ignores other users and non-character items",
   assert.equal(promptCalls, 0);
   assert.equal(otherUserItem.updates.length, 0);
   assert.equal(npcItem.updates.length, 0);
+});
+
+test("NPC creation still prompts but sheet rendering never prompts for existing equipment", async () => {
+  const moduleApi = { getModel: async () => ({ gear: [makeLongsword()] }) };
+  for (const bonus of [1, 2, 3]) {
+    const item = new FakeItem({ actorType: "npc", name: `Оружие +${bonus}` });
+    assert.equal(await handleCreatedMagicWeaponItem(item, {}, "player-1", moduleApi, { prompt: async () => "longsword" }), true);
+    assert.equal(item.updates[0].data.name, `Длинный меч +${bonus}`);
+    assert.equal(item.updates[0].data.system.magicalBonus, bonus);
+  }
+  const item = new FakeItem({ actorType: "npc" });
+  const actor = new FakeActor({ type: "npc", items: [item] });
+  actor.isToken = true;
+  assert.equal(await handleActorRenderMagicWeapons(actor, moduleApi, { prompt: async () => "longsword" }), false);
+  assert.equal(item.updates.length, 0);
+  item.flags["rebreya-main"] = { magicWeaponTemplate: true };
+  assert.equal(await handleActorRenderMagicWeapons(actor, moduleApi, { prompt: async () => { throw new Error("already templated"); } }), false);
+  const cancelled = new FakeItem({ actorType: "npc" });
+  assert.equal(await handleCreatedMagicWeaponItem(cancelled, {}, "player-1", moduleApi, { prompt: async () => null }), false);
+  assert.equal(cancelled.updates.length, 0);
+  const denied = new FakeActor({ type: "npc", isOwner: false, items: [new FakeItem({ actorType: "npc" })] });
+  assert.equal(await handleActorRenderMagicWeapons(denied, moduleApi, { prompt: async () => { throw new Error("not owner"); } }), false);
 });
 
 test("handleCreatedMagicArmorItem prompts and updates generic armor and shield items", async () => {
@@ -1146,4 +1192,26 @@ test("handleActorRenderMagicWeapons skips fallback prompts for active player-own
   finally {
     globalThis.game = previousGame;
   }
+});
+
+
+test("NPC sheet does not prompt for existing magical armor", async () => {
+  const item = new FakeItem({ actorType: "npc", name: "Эльфийская кольчуга", type: "equipment" });
+  item.flags = { "rebreya-main": { sourceType: "magicItem", itemType: "Доспех", itemSubtype: "Кольчуга", magicItemId: "elf-chain" } };
+  const actor = new FakeActor({ type: "npc", items: [item] });
+  let calls = 0;
+  for (let i = 0; i < 2; i++) assert.equal(await handleActorRenderMagicWeapons(actor, { getModel: async () => ({ gear: [makeChefArmor()] }) }, { armorPrompt: async () => { calls++; return null; } }), false);
+  assert.equal(calls, 0);
+  assert.equal(item.updates.length, 0);
+});
+
+test("Elven Chain has a fixed base and never asks the owner to choose chain mail", async () => {
+  const item = new FakeItem({ name: "Эльфийская кольчуга", type: "equipment", flags: { "rebreya-main": {
+    sourceType: "magicItem", itemType: "Доспех", itemSubtype: "Кольчуга", magicItemId: "эльфийская-кольчуга"
+  } } });
+  let prompts = 0;
+  await handleCreatedMagicArmorItem(item, {}, "player-1", { getModel: async () => ({ gear: [makeArmor()] }) },
+    { prompt: async () => { prompts++; return null; } });
+  assert.equal(prompts, 0);
+  assert.equal(item.updates.length, 0);
 });

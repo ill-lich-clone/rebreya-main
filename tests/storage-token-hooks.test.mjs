@@ -4,7 +4,63 @@ import assert from "node:assert/strict";
 import { MODULE_ID } from "../scripts/constants.js";
 import { registerStorageTokenHooks } from "../scripts/integrations/storage-token-hooks.js";
 
-function createHarness({ isGM = false, distance = 5, frameController = null } = {}) {
+for (const hookName of [
+  "dnd5e.determineOccupiedGridSpaceBlocking",
+  "dnd5e.determineOccupiedGridSpaceDifficult"
+]) {
+  for (const isGM of [false, true]) {
+    for (const preview of [false, true]) {
+      test(`${hookName} excludes storage but retains creatures (${isGM ? "GM" : "player"}, preview=${preview})`, () => {
+        const harness = createHarness({ isGM, frameController: { ensure: () => false } });
+        const callback = harness.listeners.get(hookName);
+        assert.equal(typeof callback, "function");
+        const enemy = { actor: { type: "npc", flags: {} }, document: { disposition: -1 } };
+        const character = { actor: { type: "character", flags: {} }, document: { disposition: 1 } };
+        const vehicle = { actor: { type: "vehicle", flags: {} }, document: { disposition: 0 } };
+        const tokenOnlyStorage = { actor: { type: "npc", flags: {} }, document: {
+          disposition: -1, flags: { [MODULE_ID]: { storage: { version: 1, state: "opened" } } }
+        } };
+        const groundPile = { actor: { type: "npc", flags: {} }, document: {
+          disposition: 0, flags: { [MODULE_ID]: { groundPile: { enabled: true } } }
+        } };
+        const corpse = { actor: { type: "npc", flags: {} }, document: {
+          disposition: -1, flags: { [MODULE_ID]: { storage: {
+            version: 1, corpseMaterialization: { version: 1, status: "complete" }
+          } } }
+        } };
+        const unmarkedNpc = { actor: { type: "npc", flags: {}, folder: { name: "Хранилища" } },
+          document: { disposition: -1 } };
+        const occupants = [harness.storageToken, enemy, tokenOnlyStorage, character,
+          groundPile, vehicle, corpse, unmarkedNpc];
+        const originalData = JSON.stringify(occupants);
+        for (const occupant of occupants) {
+          occupant.document.update = () => assert.fail("movement filtering must not write TokenDocuments");
+          occupant.actor.update = () => assert.fail("movement filtering must not write Actors");
+          Object.freeze(occupant.document);
+          Object.freeze(occupant.actor);
+          Object.freeze(occupant);
+        }
+        const found = new Set(occupants);
+        const expected = [enemy, character, vehicle, corpse, unmarkedNpc];
+        const gridSpace = Object.freeze({ i: 1, j: 2 });
+        const movingToken = Object.freeze({ actor: Object.freeze({ type: "character" }),
+          document: Object.freeze({ disposition: 1 }) });
+        const options = Object.freeze({ preview });
+        assert.equal(callback(gridSpace, movingToken, options, found), undefined);
+        assert.deepEqual([...found], expected);
+        assert.equal(found.has(harness.storageToken), false);
+        assert.equal(JSON.stringify(occupants), originalData);
+        callback(gridSpace, movingToken, options, found);
+        assert.deepEqual([...found], expected);
+        assert.doesNotThrow(() => callback(gridSpace, movingToken, options, new Set()));
+        assert.equal(harness.calls.length, 0);
+        assert.equal(harness.openCalls.length, 0);
+      });
+    }
+  }
+}
+
+function createHarness({ isGM = false, distance = 5, frameController = null, system } = {}) {
   const listeners = new Map();
   const calls = [];
   const openCalls = [];
@@ -53,7 +109,7 @@ function createHarness({ isGM = false, distance = 5, frameController = null } = 
   };
   registerStorageTokenHooks(moduleApi, {
     hooks,
-    gameProvider: () => ({ user }),
+    gameProvider: () => ({ user, system }),
     canvasProvider: () => ({
       grid: { measurePath: () => ({ distance }) },
       tokens: { controlled: [characterToken], placeables: [characterToken, storageToken], get: () => null }
@@ -63,6 +119,29 @@ function createHarness({ isGM = false, distance = 5, frameController = null } = 
   });
   return { listeners, calls, openCalls, shown, feedback, moduleApi, storageToken, tokenListeners };
 }
+
+test("dnd5e 6 protects new storage footprints without locking creatures or older systems", () => {
+  const storageActor = { type: "npc", flags: { [MODULE_ID]: { storage: { enabled: true } } } };
+  const targets = [
+    { actor: storageActor },
+    { flags: { [MODULE_ID]: { groundPile: { enabled: true } } } },
+    { actor: { type: "npc", system: { attributes: { hp: { value: 10 } } } } },
+    { actor: { type: "npc", system: { attributes: { hp: { value: 0 } } } } }
+  ];
+  for (const [system, protectedCount] of [
+    [{ id: "dnd5e", version: "6.0.6" }, 2],
+    [{ id: "dnd5e", version: "5.3.0" }, 0],
+    [{ id: "pf2e", version: "7.12.2" }, 0]
+  ]) {
+    const { listeners } = createHarness({ system });
+    const preCreate = listeners.get("preCreateToken");
+    const patches = [];
+    for (const target of targets) preCreate({ ...target, updateSource: (patch) => patches.push(patch) });
+    assert.deepEqual(patches, Array.from({ length: protectedCount }, () => ({
+      flags: { dnd5e: { lockSize: true, lockScale: true } }
+    })));
+  }
+});
 
 test("drawing a ground pile requests persistent-frame cleanup through the storage token owner", async () => {
   const framed = [];
@@ -253,7 +332,7 @@ test("corpse pointer handlers recheck HP and living unmarked NPCs never open", a
   assert.equal(harness.tokenListeners.has("pointertap"), false);
 });
 
-test("materialized corpse pointer remains available after a stale positive HP projection", async () => {
+test("materialized NPCs with restored HP do not receive corpse pointer actions", async () => {
   const harness = createHarness({ isGM: true });
   harness.storageToken.actor.flags = {};
   harness.storageToken.actor.system = { attributes: { hp: { value: 7 } } };
@@ -267,10 +346,8 @@ test("materialized corpse pointer remains available after a stale positive HP pr
 
   harness.listeners.get("drawToken")(harness.storageToken);
   const handler = harness.tokenListeners.get("pointertap");
-  assert.equal(typeof handler, "function");
-  await handler({ button: 0 });
-
-  assert.deepEqual(harness.shown[0].map((action) => action.label), ["Открыть", "Настроить"]);
+  assert.equal(handler, undefined);
+  assert.deepEqual(harness.shown, []);
 });
 
 test("a distant player gets the existing local feedback instead of opening a corpse", async () => {

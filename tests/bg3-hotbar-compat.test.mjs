@@ -52,6 +52,7 @@ function withSceneControlsHandler(callback) {
     }
   };
   globalThis.game = {
+    system: { id: "dnd5e" },
     i18n: { localize: (key) => key },
     modules: new Map([["rebreya-gen", { id: "rebreya-gen", active: true }]]),
     settings: { get: () => true },
@@ -73,6 +74,23 @@ function withSceneControlsHandler(callback) {
     globalThis.canvas = previousCanvas;
   }
 }
+
+test("scene activity controls ignore user heartbeat flags and still refresh on role changes", t => {
+  const callbacks = new Map();
+  let refreshes = 0;
+  const original = { Hooks: globalThis.Hooks, game: globalThis.game };
+  t.after(() => Object.assign(globalThis, original));
+  globalThis.Hooks = { on: (name, callback) => callbacks.set(name, callback) };
+  globalThis.game = { rebreyaMain: { async refreshSceneActivityApps() { refreshes++; } } };
+  registerSceneControlsHook();
+  const update = callbacks.get("updateUser");
+  update({}, { flags: { "rebreya-auto-tycoon": { sharedAuthorityLease: { expiresAt: 7 } } } });
+  assert.equal(refreshes, 0);
+  update({}, { role: 1 });
+  assert.equal(refreshes, 1);
+  update({}, { character: "new-character" });
+  assert.equal(refreshes, 2);
+});
 
 function withSceneControlsHandlerForUser(user, callback) {
   const previousHooks = globalThis.Hooks;
@@ -355,6 +373,23 @@ test("BG3 hotbar death saves container getData is patched to avoid missing death
   }
 });
 
+test("BG3 compatibility patches import the installed runtime class cache key", async () => {
+  const previousGame = globalThis.game;
+  const paths = [];
+  globalThis.game = { modules: new Map([["bg3-inspired-hotbar", { active: true, version: "3.4.6" }]]) };
+  class DeathSavesContainer {}
+  class AutoPopulateCreateToken { static async _getCombatActionsList() { return []; } }
+  try {
+    const importModule = async path => { paths.push(path); return { DeathSavesContainer, AutoPopulateCreateToken }; };
+    assert.equal(await patchBg3HotbarDeathSavesContainer({ importModule }), true);
+    assert.equal(await patchBg3HotbarStorageCommonActions({ importModule }), true);
+    assert.deepEqual(paths, [
+      "/modules/bg3-inspired-hotbar/scripts/components/containers/DeathSavesContainer.js?v=3.4.6",
+      "/modules/bg3-inspired-hotbar/scripts/features/AutoPopulateCreateToken.js?v=3.4.6"
+    ]);
+  } finally { globalThis.game = previousGame; }
+});
+
 test("fixed-size Rebreya race items update character size after creation", async () => {
   const updates = [];
   const actor = {
@@ -390,6 +425,38 @@ test("variable-size race items leave character size to dnd5e advancement", async
   item.parent = actor;
 
   assert.equal(await applyFixedRaceSize(item), false);
+});
+
+test("player list rerenders resolve a group reference and reuse an unchanged launcher icon", () => {
+  const document = createFakeDocument();
+  const players = new FakeElement("div", document);
+  let geometryReads = 0;
+  players.getBoundingClientRect = () => {
+    geometryReads++;
+    return { top: 100, right: 220, height: 120 };
+  };
+  const observers = [];
+  const viewport = { innerHeight: 800, ResizeObserver: class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe(anchor) { this.anchor = anchor; }
+    disconnect() { this.anchor = null; }
+  } };
+  const moduleApi = {
+    getGroupContext: () => assert.fail("the launcher must avoid cloning full group state"),
+    groupContextService: { resolveReferenceForCurrentUser: () => ({ groupActor: { img: "group.webp" } }) }
+  };
+  const options = { viewport, deferPlacement: true };
+  ensurePlayerInventoryQuickButton(players, moduleApi, options);
+  const button = document.body.querySelector("[data-rebreya-player-inventory-button='true']");
+  const image = button.children[0];
+  ensurePlayerInventoryQuickButton(players, moduleApi, options);
+  assert.equal(image.src, "group.webp");
+  assert.equal(button.children[0], image);
+  assert.equal(geometryReads, 0);
+  assert.equal(observers.length, 1);
+  assert.equal(observers[0].anchor, players);
+  observers[0].callback();
+  assert.equal(geometryReads, 1);
 });
 
 test("player list inventory button shows and refreshes the active group token", async () => {
@@ -539,6 +606,7 @@ test("scene controls create a separate Rebreya group for record controls", () =>
       "rebreya-main-panel",
       "rebreya-main-economy",
       "rebreya-main-inventory",
+      "rebreya-main-alchemy",
       "rebreya-main-groups",
       "rebreya-main-calendar",
       "rebreya-main-cosmology",
@@ -548,6 +616,9 @@ test("scene controls create a separate Rebreya group for record controls", () =>
     const groupsTool = controls["rebreya-main-rebreya"].tools["rebreya-main-groups"];
     assert.equal(groupsTool.title, "REBREYA_MAIN.Controls.OpenGroups");
     assert.equal(groupsTool.visible, true);
+    const alchemyTool = controls["rebreya-main-rebreya"].tools["rebreya-main-alchemy"];
+    assert.equal(alchemyTool.title, "REBREYA_MAIN.Controls.OpenAlchemy");
+    assert.equal(alchemyTool.visible, true);
     const cosmologyTool = controls["rebreya-main-rebreya"].tools["rebreya-main-cosmology"];
     assert.equal(cosmologyTool.title, "REBREYA_MAIN.Controls.OpenCosmology");
     assert.equal(cosmologyTool.icon, "fa-solid fa-solar-system");
@@ -607,6 +678,7 @@ test("scene controls create a separate Rebreya group for array controls", () => 
       "rebreya-main-panel",
       "rebreya-main-economy",
       "rebreya-main-inventory",
+      "rebreya-main-alchemy",
       "rebreya-main-groups",
       "rebreya-main-calendar",
       "rebreya-main-cosmology",

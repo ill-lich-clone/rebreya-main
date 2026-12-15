@@ -1,8 +1,45 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, stat } from "node:fs/promises";
+import { extname } from "node:path";
 
 import { GROUP_CONTEXT_ERRORS } from "../scripts/data/group-context-service.js";
+
+test("inventory plant inspection opens the held item so the extraction action has an exact source", async () => {
+  const restoreFoundry = installFoundryApplicationStub();
+  const previousGame = globalThis.game;
+  globalThis.game = { user: { id: "player" } };
+  try {
+    const { openInventoryItemSource } = await import("../scripts/ui/inventory-app.js?plant-inspection");
+    let opened = 0;
+    let referenceOpened = 0;
+    const item = { documentName: "Item", type: "loot", parent: { id: "party", type: "group" },
+      flags: { "rebreya-main": { materialId: "plant" } }, testUserPermission: () => true,
+      system: { quantity: 1 }, sheet: { render: async () => { opened++; } } };
+    const moduleApi = {
+      alchemyExtractionService: {}, getModel: async () => ({ materialById: new Map([["plant", { type: "Растение", alchemyAspects: "42 З" }]]) }),
+      resolveItemSource: () => ({ documentName: "Item", testUserPermission: () => true,
+        sheet: { render: async () => { referenceOpened++; } } })
+    };
+    assert.equal(await openInventoryItemSource(item, { moduleApi }), "sheet");
+    assert.equal(opened, 1);
+    assert.equal(referenceOpened, 0);
+  } finally { globalThis.game = previousGame; restoreFoundry(); }
+});
+
+test("narrative inventory inspection opens the saved instance without resolving its base source", async () => {
+  const restoreFoundry = installFoundryApplicationStub();
+  const previousGame = globalThis.game;
+  globalThis.game = { user: { id: "player" } };
+  try {
+    const { openInventoryItemSource } = await import(`../scripts/ui/inventory-app.js?narrative-inspection=${Date.now()}`);
+    let opened = 0;
+    const item = { documentName: "Item", uuid: "Actor.group.Item.book", flags: { "rebreya-main": { narrativeVariantId: "chosen-book" } }, testUserPermission: () => true, sheet: { render: async () => { opened++; } } };
+    assert.equal(await openInventoryItemSource(item, { moduleApi: { resolveItemSource: () => assert.fail("base source lookup") } }), "sheet");
+    assert.equal(opened, 1);
+  }
+  finally { globalThis.game = previousGame; restoreFoundry(); }
+});
 
 test("take transfer errors distinguish compensated and manual outcomes", async () => {
   const restoreFoundry = installFoundryApplicationStub();
@@ -498,6 +535,132 @@ function createFakeControl({ dataset = {}, value = "", disabled = false, closest
   return control;
 }
 
+function acceptWholeInventoryTransfers() {
+  foundry.applications.api.DialogV2.wait = async config => {
+    const maximum = config.content.match(/max="([^"]+)"/u)?.[1];
+    assert.ok(maximum, "expected an inventory quantity dialog");
+    return config.buttons.find(button => button.action === "confirm").callback(null, { form: { elements: { quantity: { value: maximum } } } });
+  };
+}
+
+function wholeTransferRoute(payload, available) {
+  const { quantity, expectedSourceQuantity, operationId, ...route } = payload;
+  assert.equal(quantity, available); assert.equal(expectedSourceQuantity, available);
+  assert.match(operationId, /^[\da-f-]{36}$/iu);
+  return route;
+}
+
+test("manual dismantle UI reports skip and leaves success notification absent", async () => {
+  const restoreFoundry = installFoundryApplicationStub();
+  const dom = installMinimalDom();
+  const previousDialog = globalThis.Dialog;
+  const previousUi = globalThis.ui;
+  const notices = [];
+  globalThis.ui = { notifications: { info: text => notices.push(text), error: text => notices.push(text) } };
+  globalThis.Dialog = class {
+    constructor(config) { this.config = config; }
+    render() { const root = createFakeElement(); root.querySelector = () => ({ value: "20" }); this.config.buttons.confirm.callback(root); }
+  };
+  const { InventoryApp } = await import(`../scripts/ui/inventory-app.js?skip-test=${Date.now()}`);
+  const button = createFakeControl({ dataset: { itemId: "ammo", itemName: "Ammo", quantity: "20", minQuantity: "1" } });
+  const root = createFakeElement();
+  root.querySelectorAll = selector => selector === "[data-action='break-item']" ? [button] : [];
+  root.querySelector = () => null;
+  const api = createModuleApi({ inventorySnapshot: createFolderInventorySnapshot(), calls: [] });
+  api.breakInventoryItemToMaterial = async () => ({ skipped: true, breakQuantity: 0, materialWeight: 0, itemName: "Ammo" });
+  const app = new InventoryApp(api);
+  app.element = root;
+  try {
+    await app._onRender({}, {});
+    await dispatchClick(button);
+    assert.deepEqual(notices, ["Разбор пропущен входящим фильтром. Предмет остался в инвентаре."]);
+  } finally { globalThis.Dialog = previousDialog; globalThis.ui = previousUi; dom.restore(); restoreFoundry(); }
+});
+
+test("material quantity UI preserves tiny relative edits and sends no mutation on cancel", async () => {
+  const restoreFoundry = installFoundryApplicationStub(); const dom = installMinimalDom();
+  const previousDialog = globalThis.Dialog, previousUi = globalThis.ui;
+  const writes = []; let answer = "+0.000000000001";
+  globalThis.ui = { notifications: { info() {}, error(message) { throw new Error(message); } } };
+  globalThis.Dialog = class { constructor(config) { this.config = config; } render() { const root = createFakeElement(); root.querySelector = () => ({ value: answer }); if (answer === null) this.config.buttons.cancel.callback(); else this.config.buttons.confirm.callback(root); } };
+  const { InventoryApp } = await import(`../scripts/ui/inventory-app.js?tiny-edit=${Date.now()}`);
+  const button = createFakeControl({ dataset: { itemId: "scrap", itemName: "Scrap", sourceType: "material", quantity: "0.000793650794" } });
+  const root = createFakeElement(); root.querySelectorAll = selector => selector === "[data-action='edit-item-quantity']" ? [button] : []; root.querySelector = () => null;
+  const api = createModuleApi({ inventorySnapshot: createFolderInventorySnapshot(), calls: [] });
+  api.updateInventoryItemQuantity = async (id, quantity) => writes.push([id, quantity]);
+  const app = new InventoryApp(api); app.element = root;
+  try { await app._onRender({}, {}); await dispatchClick(button); answer = null; await dispatchClick(button); assert.deepEqual(writes, [["scrap", 0.000793650795]]); }
+  finally { globalThis.Dialog = previousDialog; globalThis.ui = previousUi; dom.restore(); restoreFoundry(); }
+});
+
+test("quantity edit saves after native click dispatch clears currentTarget", async () => {
+  const restoreFoundry = installFoundryApplicationStub(), dom = installMinimalDom();
+  const previousDialog = globalThis.Dialog, previousUi = globalThis.ui;
+  const writes = [], errors = [];
+  let dialog;
+  globalThis.ui = { notifications: { info() {}, error: message => errors.push(message) } };
+  globalThis.Dialog = class { constructor(config) { dialog = config; } render() {} };
+  const { InventoryApp } = await import(`../scripts/ui/inventory-app.js?quantity-native-event=${Date.now()}`);
+  const button = createFakeControl();
+  const root = createFakeElement();
+  root.querySelectorAll = selector => selector === "[data-action='edit-item-quantity']" ? [button] : [];
+  root.querySelector = () => null;
+  const api = createModuleApi({ inventorySnapshot: createFolderInventorySnapshot(), calls: [] });
+  api.updateInventoryItemQuantity = async (...args) => writes.push(args);
+  const app = new InventoryApp(api, { groupActorId: "group-a" }); app.element = root;
+  try {
+    await app._onRender({}, {});
+    for (const { sourceType, current, answer, expected } of [
+      { sourceType: "gear", current: "10", answer: "7", expected: 7 },
+      { sourceType: "gear", current: "10", answer: "-2", expected: 8 },
+      { sourceType: "gear", current: "10", answer: "0", expected: 0 },
+      { sourceType: "material", current: "0.000793650794", answer: "+0.000000000001", expected: 0.000793650795 },
+      { sourceType: "gear", current: "10", answer: null }
+    ]) {
+      const target = new EventTarget();
+      target.dataset = { itemId: "stock", itemName: "Stock", quantity: current, sourceType };
+      let completion;
+      target.addEventListener("click", event => { completion = button.listeners.click[0](event); });
+      const event = new Event("click");
+      const before = writes.length;
+      target.dispatchEvent(event);
+      assert.equal(event.currentTarget, null);
+      assert.equal(writes.length, before, "dialog must defer mutation");
+      if (answer === null) dialog.buttons.cancel.callback();
+      else {
+        const form = createFakeElement(); form.querySelector = () => ({ value: answer });
+        dialog.buttons.confirm.callback(form);
+      }
+      await completion;
+      assert.deepEqual(errors, [], `saving ${sourceType} ${answer} must not read an expired Event`);
+      assert.equal(writes.length, before + (answer === null ? 0 : 1));
+      if (answer !== null) assert.deepEqual(writes.at(-1), ["stock", expected, {
+        groupActorId: "group-a", expectedSourceQuantity: Number(current)
+      }]);
+    }
+  } finally { globalThis.Dialog = previousDialog; globalThis.ui = previousUi; dom.restore(); restoreFoundry(); }
+});
+
+test("quantity edit retains displayed group when the group changes during the dialog", async () => {
+  const restoreFoundry = installFoundryApplicationStub(), dom = installMinimalDom();
+  const previousDialog = globalThis.Dialog, previousUi = globalThis.ui;
+  const writes = [];
+  const { InventoryApp } = await import(`../scripts/ui/inventory-app.js?quantity-scope=${Date.now()}`);
+  const button = createFakeControl({ dataset: { itemId: "ammo", itemName: "Ammo", quantity: "10" } });
+  const root = createFakeElement();
+  root.querySelectorAll = selector => selector === "[data-action='edit-item-quantity']" ? [button] : [];
+  root.querySelector = () => null;
+  const api = createModuleApi({ inventorySnapshot: createFolderInventorySnapshot(), calls: [] });
+  api.updateInventoryItemQuantity = async (...args) => writes.push(args);
+  const app = new InventoryApp(api, { groupActorId: "group-a" }); app.element = root;
+  globalThis.ui = { notifications: { info() {}, error(message) { assert.fail(message); } } };
+  globalThis.Dialog = class { constructor(config) { this.config = config; } render() { app.groupActorId = "group-b"; const form = createFakeElement(); form.querySelector = () => ({ value: "-2" }); this.config.buttons.confirm.callback(form); } };
+  try {
+    await app._onRender({}, {}); await dispatchClick(button);
+    assert.deepEqual(writes, [["ammo", 8, { groupActorId: "group-a", expectedSourceQuantity: 10 }]]);
+  } finally { globalThis.Dialog = previousDialog; globalThis.ui = previousUi; dom.restore(); restoreFoundry(); }
+});
+
 async function dispatchClick(button, { required = true } = {}) {
   const listener = button.listeners.click?.[0];
   if (!listener) {
@@ -511,6 +674,19 @@ async function dispatchClick(button, { required = true } = {}) {
   });
   return true;
 }
+
+test("inventory top button opens a second full inventory using the existing launcher", async () => {
+  const restoreFoundry = installFoundryApplicationStub(), dom = installMinimalDom();
+  const { InventoryApp } = await import(`../scripts/ui/inventory-app.js?second-button=${Date.now()}`);
+  const button = createFakeControl();
+  const root = createFakeElement(); root.querySelector = () => null;
+  root.querySelectorAll = selector => selector === "[data-action='open-second-inventory']" ? [button] : [];
+  const api = createModuleApi({ inventorySnapshot: createFolderInventorySnapshot(), calls: [] });
+  const calls = []; api.openInventoryApp = async options => calls.push(options);
+  const app = new InventoryApp(api); app.element = root;
+  try { await app._onRender({}, {}); await dispatchClick(button); assert.deepEqual(calls, [{ newWindow: true }]); }
+  finally { dom.restore(); restoreFoundry(); }
+});
 
 test("InventoryApp _prepareContext surfaces known no-group display context errors", async () => {
   const restoreFoundry = installFoundryApplicationStub();
@@ -561,6 +737,24 @@ test("InventoryApp _prepareContext never creates Foundry documents while renderi
   finally {
     restoreFoundry();
   }
+});
+
+test("InventoryApp reads supply coverage for the displayed inventory instead of changed active context", async () => {
+  const restoreFoundry = installFoundryApplicationStub();
+  const api = createModuleApi({ getGroupContext: () => null });
+  const getInventorySnapshot = api.getInventorySnapshot.bind(api);
+  api.getInventorySnapshot = async () => ({ ...await getInventorySnapshot(),
+    actor: { id: "shown-group", type: "group" }, hasActor: true });
+  const calls = [];
+  const getPartySnapshot = api.getPartySnapshot.bind(api);
+  api.getPartySnapshot = async (options) => { calls.push(options); return getPartySnapshot(); };
+  const { InventoryApp } = await import("../scripts/ui/inventory-app.js");
+  try {
+    const context = await new InventoryApp(api)._prepareContext();
+    assert.equal(context.hasError, false);
+    assert.deepEqual(calls, [{ groupActorId: "shown-group" }]);
+  }
+  finally { restoreFoundry(); }
 });
 
 test("InventoryApp projects three searches from one cached folder model without world writes", async () => {
@@ -751,6 +945,129 @@ test("InventoryApp builds folder-first rows, preserves totals on collapse and is
   }
 });
 
+test("InventoryApp toggles the flat list per window using the cached snapshot and restores folder display", async () => {
+  const restoreFoundry = installFoundryApplicationStub();
+  const dom = installMinimalDom();
+  const snapshot = createFolderInventorySnapshot();
+  const calls = [];
+  const moduleApi = createModuleApi({
+    calls,
+    inventorySnapshot: snapshot,
+    inventoryFolderUiState: { expandedFolderIds: ["beta"], pinnedFolderIds: ["alpha"] }
+  });
+  let snapshotCalls = 0;
+  moduleApi.getInventorySnapshot = async () => { snapshotCalls += 1; return snapshot; };
+  const { InventoryApp } = await import(`../scripts/ui/inventory-app.js?flat-inventory=${Date.now()}`);
+  const app = new InventoryApp(moduleApi);
+  const secondApp = new InventoryApp(moduleApi, { inventoryViewKey: "secondary" });
+  const toggle = createFakeControl();
+  const root = createFakeElement();
+  root.querySelector = (selector) => selector === "[data-action='toggle-inventory-folders']" ? toggle : null;
+  root.querySelectorAll = () => [];
+  app.element = root;
+  app.sortMode = "quantity-desc";
+  let context;
+  app.render = async () => { context = await app._prepareContext(); };
+
+  try {
+    const original = await app._prepareContext();
+    const writesBeforeToggle = calls.length;
+    assert.deepEqual(original.pinnedInventoryFolders.map(folder => folder.folderId), ["alpha"]);
+    await app._onRender({}, {});
+    await dispatchClick(toggle);
+
+    assert.equal(context.hideInventoryFolders, true);
+    assert.deepEqual(context.inventoryRows.map(row => row.key), ["item:beta-item", "item:deep-item", "item:alpha-item", "item:root-item"]);
+    assert.equal(context.inventoryCount, 4);
+    assert.equal(Object.hasOwn(context, "pinnedInventoryFolders"), false);
+    assert.equal(secondApp.hideInventoryFolders, false);
+    app.typeFilter = "material";
+    app.inventorySearchRenderPending = true;
+    const filtered = await app._prepareContext();
+    assert.deepEqual(filtered.inventoryRows.map(row => row.key), ["item:deep-item"]);
+    app.typeFilter = "all";
+    await dispatchClick(toggle);
+
+    assert.equal(context.hideInventoryFolders, false);
+    assert.deepEqual(context.inventoryRows, original.inventoryRows);
+    assert.deepEqual(context.pinnedInventoryFolders, original.pinnedInventoryFolders);
+    assert.deepEqual([...app.expandedFolderIds], ["beta"]);
+    assert.equal(snapshotCalls, 1);
+    assert.equal(calls.length, writesBeforeToggle);
+
+    await dispatchClick(toggle);
+    await app._preClose({});
+    const reopened = await app._prepareContext();
+    assert.equal(reopened.hideInventoryFolders, false);
+    assert.deepEqual(reopened.inventoryRows, original.inventoryRows);
+  }
+  finally {
+    dom.restore();
+    restoreFoundry();
+  }
+});
+
+test("InventoryApp shows recursive folder estimates from the unfiltered snapshot to a viewer", async () => {
+  const restoreFoundry = installFoundryApplicationStub();
+  const dom = installMinimalDom();
+  const dialogs = [];
+  foundry.applications.api.DialogV2.wait = async (config) => { dialogs.push(config); };
+  const snapshot = createFolderInventorySnapshot();
+  snapshot.canDropInventoryItems = false;
+  snapshot.folders.find(folder => folder.id === "alpha").name = "<Альфа>";
+  snapshot.folders.push({ id: "empty", name: "Пустая", parentId: null });
+  Object.assign(snapshot.allItems.find(item => item.itemId === "alpha-item"), { totalWeight: 2.4, weightUnits: "kg" });
+  Object.assign(snapshot.allItems.find(item => item.itemId === "deep-item"), {
+    quantity: 0.125, totalWeight: 0.75, priceCopper: 48
+  });
+  snapshot.allItems.push({
+    itemId: "magic-item", name: "Амулет", folderId: "alpha-3", sourceType: "magicItem",
+    quantity: 1, totalWeight: 0, priceCopper: 7, canSell: false
+  });
+  const moduleApi = createModuleApi({ inventorySnapshot: snapshot });
+  let snapshotCalls = 0;
+  moduleApi.getInventorySnapshot = async () => { snapshotCalls += 1; return snapshot; };
+  const { InventoryApp } = await import(`../scripts/ui/inventory-app.js?folder-info=${Date.now()}`);
+  const app = new InventoryApp(moduleApi);
+  const info = createFakeControl({ dataset: { folderId: "alpha" } });
+  const empty = createFakeControl({ dataset: { folderId: "empty" } });
+  const root = createFakeElement();
+  root.querySelector = () => null;
+  root.querySelectorAll = (selector) => selector === "[data-action='show-inventory-folder-info']" ? [info, empty] : [];
+  app.element = root;
+  app.search = "альфа";
+  app.typeFilter = "gear";
+
+  try {
+    const context = await app._prepareContext();
+    assert.equal(context.canOrganizeInventory, false);
+    assert.deepEqual(context.inventoryRows.map(row => row.key), ["folder:alpha"]);
+    assert.equal(context.inventoryRows[0].expanded, false);
+    await app._onRender({}, {});
+    await dispatchClick(info);
+
+    assert.match(dialogs[0].content, /&lt;Альфа&gt;/u);
+    assert.match(dialogs[0].content, /Общий вес<\/dt>\s*<dd>6,75 фнт\./u);
+    assert.match(dialogs[0].content, /100%<\/dt>\s*<dd>3 зм 1 см 3 мм/u);
+    assert.match(dialogs[0].content, /50%<\/dt>\s*<dd>1 зм 5 см 6 мм/u);
+    assert.deepEqual(dialogs[0].buttons.map(button => button.action), ["close"]);
+
+    app.search = "";
+    app.typeFilter = "all";
+    app.inventorySearchRenderPending = true;
+    const unfiltered = await app._prepareContext();
+    assert.ok(unfiltered.inventoryRows.some(row => row.key === "folder:empty"));
+    await dispatchClick(empty);
+    assert.match(dialogs[1].content, /Общий вес<\/dt>\s*<dd>0 фнт\./u);
+    assert.equal((dialogs[1].content.match(/<dd>0 мм<\/dd>/gu) ?? []).length, 2);
+    assert.equal(snapshotCalls, 1);
+  }
+  finally {
+    dom.restore();
+    restoreFoundry();
+  }
+});
+
 test("InventoryApp popout context and cached search stay inside the selected folder subtree", async () => {
   const restoreFoundry = installFoundryApplicationStub();
   const snapshot = createFolderInventorySnapshot();
@@ -872,6 +1189,22 @@ test("InventoryApp refreshInventorySnapshot invalidates folder caches before the
   }
 });
 
+test("InventoryApp template path passes Foundry server extension validation", async () => {
+  const restoreFoundry = installFoundryApplicationStub();
+  try {
+    const { InventoryApp } = await import(`../scripts/ui/inventory-app.js?template-path=${Date.now()}`);
+    const templatePath = InventoryApp.PARTS.main.template;
+    assert.equal(extname(templatePath), ".hbs");
+    assert.equal(templatePath, "modules/rebreya-main/templates/inventory-app.hbs");
+    assert.doesNotMatch(templatePath, /[?#]/u);
+    const templateFile = new URL(`../${templatePath.slice("modules/rebreya-main/".length)}`, import.meta.url);
+    assert.ok((await stat(templateFile)).isFile());
+  }
+  finally {
+    restoreFoundry();
+  }
+});
+
 test("InventoryApp template renders accessible folder rows and fixed-depth item columns", async () => {
   const template = await readFile(new URL("../templates/inventory-app.hbs", import.meta.url), "utf8");
   const css = await readFile(new URL("../styles/main.css", import.meta.url), "utf8");
@@ -897,6 +1230,9 @@ test("InventoryApp template renders accessible folder rows and fixed-depth item 
   assert.match(template, /data-action="create-inventory-item"[^>]*title="Добавить предмет"[^>]*aria-label="Добавить предмет"/u);
   assert.match(template, /\{\{#if canDropInventoryItems\}\}[\s\S]*data-action="create-inventory-item"[\s\S]*\{\{\/if\}\}/u);
   assert.match(template, /data-action="toggle-inventory-filters"[^>]*title="Фильтры входящего лута"[^>]*aria-label="Фильтры входящего лута"/u);
+  assert.match(template, /data-action="toggle-inventory-folders"[^>]*>\s*\{\{#if hideInventoryFolders\}\}Показать папки\{\{else\}\}Скрыть папки\{\{\/if\}\}/u);
+  assert.match(template, /\{\{#unless inventoryFiltersActive\}\}\s*<button[^>]*data-action="toggle-inventory-folders"/u);
+  assert.match(template, /\{\{#unless hideInventoryFolders\}\}\s*\{\{#if canOrganizeInventory\}\}\s*<button[^>]*data-action="create-inventory-folder"/u);
   assert.match(template, /data-action="create-inventory-folder"[^>]*title="Создать папку"[^>]*aria-label="Создать папку"/u);
   assert.match(template, /\{\{#if canOrganizeInventory\}\}[\s\S]*data-action="create-inventory-folder"[\s\S]*\{\{\/if\}\}/u);
   assert.doesNotMatch(template, /Корень склада/u);
@@ -922,6 +1258,7 @@ test("InventoryApp template renders accessible folder rows and fixed-depth item 
   assert.equal((folderBranch.match(/fa-(?:solid|regular) fa-folder\b/gu) ?? []).length, 1);
   assert.ok(folderBranch.includes("{{name}}"));
   assert.ok(folderBranch.includes("{{rmNum recursiveItemCount precision=0}} поз."));
+  assert.match(folderBranch, /data-action="show-inventory-folder-info"[^>]*aria-label="Информация о папке"[\s\S]*\{\{#if \.\.\/canOrganizeInventory\}\}\s*<button[^>]*data-action="open-inventory-folder-menu"/u);
   assert.match(folderBranch, /data-action="open-inventory-folder-menu"/u);
   assert.doesNotMatch(folderBranch, />\s*(?:Кол-во|Вес|Цена)\s*</u);
   assert.match(template.slice(folderBranchEnd), /class="[^"]*rm-compact-item[^"]*"[^>]*data-depth=/su);
@@ -932,7 +1269,7 @@ test("InventoryApp template renders accessible folder rows and fixed-depth item 
   assert.doesNotMatch(itemMeta, /\{\{rmNum quantity\}\}/u);
   assert.doesNotMatch(itemMeta, /\{\{priceLabel\}\}/u);
   assert.doesNotMatch(itemMeta, /\{\{rmNum totalWeight\}\}/u);
-  assert.match(itemBranch, /data-action="show-item-acquisition-history"[\s\S]*?<span>1 шт\.<\/span>/u);
+  assert.match(itemBranch, /data-action="show-item-acquisition-history"[\s\S]*?<span>\{\{#if isMaterial\}\}1 ед\.\{\{else\}\}1 шт\.\{\{\/if\}\}<\/span>/u);
   assert.doesNotMatch(itemBranch, /Цена за 1 шт\./u);
   const toolbarEnd = template.indexOf("</section>", template.indexOf('class="rm-compact-toolbar"'));
   const pinnedIndex = template.indexOf('class="rm-inventory-pinned-folders"');
@@ -1353,6 +1690,7 @@ test("InventoryApp acquisition history presents storage provenance in human-read
 
 test("InventoryApp pinned drops revalidate a fresh folder and never fall back to root when the pin is stale", async () => {
   const restoreFoundry = installFoundryApplicationStub();
+  acceptWholeInventoryTransfers();
   const dom = installMinimalDom();
   const previousTextEditor = globalThis.TextEditor;
   const previousUi = globalThis.ui;
@@ -1367,7 +1705,7 @@ test("InventoryApp pinned drops revalidate a fresh folder and never fall back to
   let refreshes = 0;
   const moduleApi = createModuleApi({ inventorySnapshot: initial, getGroupContext: () => null });
   moduleApi.getInventorySnapshot = async (options) => { reads.push(options); return liveSnapshot; };
-  moduleApi.moveInventoryItemToFolder = async (payload) => moves.push(payload);
+  moduleApi.moveInventoryItemToFolder = async (payload) => moves.push(wholeTransferRoute(payload, 2));
   let pin;
   pin = createFakeElement({
     dataset: { folderDropId: "alpha" },
@@ -2110,8 +2448,36 @@ test("InventoryApp serializes Item and folder drags and rejects cross-group, sel
   }
 });
 
+test("ordinary inventory drop selects quantity without Shift and cancellation or same-folder drop writes nothing", async () => {
+  const restoreFoundry = installFoundryApplicationStub(), dom = installMinimalDom();
+  const previousTextEditor = globalThis.TextEditor, previousUi = globalThis.ui;
+  globalThis.TextEditor = { getDragEventData: event => event.dragData };
+  globalThis.ui = { notifications: { info() {}, warn() {}, error(message) { assert.fail(message); } } };
+  const { InventoryApp, extendInventoryItemDragData } = await import(`../scripts/ui/inventory-app.js?ordinary-stack=${Date.now()}`);
+  const snapshot = createFolderInventorySnapshot(), calls = [];
+  const api = createModuleApi({ inventorySnapshot: snapshot, getGroupContext: () => null });
+  api.moveInventoryItemToFolder = async payload => { calls.push(payload); };
+  let answer = 1, prompts = 0;
+  foundry.applications.api.DialogV2.wait = async config => { prompts++; return answer === null ? null : config.buttons.find(b => b.action === "confirm").callback(null, { form: { elements: { quantity: { value: answer } } } }); };
+  let target;
+  target = createFakeElement({ dataset: { folderDropId: "beta" }, closest: selector => selector === "[data-folder-drop-id]" || selector.includes("rm-inventory-folder-row") ? target : null });
+  const dropzone = createFakeElement(); dropzone.contains = node => node === target;
+  const root = createFakeElement(); root.querySelectorAll = () => []; root.querySelector = selector => selector === "[data-action='inventory-dropzone']" ? dropzone : null;
+  const app = new InventoryApp(api); app.element = root;
+  const dragData = extendInventoryItemDragData({ type: "Item", uuid: "Actor.group-a.Item.alpha-item" }, { groupActorId: "group-a", itemId: "alpha-item" });
+  const drop = () => dropzone.listeners.drop[0]({ target, dragData, preventDefault() {}, stopPropagation() {} });
+  try {
+    await app._prepareContext(); await app._onRender({}, {});
+    await drop(); assert.equal(prompts, 1); assert.equal(calls[0].quantity, 1); assert.equal(calls[0].expectedSourceQuantity, 3);
+    assert.equal(calls[0].folderId, "beta"); assert.equal(typeof calls[0].operationId, "string");
+    answer = null; await drop(); assert.equal(calls.length, 1);
+    target.dataset.folderDropId = "alpha"; await drop(); assert.equal(prompts, 2); assert.equal(calls.length, 1);
+  } finally { globalThis.TextEditor = previousTextEditor; globalThis.ui = previousUi; dom.restore(); restoreFoundry(); }
+});
+
 test("InventoryApp routes internal and external drops to exact folder or root targets in main and popout", async () => {
   const restoreFoundry = installFoundryApplicationStub();
+  acceptWholeInventoryTransfers();
   const dom = installMinimalDom();
   const previousTextEditor = globalThis.TextEditor;
   const previousUi = globalThis.ui;
@@ -2124,7 +2490,7 @@ test("InventoryApp routes internal and external drops to exact folder or root ta
   const snapshot = createFolderInventorySnapshot();
   const moduleApi = createModuleApi({ inventorySnapshot: snapshot, getGroupContext: () => null });
   moduleApi.moveInventoryFolder = async (payload) => calls.push(["moveFolder", payload]);
-  moduleApi.moveInventoryItemToFolder = async (payload) => calls.push(["moveItem", payload]);
+  moduleApi.moveInventoryItemToFolder = async (payload) => calls.push(["moveItem", wholeTransferRoute(payload, 4)]);
   moduleApi.importInventoryDrop = async (dragData, options) => calls.push(["import", dragData, options]);
   moduleApi.updateInventoryItemQuantity = async () => calls.push(["quantity"]);
   moduleApi.deleteInventoryItem = async () => calls.push(["delete"]);
@@ -2212,6 +2578,7 @@ test("InventoryApp routes internal and external drops to exact folder or root ta
 
 test("InventoryApp revalidates item destinations on drop and cancels stale targets with a refresh", async () => {
   const restoreFoundry = installFoundryApplicationStub();
+  acceptWholeInventoryTransfers();
   const dom = installMinimalDom();
   const previousTextEditor = globalThis.TextEditor;
   const previousUi = globalThis.ui;
@@ -2225,9 +2592,9 @@ test("InventoryApp revalidates item destinations on drop and cancels stale targe
     { groupActorId: "group-a", itemId: "root-item" });
   const cases = [
     { name: "deep item", itemId: "deep-item", expected: "alpha-5" },
-    { name: "root item in popout", itemId: "root-item", rootFolderId: "alpha", expected: null },
+    { name: "root item in popout", itemId: "root-item", rootFolderId: "alpha", expected: null, noop: true },
     { name: "popout background", rootFolderId: "alpha", expected: "alpha" },
-    { name: "main background", expected: null },
+    { name: "main background", expected: null, noop: true },
     { name: "changed membership", itemId: "alpha-item", change: (s) => { s.allItems.find(i => i.itemId === "alpha-item").folderId = "beta"; }, expected: "beta" },
     { name: "deleted target", itemId: "alpha-item", change: (s) => { s.allItems = s.allItems.filter(i => i.itemId !== "alpha-item"); }, rejected: true },
     { name: "deleted popout root", rootFolderId: "alpha", change: (s) => { s.folders = s.folders.filter(f => f.id !== "alpha"); }, rejected: true },
@@ -2243,7 +2610,7 @@ test("InventoryApp revalidates item destinations on drop and cancels stale targe
       let refreshes = 0;
       const moduleApi = createModuleApi({ inventorySnapshot: snapshot, getGroupContext: () => null });
       moduleApi.getInventorySnapshot = async (options) => { reads.push(options); return snapshot; };
-      moduleApi.moveInventoryItemToFolder = async (payload) => calls.push(payload);
+      moduleApi.moveInventoryItemToFolder = async (payload) => calls.push(wholeTransferRoute(payload, 2));
       let target;
       target = createFakeElement({ dataset: scenario.itemId ? { itemId: scenario.itemId } : {},
         closest: (selector) => scenario.itemId && selector === ".rm-inventory-tree-row--item[data-item-id]" ? target : null });
@@ -2271,6 +2638,9 @@ test("InventoryApp revalidates item destinations on drop and cancels stale targe
         assert.deepEqual(calls, [], scenario.name);
         assert.equal(refreshes, 1, scenario.name);
         assert.equal(warnings.length, 1, scenario.name);
+      } else if (scenario.noop) {
+        assert.deepEqual(calls, [], scenario.name);
+        assert.equal(refreshes, 0, scenario.name);
       } else {
         assert.deepEqual(calls, [{ groupActorId: "group-a", itemId: "root-item", folderId: scenario.expected }], scenario.name);
       }
@@ -2287,6 +2657,7 @@ test("InventoryApp revalidates item destinations on drop and cancels stale targe
 
 test("InventoryApp accepts protected browser dragover and treats any non-folder surface descendant as root", async () => {
   const restoreFoundry = installFoundryApplicationStub();
+  acceptWholeInventoryTransfers();
   const dom = installMinimalDom();
   const previousGame = globalThis.game;
   const previousFromUuidSync = globalThis.fromUuidSync;
@@ -2327,7 +2698,7 @@ test("InventoryApp accepts protected browser dragover and treats any non-folder 
     inventorySnapshot: createFolderInventorySnapshot(),
     getGroupContext: () => null
   });
-  moduleApi.moveInventoryItemToFolder = async (payload) => calls.push(payload);
+  moduleApi.moveInventoryItemToFolder = async (payload) => calls.push(wholeTransferRoute(payload, 4));
 
   const itemRow = createFakeElement({
     dataset: {
@@ -3157,7 +3528,7 @@ test("InventoryApp item service menu exposes stock actions without duplicate ope
   const dom = installMinimalDom();
   const { InventoryApp } = await import(`../scripts/ui/inventory-app.js?item-menu=${Date.now()}`);
   const buttonsBySelector = new Map([
-    ["[data-action='open-compendium-entry']", createFakeElement()],
+    ["[data-action='open-item-source']", createFakeElement()],
     ["[data-action='open-item-sheet']", createFakeElement()],
     ["[data-action='edit-item-quantity']", createFakeElement()],
     ["[data-action='break-item']", createFakeElement()],
@@ -3255,6 +3626,79 @@ test("openInventoryItem opens exact Journal records in the read-only viewer and 
   finally {
     restoreFoundry();
   }
+});
+
+test("generic inventory source clicks render source or permitted fallback once and preserve Journal viewer", async () => {
+  const restoreFoundry = installFoundryApplicationStub();
+  const previousGame = globalThis.game;
+  globalThis.game = { user: { id: "player" }, packs: new Map() };
+  try {
+    const { openInventoryItemSource } = await import(`../scripts/ui/inventory-app.js?generic-link=${Date.now()}`);
+    assert.equal(typeof openInventoryItemSource, "function");
+    const calls = [];
+    const inventoryItem = { documentName: "Item", uuid: "Actor.group.Item.copy", flags: {}, testUserPermission: () => true, sheet: { render: () => calls.push("fallback") } };
+    const source = { documentName: "Item", uuid: "Item.original", testUserPermission: () => true, sheet: { render: () => calls.push("source") } };
+    const hints = { sourceType: "alchemyProduct", sourceId: "alchemy-7" };
+    const api = { resolveItemSource: async (item, received) => { assert.equal(item, inventoryItem); assert.deepEqual(received, hints); calls.push("resolve"); return source; } };
+    assert.equal(await openInventoryItemSource(inventoryItem, { moduleApi: api, hints }), "sheet");
+    assert.deepEqual(calls, ["resolve", "source"]);
+    for (const resolve of [async () => null, async () => { throw new Error("source failed"); }, async () => ({ ...source, testUserPermission: () => false })]) {
+      calls.length = 0;
+      api.resolveItemSource = resolve;
+      assert.equal(await openInventoryItemSource(inventoryItem, { moduleApi: api }), "sheet");
+      assert.deepEqual(calls, ["fallback"]);
+    }
+    inventoryItem.testUserPermission = () => false;
+    calls.length = 0;
+    api.resolveItemSource = async () => null;
+    assert.equal(await openInventoryItemSource(inventoryItem, { moduleApi: api }), null);
+    assert.deepEqual(calls, []);
+    const journal = { uuid: "Actor.group.Item.journal", flags: { "rebreya-main": { journalRecord: { version: 1, sourceUuid: "JournalEntry.notes", documentName: "JournalEntry" } } } };
+    api.resolveItemSource = () => assert.fail("journal must retain its viewer");
+    api.readJournalRecord = async uuid => { assert.equal(uuid, journal.uuid); return { name: "Notes", pages: [] }; };
+    assert.equal(await openInventoryItemSource(journal, { moduleApi: api, openViewer: async snapshot => calls.push(snapshot.name) }), "journal");
+    assert.deepEqual(calls, ["Notes"]);
+  } finally { globalThis.game = previousGame; restoreFoundry(); }
+});
+
+test("inventory source button reads the captured group without actor creation or render-time search", async () => {
+  const restoreFoundry = installFoundryApplicationStub();
+  const dom = installMinimalDom();
+  const previousGame = globalThis.game;
+  const previousUi = globalThis.ui;
+  const notices = [];
+  globalThis.game = { user: { id: "player" }, packs: new Map() };
+  globalThis.ui = { notifications: { error: value => notices.push(value), warn: value => notices.push(value) } };
+  try {
+    const { InventoryApp } = await import(`../scripts/ui/inventory-app.js?source-button=${Date.now()}`);
+    const button = createFakeElement({ dataset: { itemId: "copy", sourceType: "custom", sourceId: "copy", sourceName: "Custom" } });
+    const root = createFakeElement();
+    root.querySelector = () => null;
+    root.querySelectorAll = selector => selector === "[data-action='open-item-source']" ? [button] : [];
+    const calls = [];
+    const item = { documentName: "Item", uuid: "Actor.group-a.Item.copy", flags: {}, testUserPermission: () => true, sheet: { render: () => calls.push("sheet") } };
+    const api = createModuleApi({ calls: [] });
+    const app = new InventoryApp(api);
+    let selectedGroupId = "group-a";
+    Object.defineProperty(app, "inventoryActorId", { get: () => selectedGroupId });
+    app.element = root;
+    api.inventoryService = { getInventoryActor: async options => { calls.push(options); selectedGroupId = "group-b"; return { items: new Map([["copy", item]]) }; } };
+    api.resolveItemSource = async (liveItem, hints) => { assert.equal(liveItem, item); assert.equal(hints.sourceType, "custom"); calls.push("resolve"); return null; };
+    await app._onRender({}, {});
+    assert.deepEqual(calls, []);
+    await dispatchClick(button);
+    assert.deepEqual(calls, [{ create: false, groupActorId: "group-a" }, "resolve", "sheet"]);
+    assert.deepEqual(notices, []);
+    api.inventoryService.getInventoryActor = async options => { assert.equal(options.create, false); return null; };
+    await dispatchClick(button);
+    assert.equal(notices.length, 1);
+  } finally { globalThis.game = previousGame; globalThis.ui = previousUi; dom.restore(); restoreFoundry(); }
+});
+
+test("inventory item source buttons carry live Item identity alongside source hints", async () => {
+  const template = await readFile(new URL("../templates/inventory-app.hbs", import.meta.url), "utf8");
+  assert.match(template, /data-action="open-item-source"[^>]*data-item-id="\{\{itemId\}\}"/u);
+  assert.doesNotMatch(template, /data-action="open-compendium-entry"/u);
 });
 
 test("InventoryApp item context menu is layered above the highest Foundry window", async () => {
@@ -3742,6 +4186,59 @@ test("InventoryApp dismantle prompt starts at the canonical whole-output minimum
     restoreFoundry();
   }
 });
+
+for (const [actorType, expectedGroupId] of [["group", "shown-group"], ["npc", ""]]) {
+test(`InventoryApp cargo fields capture the displayed ${actorType} scope and exact committed values`, async () => {
+  const restoreFoundry = installFoundryApplicationStub(), dom = installMinimalDom();
+  const previousUi = globalThis.ui;
+  const fields = [createFakeControl({ dataset: { actorId: "gartar", field: "capModOverride" }, value: "20" }),
+    createFakeControl({ dataset: { actorId: "gartar", field: "capBonusLb" }, value: "200" })];
+  const root = createFakeElement(); root.querySelector = () => null;
+  root.querySelectorAll = selector => selector === "[data-action='party-field']" ? fields : [];
+  globalThis.ui = { notifications: { error() {} }, windows: {} };
+  try {
+    const { InventoryApp } = await import("../scripts/ui/inventory-app.js");
+    const api = createModuleApi({ getGroupContext: () => null }), calls = [];
+    api.updatePartyMember = async (actorId, patch, options) => calls.push({ actorId, patch, options });
+    const app = new InventoryApp(api); app.element = root;
+    app.inventorySnapshotCache = { actor: { id: "shown-group", type: actorType } };
+    await app._onRender({}, {});
+    for (const field of fields) await field.listeners.change[0]({ currentTarget: field });
+    assert.deepEqual(calls, [
+      { actorId: "gartar", patch: { capModOverride: "20" }, options: { groupActorId: expectedGroupId } },
+      { actorId: "gartar", patch: { capBonusLb: "200" }, options: { groupActorId: expectedGroupId } }
+    ]);
+  } finally { globalThis.ui = previousUi; dom.restore(); restoreFoundry(); }
+});
+}
+
+for (const [actorType, expectedGroupId] of [["group", "shown-group"], ["npc", ""]]) {
+test(`InventoryApp supply coverage captures the displayed ${actorType} scope`, async () => {
+  const restoreFoundry = installFoundryApplicationStub();
+  const dom = installMinimalDom();
+  const previousUi = globalThis.ui;
+  const field = createFakeElement({ dataset: { field: "coverFoodExpenses" } });
+  field.type = "checkbox";
+  field.checked = true;
+  const root = createFakeElement();
+  root.querySelector = () => null;
+  root.querySelectorAll = (selector) => selector === "[data-action='party-default-field']" ? [field] : [];
+  globalThis.ui = { notifications: { error() {} }, windows: {} };
+  try {
+    const { InventoryApp } = await import(`../scripts/ui/inventory-app.js?coverage=${Date.now()}`);
+    const api = createModuleApi({ getGroupContext: () => null });
+    const calls = [];
+    api.updatePartyDefaults = async (patch, options) => calls.push({ patch, options });
+    const app = new InventoryApp(api);
+    app.element = root;
+    app.inventorySnapshotCache = { actor: { id: "shown-group", type: actorType } };
+    await app._onRender({}, {});
+    await field.listeners.change[0]({ currentTarget: field });
+    assert.deepEqual(calls, [{ patch: { coverFoodExpenses: true }, options: { groupActorId: expectedGroupId } }]);
+  }
+  finally { globalThis.ui = previousUi; dom.restore(); restoreFoundry(); }
+});
+}
 
 test("InventoryApp numeric prompt prevents native form submission and applies the supply edit once", async () => {
   const restoreFoundry = installFoundryApplicationStub();
@@ -5602,8 +6099,10 @@ test("InventoryApp exposes a full inventory drop surface to players who can cont
 
   const template = await readFile(new URL("../templates/inventory-app.hbs", import.meta.url), "utf8");
   const css = await readFile(new URL("../styles/main.css", import.meta.url), "utf8");
-  const inventoryPanelStart = template.indexOf("    {{#if tabs.isInventory}}\n      <section");
+  const inventoryPanelStart = template.search(/    \{\{#if tabs\.isInventory\}\}\r?\n      <section/u);
+  assert.notEqual(inventoryPanelStart, -1, "inventory tab section is missing");
   const inventoryPanelEnd = template.indexOf("{{#if tabs.isParty}}", inventoryPanelStart);
+  assert.ok(inventoryPanelEnd > inventoryPanelStart, "party tab must follow the inventory panel");
   const inventoryPanel = template.slice(inventoryPanelStart, inventoryPanelEnd);
 
   assert.match(inventoryPanel, /canDropInventoryItems/u);
@@ -7914,6 +8413,17 @@ test("folder color dialog distinguishes cancellation, reset and valid color", as
 });
 
 
+test("ordinary fractional dialog keeps whole and partial two-decimal transfers", async () => {
+  const restore = installFoundryApplicationStub();
+  try {
+    const { promptInventoryPartialTransfer } = await import("../scripts/ui/inventory-app.js");
+    for (const quantity of [1.5, 0.5]) {
+      foundry.applications.api.DialogV2.wait = async config => config.buttons.find(button => button.action === "confirm").callback(null, { form: { elements: { quantity: { value: quantity } } } });
+      assert.deepEqual(await promptInventoryPartialTransfer({ quantity: 1.5, step: 0.01 }), { quantity, folderId: null });
+    }
+  } finally { restore(); }
+});
+
 test("partial transfer dialog cancels without intent and validates fractional material quantities",async()=>{
   const restore=installFoundryApplicationStub();
   try {
@@ -7926,4 +8436,24 @@ test("partial transfer dialog cancels without intent and validates fractional ma
     assert.deepEqual(await promptInventoryPartialTransfer({quantity:0.1,step:0.00001,folders:[{id:"bag",name:"Bag"}],chooseFolder:true}),{quantity:0.01234,folderId:"bag"});
     await assert.rejects(promptInventoryPartialTransfer({quantity:10,folders:[{id:"bag",name:"Bag"}],chooseFolder:true}));
   } finally {restore();}
+});
+
+test("compact header preference stays on list tabs and never applies to downtime, panoramas or folders", async () => {
+  const restore = installFoundryApplicationStub();
+  try {
+    const { InventoryApp } = await import("../scripts/ui/inventory-app.js");
+    const app = new InventoryApp(createModuleApi({}));
+    for (const tab of ["inventory","downtime","travel","transport","party","craft","calendar"]) {
+      app.setActiveTab(tab, {render:false});
+      const allowed = ["inventory","party","craft","calendar"].includes(tab);
+      assert.equal(app.headerView.canResizeHeader, allowed, tab);
+      assert.equal(app.headerView.compactHeader, allowed, tab);
+    }
+    app.compactHeader = false;
+    app.setActiveTab("downtime", {render:false});
+    app.setActiveTab("inventory", {render:false});
+    assert.equal(app.headerView.compactHeader, false);
+    const folder = new InventoryApp(createModuleApi({}), {rootFolderId:"f"});
+    assert.equal(folder.headerView.canResizeHeader, false);
+  } finally { restore(); }
 });

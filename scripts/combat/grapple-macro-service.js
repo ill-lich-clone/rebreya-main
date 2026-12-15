@@ -7,6 +7,15 @@ export const GRAPPLE_MACRO_SOURCE_ID = "grapple-macro";
 export const MOVE_GRAPPLED_MACRO_SOURCE_ID = "move-grappled-macro";
 export const DISARM_MACRO_SOURCE_ID = "disarm-macro";
 export const TWISTED_MACRO_SOURCE_ID = "twisted-macro";
+export const TREAT_WOUNDS_MACRO_SOURCE_ID = "treat-wounds-macro";
+export const CREATURE_SIZE_MACRO_SOURCE_ID = "resize-creature-macro";
+export const START_COMBAT_MACRO_SOURCE_ID = "start-combat-macro";
+export const END_COMBAT_TURN_MACRO_SOURCE_ID = "end-combat-turn-macro";
+export const DECAYING_RECOVERY_MACRO_SOURCE_ID = "decaying-recovery-macro";
+export const MOUNTED_MACRO_SOURCE_ID = "mounted-toggle-macro";
+export const ABSORB_SAND_MACRO_SOURCE_ID = "absorb-sand-macro";
+const SPELL_RING_MACRO_SOURCE_ID = "spell-storing-ring-macro";
+const CURSE_EATER_MACRO_SOURCE_ID = "curse-eater-macro";
 
 const MANAGED_FLAG = "managed";
 const SOURCE_ID_FLAG = "sourceId";
@@ -105,12 +114,47 @@ function buildManagedFolderData() {
   };
 }
 
+export function buildTreatWoundsMacroData(folderId, options = {}) {
+    return macroData({ name: "Перевязка ран", command: "try { await game.rebreyaMain?.treatWounds?.(); } catch (error) { if (error?.code !== 'invalid-tokens') throw error; }",
+    sourceId: TREAT_WOUNDS_MACRO_SOURCE_ID, folderId, observerOwnershipLevel: options.observerOwnershipLevel });
+}
+
 function folderSnapshot(folder) {
   return {
     name: folder?.name,
     type: folder?.type,
     flags: managedFlagsSnapshot(folder)
   };
+}
+
+export function buildCreatureSizeMacroData(folderId, options = {}) {
+  return macroData({ name: "Изменить размер", command: "await game.rebreyaMain?.resizeCreature?.();",
+    sourceId: CREATURE_SIZE_MACRO_SOURCE_ID, folderId, observerOwnershipLevel: options.observerOwnershipLevel });
+}
+
+export function buildStartCombatMacroData(folderId, options = {}) {
+  return macroData({ name: "Начать сражение", command: "await game.rebreyaMain?.startCombatFromSelection?.();",
+    sourceId: START_COMBAT_MACRO_SOURCE_ID, folderId, observerOwnershipLevel: options.observerOwnershipLevel });
+}
+
+export function buildEndCombatTurnMacroData(folderId, options = {}) {
+  return macroData({ name: "Закончить ход", command: "await game.rebreyaMain?.endCombatTurn?.();",
+    sourceId: END_COMBAT_TURN_MACRO_SOURCE_ID, folderId, observerOwnershipLevel: options.observerOwnershipLevel });
+}
+
+export function buildDecayingRecoveryMacroData(folderId, options = {}) {
+  return macroData({ name: "Уменьшить затихающий урон", command: "await game.rebreyaMain?.recoverDecayingDamage?.();",
+    sourceId: DECAYING_RECOVERY_MACRO_SOURCE_ID, folderId, observerOwnershipLevel: options.observerOwnershipLevel });
+}
+
+export function buildMountedMacroData(folderId, options = {}) {
+  return macroData({ name: "Верхом", command: "await game.rebreyaMain?.toggleMounted?.();",
+    sourceId: MOUNTED_MACRO_SOURCE_ID, folderId, observerOwnershipLevel: options.observerOwnershipLevel });
+}
+
+export function buildAbsorbSandMacroData(folderId, options = {}) {
+  return macroData({ name: "Поглотить песок", command: "await game.rebreyaMain?.absorbSandFromSelection?.();",
+    sourceId: ABSORB_SAND_MACRO_SOURCE_ID, folderId, observerOwnershipLevel: options.observerOwnershipLevel });
 }
 
 function macroSnapshot(macro) {
@@ -164,6 +208,20 @@ export class GrappleMacroService {
     const folderId = documentId(folder);
     if (!folderId) throw new Error("Grapple macro folder has no id");
     const macros = [
+      await this.#syncMacro(game, CURSE_EATER_MACRO_SOURCE_ID, macroData({
+        name: "Пожиратель проклятий", command: "await game.rebreyaMain?.openCurseEater?.();",
+        sourceId: CURSE_EATER_MACRO_SOURCE_ID, folderId, observerOwnershipLevel: this.#observerOwnershipLevel
+      })),
+      await this.#syncMacro(game, SPELL_RING_MACRO_SOURCE_ID, macroData({
+        name: "Кольцо хранения заклинаний", command: "await game.rebreyaMain?.openSpellStoringRing?.();",
+        sourceId: SPELL_RING_MACRO_SOURCE_ID, folderId, observerOwnershipLevel: this.#observerOwnershipLevel
+      })),
+      await this.#syncMacro(game, ABSORB_SAND_MACRO_SOURCE_ID, buildAbsorbSandMacroData(folderId, {
+        observerOwnershipLevel: this.#observerOwnershipLevel
+      })),
+      await this.#syncMacro(game, DECAYING_RECOVERY_MACRO_SOURCE_ID, buildDecayingRecoveryMacroData(folderId, {
+        observerOwnershipLevel: this.#observerOwnershipLevel
+      })),
       await this.#syncMacro(game, GRAPPLE_MACRO_SOURCE_ID, buildGrappleMacroData(folderId, {
         observerOwnershipLevel: this.#observerOwnershipLevel
       })),
@@ -174,6 +232,21 @@ export class GrappleMacroService {
         observerOwnershipLevel: this.#observerOwnershipLevel
       })),
       await this.#syncMacro(game, TWISTED_MACRO_SOURCE_ID, buildTwistedMacroData(folderId, {
+        observerOwnershipLevel: this.#observerOwnershipLevel
+      })),
+      await this.#syncMacro(game, TREAT_WOUNDS_MACRO_SOURCE_ID, buildTreatWoundsMacroData(folderId, {
+        observerOwnershipLevel: this.#observerOwnershipLevel
+      })),
+      await this.#syncMacro(game, CREATURE_SIZE_MACRO_SOURCE_ID, buildCreatureSizeMacroData(folderId, {
+        observerOwnershipLevel: this.#observerOwnershipLevel
+      })),
+      await this.#syncMacro(game, MOUNTED_MACRO_SOURCE_ID, buildMountedMacroData(folderId, {
+        observerOwnershipLevel: this.#observerOwnershipLevel
+      })),
+      await this.#syncMacro(game, START_COMBAT_MACRO_SOURCE_ID, buildStartCombatMacroData(folderId, {
+        observerOwnershipLevel: this.#observerOwnershipLevel
+      })),
+      await this.#syncMacro(game, END_COMBAT_TURN_MACRO_SOURCE_ID, buildEndCombatTurnMacroData(folderId, {
         observerOwnershipLevel: this.#observerOwnershipLevel
       }))
     ];

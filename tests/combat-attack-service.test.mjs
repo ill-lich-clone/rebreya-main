@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EquipmentSizeService } from "../scripts/application/equipment-size-service.js";
+import { buildEquipmentSizeUpdate, registerEquipmentSizeItemHooks } from "../scripts/integrations/equipment-size.js";
 
 globalThis.foundry ??= {
   utils: {
     getProperty: (object, path) => String(path ?? "").split(".").reduce((value, key) => value?.[key], object),
     deepClone: (value) => JSON.parse(JSON.stringify(value)),
     setProperty: (object, path, value) => {
-      const keys = String(path ?? "").split(".").filter(Boolean);
+      const keys = String(path ?? "").replaceAll(".==", ".").split(".").filter(Boolean);
       let cursor = object;
       while (keys.length > 1) {
         const key = keys.shift();
@@ -81,7 +83,446 @@ TestRoll.messages = [];
 globalThis.Roll = TestRoll;
 
 const { CombatAttackService } = await import("../scripts/combat/attack-service.js");
+const { MidiReactionAdapter } = await import("../scripts/integrations/midi-reaction-adapter.js");
+const { registerCombatHooks } = await import("../scripts/combat/hooks.js");
 const { ReactionQueueService } = await import("../scripts/combat/reaction-queue-service.js");
+const { ReactionCapabilityIndex } = await import("../scripts/combat/reaction-capability-index.js");
+const { CurseUpgradeDamageAdapter } = await import("../scripts/combat/curse-upgrade-damage.js");
+const {captureAmmunition}=await import("../scripts/combat/ammunition-magazine.js");
+
+test("OWNER loads ammunition through one native batch without GM sockets journals or preliminary flag writes", async()=>{
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 3",ammunition:"Винтовочный"},ammoState:{current:0,capacity:3,ammunition:"Винтовочный"}});
+  const ammo=makeAmmoItem({name:"Винтовочный патрон",quantity:6}),actor=makeActor([weapon,ammo]);actor.isOwner=true;
+  const forbidden=()=>{throw new Error("Custom GM/socket/journal must not be used");};
+  const service=new CombatAttackService({privilegedMutationGateway:{mutate:forbidden},inventoryService:{mutationJournal:new Proxy({},{get:forbidden}),mutationCoordinator:{run:forbidden}}});
+  const previous=game.user.isGM;game.user.isGM=false;
+  try{
+    const draft=service.getMagazineEditorData(actor,weapon);draft.rounds=Array(3).fill(draft.stock[0].key);
+    assert.equal((await service.commitMagazine(actor,weapon,draft)).success,true);
+    assert.equal(ammo.system.quantity,3);assert.equal(actor.embeddedDocumentUpdateCalls.length,1);assert.equal(weapon.updateCalls.length,1);
+    assert.equal(weapon.getFlag(MODULE_ID,"ammunitionMutation"),undefined);
+  }finally{game.user.isGM=previous;}
+});
+
+for (const [automation, method] of [["firearm-reload", "openMagazineEditor"], ["firearm-unload", "unloadFirearm"]]) {
+  test(`${automation} activity resolves dnd5e temporary item to the owned weapon`, () => {
+    const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 3"},ammoState:{current:0,capacity:3}});
+    const actor=makeActor([weapon]),service=new CombatAttackService({});
+    const temporary=Object.assign(Object.create(Object.getPrototypeOf(weapon)),weapon);
+    let received;
+    service[method]=async (owner,item)=>{received={owner,item};};
+    assert.equal(service.applyDnd5ePreUseActivity({type:"utility",actor,item:temporary,flags:{[MODULE_ID]:{automation}}}),false);
+    assert.equal(received?.owner,actor);
+    assert.equal(received?.item,weapon);
+    assert.equal(actor.embeddedDocumentUpdateCalls.length,0);
+  });
+}
+
+test("missing magazine state is empty while a genuinely saved scalar count remains unknown",()=>{
+  const fresh=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 1",ammunition:"Мушкетные"}});
+  const old=makeFirearmItem({id:"old",properties:{lchFirearmReload:true},values:{reload:"Перезарядка 1",ammunition:"Мушкетные"},ammoState:{current:1,capacity:1,ammunition:"Мушкетные"}});
+  const actor=makeActor([fresh,old]),service=new CombatAttackService({});
+  assert.deepEqual(service.getMagazineEditorData(actor,fresh).rounds,[]);
+  assert.deepEqual(service.getMagazineEditorData(actor,old).rounds,["@legacy"]);
+  assert.equal(actor.embeddedDocumentUpdateCalls.length,0);assert.equal(fresh.getFlag(MODULE_ID,"firearmAmmoState"),undefined);
+  assert.equal(old.getFlag(MODULE_ID,"firearmAmmoState").current,1);
+});
+
+test("modernizing an uninitialized firearm cannot refund phantom ammunition",async()=>{
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 6",ammunition:"Винтовочный"}}),actor=makeActor([weapon]);
+  const plan=await new CombatAttackService({}).planWeaponAmmoReconfiguration(actor,weapon,{capacity:3,ammunition:"Винтовочный"});
+  assert.equal(plan.returned.quantity,0);assert.equal(plan.creates.length,0);
+  assert.equal(plan.after[weapon.id]["flags.rebreya-main.firearmAmmoState"].current,0);
+});
+
+test("explicit firearm current still supplies a round when no state was saved",async()=>{
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 3",fireMode:"Одиночные",ammunition:"Винтовочный"}}),actor=makeActor([weapon]);
+  TestRoll.queuedTotals=[15];
+  const result=await new CombatAttackService({}).rollFirearmAttack(actor,weapon,{createMessage:false,firearmAmmoCurrent:2});
+  assert.equal(result.total,15);assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").current,1);
+});
+
+test("magazine editor still rejects unavailable weapons and actors without native update rights",()=>{
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 3"},ammoState:{current:0,capacity:3}});
+  const actor=makeActor([weapon]),service=new CombatAttackService({});
+  actor.canUserModify=()=>false;
+  assert.throws(()=>service.getMagazineEditorData(actor,weapon),/Нет прав/);
+  actor.canUserModify=()=>true;
+  assert.throws(()=>service.getMagazineEditorData(actor,{...weapon,id:"deleted"}),/Нет прав/);
+  assert.equal(service.getMagazineEditorData(actor,weapon).capacity,3);
+});
+
+test("catalog profiles restore existing inventory ammunition without opening writes or losing known refunds",async()=>{
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 6",ammunition:"Винтовочный"},ammoState:{current:3,capacity:6,ammunition:"Винтовочный"}});
+  weapon.system.ammunition={type:"rebreyaRifle"};
+  const ammo=makeAmmoItem({name:"Боеприпасы с огненной мазью",quantity:20});ammo.system.type.subtype="firearmBullet";
+  ammo.flags[MODULE_ID]={gearId:"boepripasy-s-ognennoy-maz-yu-20",ammunition:null};
+  const old=captureAmmunition(ammo);Object.assign(weapon.flags[MODULE_ID].firearmAmmoState,{schemaVersion:2,rounds:Array(3).fill(old.key),sources:{[old.key]:old.data},lastPattern:Array(3).fill(old.key),presets:[{name:"Старая",rounds:Array(3).fill(old.key)}]});
+  const actor=makeActor([weapon,ammo]),profile={compatibility:["all"],replaces:[],propertiesText:"При попадании 1к6 огнём."};
+  const service=new CombatAttackService({repository:{model:{gearById:new Map([[ammo.flags[MODULE_ID].gearId,{ammunition:profile}]])}}});
+  const draft=service.getMagazineEditorData(actor,weapon),stock=draft.stock.find(row=>row.quantity===20);
+  assert.ok(stock,"existing inventory stack must be offered");assert.deepEqual(stock.data.flags[MODULE_ID].ammunition,profile);
+  assert.deepEqual(draft.rounds,Array(3).fill(stock.key));assert.deepEqual(draft.presets[0].rounds,draft.rounds);assert.deepEqual(draft.lastPattern,draft.rounds);
+  assert.equal(actor.embeddedDocumentUpdateCalls.length,0);assert.equal(ammo.flags[MODULE_ID].ammunition,null);
+  await service.unloadFirearm(actor,weapon);assert.equal(ammo.system.quantity,23);assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").current,0);
+});
+
+test("opening reload twice concurrently reuses the same editor",async()=>{
+  const previous=foundry.applications;
+  foundry.applications={api:{ApplicationV2:class{async render(){this.rendered=true;return this;}bringToFront(){}},HandlebarsApplicationMixin:Base=>Base}};
+  try{
+    const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 3"},ammoState:{current:0,capacity:3}}),actor=makeActor([weapon]),service=new CombatAttackService({});
+    const [a,b]=await Promise.all([service.openMagazineEditor(actor,weapon),service.openMagazineEditor(actor,weapon)]);
+    assert.equal(a,b);assert.equal(actor.embeddedDocumentUpdateCalls.length,0);
+  }finally{foundry.applications=previous;}
+});
+
+test("reconfiguration returns the exact mixed tail and rejects unknown historical refunds", async () => {
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Смена магазина 6",ammunition:"Винтовочный"},ammoState:{current:6,capacity:6,ammunition:"Винтовочный"}});
+  const fire=makeAmmoItem({id:"fire",name:"Огненные",quantity:3}),cold=makeAmmoItem({id:"cold",name:"Ледяные",quantity:4});cold.system.magicalBonus=1;
+  const actor=makeActor([weapon,fire,cold]),service=new CombatAttackService({});
+  await assert.rejects(service.planWeaponAmmoReconfiguration(actor,weapon,{capacity:3,ammunition:"Винтовочный"}),/достоверно/u);
+  const a=captureAmmunition(fire),b=captureAmmunition(cold);Object.assign(weapon.flags[MODULE_ID].firearmAmmoState,{schemaVersion:2,rounds:[a.key,a.key,a.key,b.key,b.key,b.key],sources:{[a.key]:a.data,[b.key]:b.data}});
+  const plan=await service.planWeaponAmmoReconfiguration(actor,weapon,{capacity:3,ammunition:"Винтовочный"});
+  assert.equal(plan.after.cold["system.quantity"],7);assert.equal(plan.after.fire,undefined);
+  assert.deepEqual(plan.after[weapon.id][`flags.${MODULE_ID}.firearmAmmoState`].rounds,[a.key,a.key,a.key]);
+});
+
+test("cancelled weapon update in a native batch returns the debited stock",async()=>{
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 3",ammunition:"Винтовочный"},ammoState:{current:0,capacity:3,ammunition:"Винтовочный"}}),ammo=makeAmmoItem({name:"Винтовочный",quantity:6});
+  const actor=makeActor([weapon,ammo]),native=actor.updateEmbeddedDocuments.bind(actor),service=new CombatAttackService({});
+  actor.updateEmbeddedDocuments=(type,patches)=>native(type,patches.filter(p=>p._id!==weapon.id));
+  const draft=service.getMagazineEditorData(actor,weapon);draft.rounds=Array(3).fill(draft.stock[0].key);
+  await assert.rejects(service.commitMagazine(actor,weapon,draft));
+  assert.equal(ammo.system.quantity,6);assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").current,0);
+});
+
+test("Foundry 14 magazine replacements pass the equipment size hook when charging and unloading", async t => {
+  const weapon = makeFirearmItem({
+    name: "Мушкет",
+    properties: { lchFirearmReload: true },
+    values: { reload: "Перезарядка 1", ammunition: "Мушкетный патрон" },
+    ammoState: { current: 0, capacity: 1, ammunition: "Мушкетный патрон" }
+  });
+  const ammo = makeAmmoItem({ name: "Мушкетный патрон", quantity: 35 });
+  const actor = makeActor([weapon, ammo]);
+  const notifications = [];
+  const originalNotifications = ui.notifications;
+  ui.notifications = { error: message => notifications.push(message) };
+  t.after(() => { ui.notifications = originalNotifications; });
+  let preUpdateItem;
+  let projections = 0;
+  const equipmentSizeService = new EquipmentSizeService({}, {
+    buildItemUpdate: (...args) => { projections += 1; return buildEquipmentSizeUpdate(...args); }
+  });
+  registerEquipmentSizeItemHooks({ equipmentSizeService }, { Hooks: { on(_name, hook) { preUpdateItem = hook; } } });
+  const update = actor.updateEmbeddedDocuments.bind(actor);
+  const flagPath = `flags.${MODULE_ID}.==firearmAmmoState`;
+  actor.updateEmbeddedDocuments = (type, patches, options) => update(type, patches.filter(patch => {
+    const { _id, [flagPath]: state, ...changes } = patch;
+    // The v14 flags field decodes == into a non-plain, non-cloneable operator before preUpdateItem.
+    if (state) changes.flags = { [MODULE_ID]: { firearmAmmoState: new Proxy(new class ForcedReplacement {}, {}) } };
+    return preUpdateItem(actor.items.get(_id), changes, options) !== false;
+  }), options);
+
+  const service = new CombatAttackService({});
+  const result = await service.reloadFirearm(actor, weapon, { createMessage: false });
+  assert.equal(result.loaded, 1);
+  assert.equal(ammo.system.quantity, 34);
+  const state = weapon.getFlag(MODULE_ID, "firearmAmmoState");
+  assert.deepEqual(state.rounds, [captureAmmunition(ammo).key]);
+  await service.unloadFirearm(actor, weapon);
+  assert.equal(ammo.system.quantity, 35);
+  assert.deepEqual(weapon.getFlag(MODULE_ID, "firearmAmmoState").rounds, []);
+  assert.deepEqual(notifications, []);
+  assert.equal(projections, 0);
+});
+
+test("cancelled native reservoir update does not load unspent ammunition",async()=>{
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 3",ammunition:"Винтовочный"},ammoState:{current:0,capacity:3,ammunition:"Винтовочный"}}),ammo=makeAmmoItem({name:"Винтовочный",quantity:0});
+  const actor=makeActor([weapon,ammo]),service=new CombatAttackService({implantAutomationService:{hasCapability:()=>true}});
+  await actor.setFlag(MODULE_ID,"implantReloadReservoir",{quantity:3,capacity:20,ammunitionName:ammo.name,ammunitionData:captureAmmunition(ammo).data});
+  actor.setFlag=async()=>actor;
+  const draft=service.getMagazineEditorData(actor,weapon);draft.rounds=Array(3).fill(draft.stock[0].key);
+  await assert.rejects(service.commitMagazine(actor,weapon,draft));
+  assert.equal(actor.getFlag(MODULE_ID,"implantReloadReservoir").quantity,3);assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").current,0);
+});
+
+test("known reservoir snapshot matches the native family independently of its display name",async()=>{
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 3",ammunition:"Винтовочный"},ammoState:{current:0,capacity:3,ammunition:"Винтовочный"}}),ammo=makeAmmoItem({name:"Огненные патроны",quantity:6,subtype:"rebreyaRifle"});
+  weapon.system.ammunition={type:"rebreyaRifle"};
+  const actor=makeActor([weapon,ammo]),service=new CombatAttackService({implantAutomationService:{hasCapability:()=>true}});
+  assert.equal((await service.loadImplantReloadReservoir(actor,{ammunitionItemId:ammo.id,amount:6,createMessage:false})).loaded,6);
+  assert.equal(service.getMagazineEditorData(actor,weapon).reservoir?.quantity,6);
+  assert.equal((await service.reloadFirearm(actor,weapon,{createMessage:false})).loaded,3);
+  assert.equal(actor.getFlag(MODULE_ID,"implantReloadReservoir").quantity,3);
+});
+
+test("native recursive flag updates replace the magazine sources and retain authored state fields",async()=>{
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 3",ammunition:"Винтовочный"},ammoState:{current:0,capacity:3,ammunition:"Винтовочный"}}),fire=makeAmmoItem({id:"fire",name:"Винтовочный огненный",quantity:6}),cold=makeAmmoItem({id:"cold",name:"Винтовочный ледяной",quantity:6});cold.system.magicalBonus=1;
+  const actor=makeActor([weapon,fire,cold]),service=new CombatAttackService({}),native=actor.updateEmbeddedDocuments.bind(actor),path=`flags.${MODULE_ID}.firearmAmmoState`;
+  const merge=(a,b)=>{const out=structuredClone(a);for(const [key,value]of Object.entries(b)){out[key]=value && typeof value==="object" && !Array.isArray(value) && out[key] && typeof out[key]==="object"?merge(out[key],value):structuredClone(value);}return out;};
+  actor.updateEmbeddedDocuments=(type,patches)=>native(type,patches.map(p=>p[path]?{...p,[path]:merge(weapon.getFlag(MODULE_ID,"firearmAmmoState"),p[path])}:p));
+  let draft=service.getMagazineEditorData(actor,weapon);draft.rounds=Array(3).fill(draft.stock[0].key);await service.commitMagazine(actor,weapon,draft);
+  weapon.flags[MODULE_ID].firearmAmmoState.customNote="authored";weapon.flags[MODULE_ID].firearmAmmoState.updatedAt="previous-shot";
+  draft=service.getMagazineEditorData(actor,weapon);const key=draft.stock.find(row=>row.data.name===cold.name).key;draft.rounds=Array(3).fill(key);
+  assert.equal((await service.commitMagazine(actor,weapon,draft)).success,true);
+  const state=weapon.getFlag(MODULE_ID,"firearmAmmoState");assert.deepEqual(Object.keys(state.sources),[key]);assert.equal(state.customNote,"authored");
+});
+
+test("a stock edit during native refund creation is never rolled back before our Item batch",async()=>{
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 3",ammunition:"Винтовочный"},ammoState:{current:3,capacity:3,ammunition:"Винтовочный"}}),fire=makeAmmoItem({name:"Винтовочный огненный",quantity:0}),cold=makeAmmoItem({id:"cold",name:"Винтовочный ледяной",quantity:6});cold.system.magicalBonus=1;
+  const source=captureAmmunition(fire);Object.assign(weapon.flags[MODULE_ID].firearmAmmoState,{schemaVersion:2,rounds:Array(3).fill(source.key),sources:{[source.key]:source.data}});
+  const actor=makeActor([weapon,cold]),service=new CombatAttackService({});
+  actor.createEmbeddedDocuments=async(type,rows)=>rows.map(row=>{const item=makeAmmoItem({id:row._id,name:row.name,quantity:0});item.system=structuredClone(row.system);item.flags=structuredClone(row.flags);item.effects=structuredClone(row.effects);item.actor=actor;actor.items.contents.push(item);cold.system.quantity=3;return item;});
+  actor.deleteEmbeddedDocuments=async(type,ids)=>{for(const id of ids){const i=actor.items.contents.findIndex(item=>item.id===id);if(i>=0)actor.items.contents.splice(i,1);}};
+  const draft=service.getMagazineEditorData(actor,weapon);draft.rounds=Array(3).fill(draft.stock.find(row=>row.data.name===cold.name).key);
+  await assert.rejects(service.commitMagazine(actor,weapon,draft),/изменился/u);
+  assert.equal(cold.system.quantity,3);assert.equal(actor.embeddedDocumentUpdateCalls.length,0);
+  assert.deepEqual(weapon.getFlag(MODULE_ID,"firearmAmmoState").rounds,Array(3).fill(source.key));
+});
+
+test("ordered magazine confirmation preserves neighboring types and unloads exact snapshots", async () => {
+  const weapon=makeFirearmItem({properties:{lchFirearmAmmunition:true,lchFirearmReload:true},values:{ammunition:"Винтовочный",reload:"Смена магазина 6",fireMode:"Полуавтоматический"},ammoState:{current:0,capacity:6,ammunition:"Винтовочный"}});
+  const fire=makeAmmoItem({id:"fire",name:"Винтовочный огненный",quantity:9}),cold=makeAmmoItem({id:"cold",name:"Винтовочный ледяной",quantity:9});
+  fire.flags={[MODULE_ID]:{gearId:"боеприпасы-с-огненной-мазью-20"}};cold.flags={[MODULE_ID]:{gearId:"боеприпасы-с-ледяной-мазью-20"}};
+  const actor=makeActor([weapon,fire,cold]),service=new CombatAttackService({}),draft=service.getMagazineEditorData(actor,weapon);
+  assert.equal(draft.groupSize,3);
+  draft.rounds=Array(3).fill(draft.stock.find(x=>x.data.name===fire.name).key).concat(Array(3).fill(draft.stock.find(x=>x.data.name===cold.name).key));
+  const result=await service.commitMagazine(actor,weapon,draft);
+  assert.equal(result.success,true);assert.equal(fire.system.quantity,6);assert.equal(cold.system.quantity,6);
+  assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").rounds.length,6);
+  service.applyDnd5ePostAttackRoll([{total:15}],{subject:{type:"attack",actor,item:weapon}});
+  fire.system.magicalBonus=2;
+  assert.equal((await service.unloadFirearm(actor,weapon)).success,true);
+  assert.equal(fire.system.quantity,6);assert.equal(cold.system.quantity,9);
+  await service.unloadFirearm(actor,weapon);assert.equal(fire.system.quantity,6);
+});
+
+test("mixed burst and stale editor confirmation spend nothing", async () => {
+  const weapon=makeFirearmItem({properties:{lchFirearmAmmunition:true,lchFirearmReload:true},values:{ammunition:"Винтовочный",reload:"Смена магазина 6",fireMode:"Полуавтоматический"},ammoState:{current:0,capacity:6,ammunition:"Винтовочный"}});
+  const a=makeAmmoItem({id:"a",name:"Винтовочный A",quantity:6}),b=makeAmmoItem({id:"b",name:"Винтовочный B",quantity:6});b.system.magicalBonus=1;
+  const actor=makeActor([weapon,a,b]),service=new CombatAttackService({}),draft=service.getMagazineEditorData(actor,weapon);
+  draft.rounds=[draft.stock[0].key,draft.stock[1].key,draft.stock[0].key];
+  await assert.rejects(service.commitMagazine(actor,weapon,draft),/одинаковые/u);
+  assert.equal(a.system.quantity,6);assert.equal(b.system.quantity,6);assert.equal(actor.embeddedDocumentUpdateCalls.length,0);
+  draft.rounds=Array(3).fill(draft.stock[0].key);a.system.quantity=2;
+  await assert.rejects(service.commitMagazine(actor,weapon,draft),/изменил|хватает/u);
+  assert.equal(a.system.quantity,2);assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").current,0);
+});
+
+test("ordinary burst costs do not shrink with magazine capacity", async () => {
+  const weapon=makeFirearmItem({properties:{lchFirearmAmmunition:true,lchFirearmReload:true},values:{ammunition:"Винтовочный",reload:"Смена магазина 2",fireMode:"Полуавтоматический"},ammoState:{current:2,capacity:2,ammunition:"Винтовочный"}});
+  const actor=makeActor([weapon]);const result=await new CombatAttackService({}).rollFirearmAttack(actor,weapon,{createMessage:false});
+  assert.equal(result.success,false);assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").current,2);
+});
+
+test("ordered shot keeps its ammunition on the card and duplicate hooks do not consume again", async () => {
+  const weapon=makeFirearmItem({properties:{lchFirearmAmmunition:true,lchFirearmReload:true},values:{ammunition:"Винтовочный",reload:"Смена магазина 6",fireMode:"Полуавтоматический"},ammoState:{current:0,capacity:6,ammunition:"Винтовочный"}});
+  const fire=makeAmmoItem({id:"fire",name:"Винтовочный огненный",quantity:6});fire.flags={[MODULE_ID]:{gearId:"боеприпасы-с-огненной-мазью-20"}};
+  const actor=makeActor([weapon,fire]),service=new CombatAttackService({}),draft=service.getMagazineEditorData(actor,weapon);draft.rounds=Array(6).fill(draft.stock[0].key);
+  await service.commitMagazine(actor,weapon,draft);
+  const card={flags:{dnd5e:{roll:{type:"attack"}}},update:async function(patch){for(const [k,v]of Object.entries(patch))foundry.utils.setProperty(this,k,v);}},activity={type:"attack",actor,item:weapon},roll={total:15,parent:card};
+  service.applyDnd5ePostAttackRoll([roll],{subject:activity});service.applyDnd5ePostAttackRoll([roll],{subject:activity});
+  await Promise.resolve();
+  assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").current,3);
+  assert.equal(card.flags[MODULE_ID].ammunitionShot.data.flags[MODULE_ID].gearId,"боеприпасы-с-огненной-мазью-20");
+  fire.flags[MODULE_ID].gearId="changed";
+  const config={subject:activity,ammunition:card.flags.dnd5e.roll.ammunitionData,rolls:[{base:true,parts:["1d8","@mod"],options:{type:"piercing"}}]};
+  service.applyDnd5eDamageRollConfig(config,{},{});
+  assert.equal(config.rolls.filter(x=>x.options.rebreyaAmmunition).length,1);
+  assert.deepEqual(config.rolls.at(-1).parts,["1d6"]);assert.equal(config.rolls.at(-1).options.type,"fire");
+});
+
+for(const jammed of [false,true])test(`MIDI ammunition retains its bonus without fabricating a native roll card (jammed=${jammed})`,async()=>{
+  const previous=globalThis.MidiQOL;TestRoll.queuedTotals=[jammed?1:20];
+  const weapon=makeFirearmItem({properties:{lchFirearmAmmunition:true,lchFirearmReload:true,lchFirearmMisfire:true},values:{ammunition:"Винтовочный",reload:"Перезарядка 1",misfire:4},ammoState:{current:0,capacity:1,ammunition:"Винтовочный"}});
+  const fire=makeAmmoItem({id:"fire",name:"Винтовочный огненный",quantity:2});fire.flags={[MODULE_ID]:{gearId:"боеприпасы-с-огненной-мазью-20"}};
+  const actor=makeActor([weapon,fire]),service=new CombatAttackService({}),draft=service.getMagazineEditorData(actor,weapon);draft.rounds=[draft.stock[0].key];await service.commitMagazine(actor,weapon,draft);
+  const card={content:'<div class="midi-chat-card">attack</div>',flags:{"midi-qol":{messageType:"attack"}},async update(patch){this.patch=patch;for(const[k,v]of Object.entries(patch))foundry.utils.setProperty(this,k,v);}};
+  const activity={type:"attack",actor,item:weapon},workflow={id:"ChatMessage.ammo",chatCard:card},roll={total:19,options:{rebreyaFirearmWorkflowId:workflow.id}};
+  globalThis.MidiQOL={Workflow:{getWorkflow:id=>id===workflow.id?workflow:null}};
+  try{
+    service.applyDnd5ePostAttackRoll([roll],{subject:activity});await Promise.resolve();
+    assert.equal(card.flags.dnd5e?.roll,undefined,"activation card must not enter dnd5e native roll-flavor enrichment");
+    assert.equal(card.flags[MODULE_ID].ammunitionShot.count,1);assert.equal(card.flags[MODULE_ID].ammunitionShot.data.name,"Винтовочный огненный");
+    assert.equal(card.patch[`flags.${MODULE_ID}.==firearmMisfire`]?.actorUuid,actor.uuid,"native forced replacement retains complete shot metadata");
+    if(!jammed){const config={subject:activity,rebreyaAmmunitionShot:card.flags[MODULE_ID].ammunitionShot,rolls:[{base:true,parts:["1d8"],options:{type:"piercing"}}]};service.applyDnd5eDamageRollConfig(config,{},{});assert.equal(config.rolls.filter(r=>r.options.rebreyaAmmunition).length,1);assert.deepEqual(config.rolls.at(-1).parts,["1d6"]);}
+    assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").current,0);assert.equal(fire.system.quantity,1);
+  }finally{globalThis.MidiQOL=previous;}
+});
+
+test("native reload observes write-then-throw and rejects an outdated second confirmation", async () => {
+  const weapon=makeFirearmItem({properties:{lchFirearmAmmunition:true,lchFirearmReload:true},values:{ammunition:"Винтовочный",reload:"Смена магазина 3"},ammoState:{current:0,capacity:3,ammunition:"Винтовочный"}});
+  const ammo=makeAmmoItem({id:"ammo",name:"Винтовочный",quantity:6}),actor=makeActor([weapon,ammo]),service=new CombatAttackService({});
+  const native=actor.updateEmbeddedDocuments.bind(actor);actor.updateEmbeddedDocuments=async(...args)=>{await native(...args);throw new Error("connection lost after commit");};
+  const draft=service.getMagazineEditorData(actor,weapon);draft.rounds=Array(3).fill(draft.stock[0].key);
+  assert.equal((await service.commitMagazine(actor,weapon,draft)).success,true);
+  await assert.rejects(new CombatAttackService({}).commitMagazine(actor,weapon,draft),/изменился/u);
+  assert.equal(ammo.system.quantity,3);
+});
+
+test("ordinary ammunition requires selection even on quick rolls and rejects a blank confirmation", () => {
+  const weapon=makeFirearmItem();weapon.system.type.value="martialR";weapon.system.properties=["amm"];weapon.system.ammunition={type:"crossbowBolt"};
+  const bolts=makeAmmoItem({id:"bolts",subtype:"crossbowBolt",quantity:3}),actor=makeActor([weapon,bolts]),service=new CombatAttackService({});
+  const activity={type:"attack",actor,item:weapon},config={subject:activity,rolls:[{options:{}}]},dialog={configure:false,options:{ammunitionOptions:[]}};
+  service.applyDnd5eAttackRollConfig(config,dialog,{});
+  assert.equal(dialog.configure,true);
+  assert.equal(service.validateAmmunitionRollConfiguration([{options:{ammunition:""}}],config),false);
+  const rolls=[{options:{ammunition:bolts.id}}];
+  assert.equal(service.validateAmmunitionRollConfiguration(rolls,config),true);
+  assert.equal(rolls[0].options.rebreyaAmmunitionData.name,bolts.name);
+});
+
+test("public firearm attack uses the loaded snapshot for bonuses and returns that shot context",async()=>{
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 3",ammunition:"Винтовочный"},ammoState:{current:0,capacity:3,ammunition:"Винтовочный"}});
+  const ammo=makeAmmoItem({name:"Винтовочный патрон",quantity:6});ammo.system.magicalBonus=2;
+  const actor=makeActor([weapon,ammo]),service=new CombatAttackService({}),draft=service.getMagazineEditorData(actor,weapon);draft.rounds=Array(3).fill(draft.stock[0].key);
+  await service.commitMagazine(actor,weapon,draft);ammo.system.magicalBonus=9;
+  const result=await service.rollFirearmAttack(actor,weapon,{createMessage:false});
+  assert.equal(result.breakdown.attackBonus,7);assert.equal(result.ammunitionShot.data.system.magicalBonus,2);
+});
+
+test("area damage applies its saved ammunition once and preserves the authored area formula", () => {
+  const weapon=makeFirearmItem(),actor=makeActor([weapon]),service=new CombatAttackService({});
+  const data={type:"consumable",name:"Огненные",system:{},flags:{[MODULE_ID]:{gearId:"боеприпасы-с-огненной-мазью-20"}}};
+  const config={subject:{type:"save",actor,item:weapon,flags:{[MODULE_ID]:{automation:"firearm-automatic-fire"}}},rebreyaAmmunitionShot:{data,count:18},rolls:[{base:true,parts:["4d8"],options:{type:"piercing"}}]};
+  service.applyDnd5eDamageRollConfig(config);assert.deepEqual(config.rolls[0].parts,["4d8"]);assert.deepEqual(config.rolls[1].parts,["1d6"]);
+});
+
+function testReactionCombat(actors, id) {
+  const combatants = actors.map(actor => ({ actor }));
+  return { id, started: true, active: true, combatants,
+    getCombatantsByActor: actor => combatants.filter(entry => entry.actor === actor) };
+}
+
+test("a legacy spent reaction does not limit uses or add a marker outside combat", async t => {
+  const actor = makeActor([]);
+  actor.flags[MODULE_ID].reactionState = { usesMax: 1, usesRemaining: 0, lastRefreshCombatId: "old" };
+  const writes = [];
+  t.mock.method(actor, "setFlag", (...args) => writes.push(args));
+  const markers = [];
+  const service = new CombatAttackService({ midiReactionAdapter: {
+    syncModuleReactionMarker: (_actor, active) => markers.push(active)
+  } });
+  assert.equal(service.canUseReaction(actor).canUse, true);
+  const first = await service.consumeReaction(actor, { reactionType: "interception" });
+  const second = await service.consumeReaction(actor, { reactionType: "interception" });
+  assert.equal(first.consumed, true);
+  assert.equal(second.consumed, true);
+  assert.equal(second.state.usesRemaining, 1);
+  assert.equal(actor.getFlag(MODULE_ID, "reactionState"), undefined);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(markers, [false]);
+});
+
+test("the active GM clears the spent ledger and marker at combat end, keeping another encounter intact", async t => {
+  const actor = makeActor([]);
+  const other = makeActor([], { id: "other" });
+  const gm = { id: "gm", isGM: true, active: true };
+  const ended = testReactionCombat([actor, other], "ended");
+  const continuing = testReactionCombat([other], "continuing");
+  const previousGame = globalThis.game;
+  globalThis.game = { user: gm, users: [gm], combat: ended, combats: [ended] };
+  t.after(() => { globalThis.game = previousGame; });
+  const markers = [];
+  const service = new CombatAttackService({ midiReactionAdapter: {
+    syncModuleReactionMarker: (actor, active) => markers.push([actor.id, active])
+  } });
+  const spend = () => service.consumeReaction(actor, { reactionType: "interception" });
+  const results = await Promise.all([spend(), spend()]);
+  assert.deepEqual(results.map(result => result.consumed), [true, false]);
+  game.combat = continuing;
+  game.combats = [continuing];
+  await service.consumeReaction(other, { reactionType: "interception" });
+  await service.handleReactionCombatEnd(ended);
+  assert.equal(actor.getFlag(MODULE_ID, "reactionState"), undefined);
+  assert.equal(service.getReactionState(actor).usesRemaining, 1);
+  assert.equal(service.getReactionState(other).usesRemaining, 0);
+  assert.deepEqual(markers, [[actor.id, true], [other.id, true], [actor.id, false]]);
+});
+
+test("a new combat starts with a full reaction even before the actor takes a turn", async t => {
+  const actor = makeActor([]);
+  actor.flags[MODULE_ID].reactionState = {
+    lastRefreshCombatId: "old", usesRemaining: 0, reactionSpendKeys: ["reused-key"]
+  };
+  game.combat = testReactionCombat([actor], "new");
+  t.after(() => { delete game.combat; });
+  const service = new CombatAttackService({});
+  assert.equal(service.getReactionState(actor).usesRemaining, 1);
+  const result = await service.consumeReaction(actor, { idempotencyKey: "reused-key" });
+  assert.equal(result.consumed, true);
+  assert.equal(result.replayed, undefined);
+  assert.equal(result.state.usesRemaining, 0);
+  assert.equal(actor.getFlag(MODULE_ID, "reactionState").combatId, "new");
+});
+
+test("concurrent native reaction receipts spend distinct available uses exactly once", async t => {
+  const actor = makeActor([]);
+  game.combat = testReactionCombat([actor], "native");
+  t.after(() => { delete game.combat; });
+  actor.flags[MODULE_ID].reactionState = {usesMax: 2, usesRemaining: 2};
+  const originalSetFlag = actor.setFlag.bind(actor);
+  actor.setFlag = async (...args) => { await Promise.resolve(); return originalSetFlag(...args); };
+  const service = new CombatAttackService({});
+  const results = await Promise.all(['native-a','native-b'].map(idempotencyKey => service.consumeReaction(actor, {idempotencyKey, reactionType: 'midi-native'})));
+  assert.equal(results.every(result => result.consumed), true);
+  assert.equal(service.getReactionState(actor).usesRemaining, 0);
+  const reconnected = new CombatAttackService({});
+  assert.equal((await reconnected.consumeReaction(actor, {idempotencyKey: 'native-a', reactionType: 'midi-native'})).consumed, true);
+  assert.equal(reconnected.getReactionState(actor).usesRemaining, 0);
+});
+
+test("a native MIDI receipt leaves its existing marker and reset policy to MIDI", async t => {
+  const actor = makeActor([]);
+  game.combat = testReactionCombat([actor], "native");
+  t.after(() => { delete game.combat; });
+  const calls = [];
+  const previousCombat = globalThis.Combat;
+  globalThis.Combat = class Combat {};
+  t.after(() => { globalThis.Combat = previousCombat; });
+  const api = { midiReactionAdapter: new MidiReactionAdapter({}, {
+    midiProvider: () => ({ setReactionUsed: (...args) => calls.push(args) })
+  }) };
+  const service = new CombatAttackService(api);
+  await service.consumeReaction(actor, { idempotencyKey: "native", reactionType: "midi-native" });
+  await service.refreshReaction(actor, { round: 1, turn: 1 });
+  assert.deepEqual(calls, []);
+  assert.equal(service.getReactionState(actor).usesRemaining, 1);
+});
+
+test("ordinary turn refresh uses the confirmed combatant while weapon turn work is pending", async t => {
+  const previousCombat = globalThis.Combat;
+  const previousGM = game.user.isGM;
+  globalThis.Combat = class Combat {};
+  game.user.isGM = true;
+  t.after(() => { globalThis.Combat = previousCombat; game.user.isGM = previousGM; });
+
+  const first = makeActor([], { id: "first" });
+  const second = makeActor([], { id: "second" });
+  for (const actor of [first, second]) actor.flags[MODULE_ID].reactionState = { usesMax: 1, usesRemaining: 0 };
+  const turns = [first, second].map(actor => ({ id: actor.id, actor }));
+  const combat = Object.assign(new Combat(), {
+    ...testReactionCombat([first, second], "combat"),
+    id: "combat", round: 1, turn: 0, combatant: turns[0], turns,
+    combatants: new Map(turns.map(entry => [entry.id, entry]))
+  });
+  game.combat = combat;
+  t.after(() => { delete game.combat; });
+  const service = new CombatAttackService({});
+  const weaponUpdate = Promise.withResolvers();
+  service.handleWeaponModTurnChange = () => weaponUpdate.promise;
+
+  const refresh = service.handleCombatTurnChange(combat, { round: 1, turn: 0, combatantId: "first" });
+  Object.assign(combat, { turn: 1, combatant: turns[1] });
+  weaponUpdate.resolve();
+  await refresh;
+
+  assert.equal(service.getReactionState(first).usesRemaining, 1);
+  assert.equal(service.getReactionState(first).lastRefreshTurn, 0);
+  assert.equal(service.getReactionState(second).usesRemaining, 0);
+});
 
 function makeActor(items, {
   id = "actor-a",
@@ -134,6 +575,11 @@ function makeActor(items, {
     async setFlag(scope, key, value) {
       this.flags[scope] ??= {};
       this.flags[scope][key] = value;
+      return this;
+    }
+
+    async unsetFlag(scope, key) {
+      delete this.flags[scope]?.[key];
       return this;
     }
 
@@ -297,6 +743,33 @@ function makeAmmoItem({
   return item;
 }
 
+test("expanded magazine automatic area fire spends base capacity and keeps the extra cartridges",async()=>{
+  const weapon=makeFirearmItem({typeValue:"firearmAdvanced",properties:{lchFirearmReload:true,lchFirearmAutomatic:true,lchFirearmAmmunition:true},
+    values:{reload:"Смена магазина 18",ammunition:"Винтовочный",automaticDamage:"4d8"},ammoState:{current:27,capacity:27,baseCapacity:18,ammunition:"Винтовочный"}});
+  const actor=makeActor([weapon]),result=await new CombatAttackService({}).resolveFirearmAreaFire(actor,weapon,{mode:"automatic",createMessage:false});
+  assert.equal(result.capacity,27);assert.equal(result.ammoSpent,18);assert.equal(result.current,9);
+  assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").baseCapacity,18);
+});
+
+test("ammo reconfiguration plans exact overflow and rifling without mutating native state",async()=>{
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Смена магазина 18",ammunition:"Винтовочный"},
+    ammoState:{current:27,capacity:27,baseCapacity:18,ammunition:"Винтовочный"}}),ammo=makeAmmoItem({quantity:5,subtype:"rebreyaRifle"});
+  const actor=makeActor([weapon,ammo]),service=new CombatAttackService({});
+  ammo.flags[MODULE_ID].gearId="vintovochnyy-patron-10";
+  const captured=captureAmmunition(ammo);Object.assign(weapon.flags[MODULE_ID].firearmAmmoState,{schemaVersion:2,rounds:Array(27).fill(captured.key),sources:{[captured.key]:captured.data}});
+  const before=JSON.stringify({name:weapon.name,flags:weapon.flags,quantity:ammo.system.quantity});
+  const plan=await service.planWeaponAmmoReconfiguration(actor,weapon,{capacity:18,ammunition:"Винтовочный"});
+  assert.equal(plan.returned.quantity,9);assert.equal(plan.after[weapon.id][`flags.${MODULE_ID}.firearmAmmoState`].current,18);
+  assert.equal(plan.after[ammo.id]["system.quantity"],14);assert.equal(plan.creates.length,0);
+  assert.equal(JSON.stringify({name:weapon.name,flags:weapon.flags,quantity:ammo.system.quantity}),before);
+  const swap=await service.planWeaponAmmoReconfiguration(actor,weapon,{capacity:18,ammunition:"Пистолетный"});
+  assert.equal(swap.after[weapon.id][`flags.${MODULE_ID}.firearmAmmoState`].current,0);assert.equal(swap.returned.quantity,27);
+  await assert.rejects(()=>service.planWeaponAmmoReconfiguration(actor,weapon,{capacity:18,ammunition:"Несуществующие патроны"}),e=>e.code==="unknown-ammunition");
+  weapon.flags[MODULE_ID].firearmAmmoState.ammunition="obolochennye-puli-10";ammo.flags[MODULE_ID].gearId="obolochennye-puli-10";
+  const specific=await service.planWeaponAmmoReconfiguration(actor,weapon,{capacity:18,ammunition:"Винтовочный"});
+  assert.equal(specific.after[weapon.id][`flags.${MODULE_ID}.firearmAmmoState`].ammunition,"obolochennye-puli-10");
+});
+
 function makeWeaponItem({
   id = "sword",
   name = "Sword",
@@ -366,6 +839,108 @@ function makeWeaponItem({
   return item;
 }
 
+test("deadly uses current character level or monster challenge plus weapon and racial values", () => {
+  const weapon = makeWeaponItem({ properties: { lchDeadly: true }, lichWeaponPropertyValues: { deadly: 2 } });
+  const source = makeActor([weapon], { id: "deadly-source" });
+  source.type = "character";
+  source.system.details = { level: 5 };
+  source.flags[MODULE_ID].racialAttackTraits = { deadly: 1 };
+  const target = makeActor([], { id: "deadly-target" });
+  target.system.attributes.hp = { value: 8, max: 20 };
+  const oldFromUuid = globalThis.fromUuidSync;
+  globalThis.fromUuidSync = uuid => uuid === target.uuid ? target : null;
+  try {
+    const service = new CombatAttackService({});
+    const hit = id => ({ id, activity: { type: "attack", item: weapon }, damageList: [{ actorUuid: target.uuid, wasHit: true, hpDamage: 1 }] });
+    service.applyMidiRollComplete(hit("deadly-first"));
+    assert.equal(target.system.attributes.hp.value, 0);
+    source.type = "npc"; source.system.details = { cr: 3 };
+    target.system.attributes.hp.value = 6;
+    service.applyMidiRollComplete(hit("deadly-second"));
+    assert.equal(target.system.attributes.hp.value, 0);
+    source.type = "character"; source.system.details = { level: 7 };
+    target.system.attributes.hp.value = 10;
+    service.applyMidiRollComplete(hit("deadly-after-level-up"));
+    assert.equal(target.system.attributes.hp.value, 0);
+    weapon.system.properties = {};
+    target.system.attributes.hp.value = 4;
+    service.applyMidiRollComplete(hit("fixed-only"));
+    assert.equal(target.system.attributes.hp.value, 4);
+  } finally { globalThis.fromUuidSync = oldFromUuid; }
+});
+
+test("deadly executes a foreign synthetic target through MIDI's GM damage hooks only", async () => {
+  const weapon = makeWeaponItem({ lichWeaponPropertyValues: { deadly: 50000 } });
+  const source = makeActor([weapon], { id: "player-character" });
+  const target = makeActor([], { id: "dummy" });
+  const player = { id: "igor", isGM: false };
+  const gm = { id: "gm", isGM: true };
+  const hpPath = "system.attributes.hp.value";
+  target.uuid = "Scene.scene.Token.dummy.Actor.dummy";
+  target.token = { delta: { canUserModify: user => user.isGM } };
+  source.canUserModify = user => user === player;
+  const activity = { type: "attack", item: weapon };
+  const origin = { uuid: "ChatMessage.attack", author: player, getAssociatedActivity: () => activity };
+  const options = { midi: { applyDamage: true, isHit: true, sourceActorUuid: source.uuid, itemCardUuid: origin.uuid }, origin };
+  const hooks = new Map();
+  const previous = { Hooks: globalThis.Hooks, game: globalThis.game, fromUuidSync: globalThis.fromUuidSync };
+  const messageCount = ChatMessage.messages.length;
+  const update = target.update.bind(target);
+  let refusedUpdates = 0;
+  target.update = async patch => {
+    if (!target.token.delta.canUserModify(game.user)) {
+      refusedUpdates++;
+      throw new Error("User lacks permission to update ActorDelta");
+    }
+    return update(patch);
+  };
+
+  Object.assign(globalThis, {
+    Hooks: { on: (name, handler) => hooks.set(name, handler) },
+    game: { user: gm },
+    fromUuidSync: uuid => uuid === target.uuid ? target : null
+  });
+  try {
+    registerCombatHooks({ combatAttackService: new CombatAttackService({}) });
+    const apply = async (damageOptions, newHp, { applyDamage = true } = {}) => {
+      target.system.attributes.hp = { value: 20, max: 20 };
+      const updates = { [hpPath]: newHp };
+      hooks.get("dnd5e.preApplyDamage")?.(target, 1, updates, damageOptions);
+      if (!applyDamage) return;
+      await target.update(updates);
+      hooks.get("dnd5e.applyDamage")(target, 1, damageOptions);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    await apply({ ...options, midi: { ...options.midi, isHit: false } }, 19);
+    assert.equal(target.system.attributes.hp.value, 19);
+    await apply(options, 20);
+    assert.equal(target.system.attributes.hp.value, 20);
+    await apply({ ...options, origin: { ...origin, author: { id: "other" } } }, 19);
+    assert.equal(target.system.attributes.hp.value, 19);
+    await apply(options, 19, { applyDamage: false });
+    assert.equal(target.system.attributes.hp.value, 20);
+
+    game.user = player;
+    const complete = hooks.get("midi-qol.RollComplete");
+    const hit = id => ({ id, activity, damageList: [{ actorUuid: target.uuid, wasHit: true, hpDamage: 1 }] });
+    complete(hit("player-before-gm"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(refusedUpdates, 0);
+
+    game.user = gm;
+    await apply(options, 19);
+    game.user = player;
+    complete(hit("player-after-gm"));
+    assert.equal(target.system.attributes.hp.value, 0);
+    assert.equal(target.updateCalls.filter(patch => patch[hpPath] === 0).length, 1);
+    assert.equal(ChatMessage.messages.length, messageCount + 1);
+    assert.match(ChatMessage.messages.at(-1).content, /Смертельное 50000/u);
+  } finally {
+    Object.assign(globalThis, previous);
+    ChatMessage.messages.length = messageCount;
+  }
+});
+
 function addRepeatingShotEffect(item, { disabled = false, suppressed = false } = {}) {
   const effect = {
     name: "Повторный выстрел",
@@ -383,6 +958,105 @@ function addRepeatingShotEffect(item, { disabled = false, suppressed = false } =
   };
   return item;
 }
+
+test("oversized native and MIDI attacks use improvised proficiency and base damage without mutating the Item", () => {
+  for (const midi of [false, true]) {
+    const weapon = makeWeaponItem();
+    weapon.flags[MODULE_ID].equipmentSize = { version: 1, size: "lg" };
+    weapon.system.damage = { base: { number: 2, denomination: 6, bonus: "3", custom: { enabled: false, formula: "" } } };
+    const actor = makeActor([weapon]); weapon.actor = actor;
+    const before = structuredClone({ system: weapon.system, flags: weapon.flags });
+    const activity = { id: "size-attack", type: "attack", actor, item: weapon, attack: { type: { value: "melee" } } };
+    const service = new CombatAttackService({});
+    const attack = { subject: activity, rolls: [{ parts: ["@mod", "@prof"], data: { mod: 1, prof: 2 } }],
+      ...(midi ? { workflow: {}, midiOptions: {} } : {}) };
+    const message = { data: { flavor: "Исходная подпись" } };
+    assert.equal(service.applyDnd5eAttackRollConfig(attack, {}, message), true);
+    assert.equal(attack.rolls[0].data.prof, 0);
+    assert.match(message.data.flavor, /Импровизированное оружие/u);
+    const damage = { subject: activity, rolls: [
+      { base: true, parts: ["2d6+1d4+3", "@mod", "+2"], data: {} },
+      { parts: ["1d6"], data: {} }
+    ], ...(midi ? { workflow: {}, midiOptions: {} } : {}) };
+    assert.equal(service.applyDnd5eDamageRollConfig(damage, {}, {}), true);
+    assert.deepEqual(damage.rolls[0].parts, ["1d4+1d4+3", "@mod", "+2"]);
+    assert.deepEqual(damage.rolls[1].parts, ["1d6"]);
+    const reordered = { subject: activity, rolls: [{ base: true, parts: ["@mod", "+2", "2d6", "@bonus"], data: {} }] };
+    service.applyDnd5eDamageRollConfig(reordered, {}, {});
+    assert.deepEqual(reordered.rolls[0].parts, ["@mod", "+2", "1d4", "@bonus"]);
+    assert.deepEqual({ system: weapon.system, flags: weapon.flags }, before);
+    assert.equal(weapon.updateCalls.length, 0);
+    actor.system.traits.size = "lg";
+    const normal = { subject: activity, rolls: [{ base: true, parts: ["2d6", "@mod"], data: {} }] };
+    service.applyDnd5eDamageRollConfig(normal, {}, {});
+    assert.deepEqual(normal.rolls[0].parts, ["2d6", "@mod"]);
+  }
+});
+
+test("native attack dialog rebuild retains improvised proficiency and Tavern Brawler grants its own training", () => {
+  const weapon = makeWeaponItem();
+  weapon.flags[MODULE_ID].equipmentSize = { version: 1, size: "lg" };
+  const actor = makeActor([weapon]); weapon.actor = actor;
+  const activity = { id: "size-dialog", type: "attack", actor, item: weapon, attack: { type: { value: "melee" } } };
+  const service = new CombatAttackService({}), config = { subject: activity, rolls: [{ parts: [], data: {} }] };
+  const dialog = { options: { buildConfig(_process, roll) { roll.parts = ["@mod", "@prof"]; roll.data = { mod: 1, prof: 2 }; } } };
+  service.applyDnd5eAttackRollConfig(config, dialog, {});
+  const rebuilt = { parts: [], data: {} };
+  dialog.options.buildConfig(config, rebuilt);
+  assert.equal(rebuilt.data.prof, 0);
+  actor.flags.dnd5e = { tavernBrawlerFeat: true };
+  const trained = { subject: activity, rolls: [{ parts: ["@mod", "@prof"], data: { prof: 2 } }] };
+  service.applyDnd5eAttackRollConfig(trained, {}, {});
+  assert.equal(trained.rolls[0].data.prof, 2);
+  const native = { subject: activity, rolls: [{ parts: [], data: {} }] };
+  const nativeDialog = { options: { buildConfig(_process, roll) {
+    roll.parts = [...roll.parts, "@mod", "@prof"];
+    roll.data = { prof: 2, ...roll.data };
+  } } };
+  service.applyDnd5eAttackRollConfig(native, nativeDialog, {});
+  nativeDialog.options.buildConfig(native, native.rolls[0]);
+  assert.equal(native.rolls[0].parts.filter(part => part === "@prof").length, 1);
+});
+
+test("improvised damage replaces a dynamic primary reference while keeping authored riders", () => {
+  const weapon = makeWeaponItem();
+  weapon.flags[MODULE_ID].equipmentSize = { version: 1, size: "lg" };
+  weapon.system.damage = { base: { custom: { enabled: true, formula: "@scale.weapon+1d6+3" } } };
+  const actor = makeActor([weapon]); weapon.actor = actor;
+  const config = { subject: { type: "attack", actor, item: weapon, attack: { type: { value: "melee" } } },
+    rolls: [{ base: true, parts: ["@scale.weapon+1d6+3", "@mod"], data: {} }] };
+  new CombatAttackService({}).applyDnd5eDamageRollConfig(config, {}, {});
+  assert.deepEqual(config.rolls[0].parts, ["1d4+1d6+3", "@mod"]);
+  assert.equal(weapon.system.damage.base.custom.formula, "@scale.weapon+1d6+3");
+});
+
+test("improvised custom damage keeps leading flat and ability modifiers while replacing its main die", () => {
+  for (const formula of ["3+1d8", "@abilities.str.mod+1d8"]) {
+    const weapon = makeWeaponItem();
+    weapon.flags[MODULE_ID].equipmentSize = { version: 1, size: "lg" };
+    const actor = makeActor([weapon]);
+    weapon.system.damage = { base: { custom: { enabled: true, formula } } };
+    const service = new CombatAttackService({});
+    const config = { subject: { type: "attack", item: weapon, actor, attack: { type: { value: "melee" } } }, rolls: [{ base: true, parts: [formula, "@mod"], data: {} }] };
+    service.applyDnd5eDamageRollConfig(config, {}, {});
+    assert.equal(config.rolls[0].parts[0], formula.replace("1d8", "1d4"));
+    assert.equal(weapon.system.damage.base.custom.formula, formula);
+  }
+});
+
+test("module attack API also treats oversized weapons as untrained while preserving explicit overrides", async () => {
+  const weapon = makeWeaponItem();
+  weapon.flags[MODULE_ID].equipmentSize = { version: 1, size: "lg" };
+  const actor = makeActor([weapon]); weapon.actor = actor;
+  const service = new CombatAttackService({});
+  const result = await service.rollWeaponAttack(actor, weapon, { createMessage: false });
+  assert.equal(result.breakdown.proficiencyBonus, 0);
+  actor.flags.dnd5e = { tavernBrawlerFeat: true };
+  const trained = await service.rollWeaponAttack(actor, weapon, { createMessage: false });
+  assert.equal(trained.breakdown.proficiencyBonus, 2);
+  const explicit = await service.rollWeaponAttack(actor, weapon, { createMessage: false, includeProficiency: false });
+  assert.equal(explicit.breakdown.proficiencyBonus, 0);
+});
 
 test("weapon attack activities automatically take an unused item in the left hand", async () => {
   const warnings = [];
@@ -461,7 +1135,8 @@ test("weapon attack activities mark auto-held items before activity use continue
 
 test("Runic Juggernaut reach comes only from its active Huge form and only affects melee", () => {
   const weapon = makeWeaponItem({ heldHands: ["left"] });
-  const actor = makeActor([weapon]);
+  const juggernaut = { id: "juggernaut", type: "feat", name: "Рунический Джаггернаут" };
+  const actor = makeActor([weapon, juggernaut]);
   actor.system.traits.size = "huge";
   actor.effects = [{
     id: "giant-form",
@@ -573,7 +1248,8 @@ test("size, Lich weapon, racial, and Rune Knight reach bonuses stack independent
     properties: ["lchReach"],
     lichWeaponPropertyValues: { reachBonus: 5 }
   });
-  const actor = makeActor([weapon], {
+  const juggernaut = { id: "juggernaut", type: "feat", name: "Рунический Джаггернаут" };
+  const actor = makeActor([weapon, juggernaut], {
     size: "huge",
     racialReachBonusFeet: 5,
     effects: [{
@@ -2037,8 +2713,8 @@ test("firearm actor repair removes jam maintenance activities from weapons witho
 
   assert.equal(result.updated, 1);
   assert.equal(result.removed, 2);
-  assert.equal(result.upgraded, 1);
-  assert.deepEqual(Object.keys(weapon.system.activities).sort(), ["automatic-fire", "shot"]);
+  assert.equal(result.upgraded, 2);
+  assert.deepEqual(Object.keys(weapon.system.activities).sort(), ["automatic-fire", "lchUnloadGun0001", "shot"]);
   const repairedAutomaticFire = weapon.updateCalls.at(-1)["system.activities"][automaticFireActivity._id];
   assert.equal(repairedAutomaticFire.type, "save");
   assert.equal(repairedAutomaticFire.target.template.type, "cone");
@@ -2156,6 +2832,167 @@ test("firearm item repair removes stale jam maintenance activities from item she
   assert.deepEqual(weapon.updateCalls.at(-1), {
     "system.activities": {}
   });
+});
+
+test("saving firearm sheet proficiency and properties preserves authored attack damage without adding the prepared base", async () => {
+  const base = { number: 2, denomination: 8, bonus: "", types: ["piercing"] };
+  const extra = { ...base, bonus: "+1", types: ["fire"] };
+  const service = new CombatAttackService({});
+
+  for (const authoredParts of [[], [base], [extra]]) {
+    const weapon = makeFirearmItem({
+      name: "Мушкет",
+      properties: { lchFirearmMisfire: true, lchFirearmReload: true },
+      values: { misfire: 2, reload: "Перезарядка 1", ammunition: "Мушкетные" }
+    });
+    weapon.system.proficient = 1;
+    let source = { _id: "shot", type: "attack", name: "Выстрел", damage: { includeBase: true, parts: authoredParts } };
+
+    for (let save = 0; save < 2; save++) {
+      weapon.system.activities = {
+        shot: {
+          ...source,
+          toObject(useSource = true) {
+            const data = structuredClone(source);
+            if (!useSource) data.damage.parts.unshift(structuredClone(base));
+            return data;
+          }
+        }
+      };
+      const result = await service.synchronizeFirearmPropertyState(weapon, {
+        system: { proficient: 1, properties: ["lchFirearmMisfire", "lchFirearmReload"] }
+      });
+      assert.equal(result.updated, true);
+      source = weapon.updateCalls.at(-1)["system.activities"].shot;
+      assert.equal(source.damage.includeBase, true);
+      assert.deepEqual(source.damage.parts, authoredParts);
+      assert.equal(weapon.system.proficient, 1);
+    }
+  }
+});
+
+test("firearm activity repair preserves source damage when removing stale maintenance", async () => {
+  const base = { number: 2, denomination: 8, bonus: "", types: ["piercing"] };
+  const source = { _id: "shot", type: "attack", name: "Выстрел", damage: { includeBase: true, parts: [base] } };
+  const weapon = makeFirearmItem({ properties: {}, values: {} });
+  weapon.system.activities = {
+    shot: {
+      ...source,
+      toObject(useSource = true) {
+        const data = structuredClone(source);
+        if (!useSource) data.damage.parts.unshift(structuredClone(base));
+        return data;
+      }
+    },
+    lchClearBreech01: { _id: "lchClearBreech01", type: "utility" }
+  };
+
+  const result = await new CombatAttackService({}).repairFirearmActivities(weapon);
+
+  assert.equal(result.updated, 1);
+  assert.equal(result.removed, 1);
+  assert.deepEqual(weapon.updateCalls.at(-1)["system.activities"].shot, source);
+});
+
+test("changing only firearm proficiency does not rewrite activities", async () => {
+  const weapon = makeFirearmItem();
+  weapon.system.activities = { shot: { _id: "shot", type: "attack", damage: { includeBase: true, parts: [] } } };
+  const result = await new CombatAttackService({}).synchronizeFirearmPropertyState(weapon, { system: { proficient: 1 } });
+  assert.deepEqual(result, { updated: false });
+  assert.equal(weapon.updateCalls.length, 0);
+});
+
+test("reordering unchanged firearm properties while setting proficiency preserves magazine, misfire, and jam", async () => {
+  const original = ["lchFirearmWaterVulnerability", "two", "lchFirearmMisfire", "lchFirearmReload"];
+  const weapon = makeFirearmItem({
+    name: "Мушкет (1/1) (клин)",
+    properties: new Set(original),
+    values: { misfire: 2, reload: "Перезарядка 1", ammunition: "Мушкетные" },
+    ammoState: { current: 1, capacity: 1, ammunition: "Мушкетные" },
+    jammed: { value: true }
+  });
+  weapon._source = { system: { properties: original } };
+  weapon.flags[MODULE_ID].firearmBaseMisfire = 2;
+  weapon.flags[MODULE_ID].firearmMisfire = 5;
+  const flags = structuredClone(weapon.flags);
+  const changed = { system: { proficient: 1, properties: ["two", "lchFirearmMisfire", "lchFirearmReload", "lchFirearmWaterVulnerability"] } };
+  const service = new CombatAttackService({});
+
+  service.omitUnchangedFirearmPropertyOrder(weapon, changed);
+  assert.deepEqual(changed, { system: { proficient: 1 } });
+  assert.deepEqual(await service.synchronizeFirearmPropertyState(weapon, changed), { updated: false });
+  assert.equal(weapon.name, "Мушкет (1/1) (клин)");
+  assert.deepEqual(weapon.flags, flags);
+  assert.equal(weapon.updateCalls.length, 0);
+});
+
+test("firearm property order normalization leaves actual changes and unsupported data intact", () => {
+  const service = new CombatAttackService({});
+  const weapon = makeFirearmItem();
+  weapon._source = { system: { properties: ["two", "lchFirearmMisfire", "lchFirearmReload"] } };
+  for (const properties of [["two", "lchFirearmMisfire"], ["two", "lchFirearmMisfire", "lchFirearmReload", "lgt"], ["two", "two", "lchFirearmMisfire"], { lchFirearmReload: false }]) {
+    const changed = { system: { properties: structuredClone(properties) } };
+    service.omitUnchangedFirearmPropertyOrder(weapon, changed);
+    assert.deepEqual(changed.system.properties, properties);
+  }
+  const unknownSource = makeFirearmItem();
+  const changed = { system: { properties: ["lchFirearmMisfire"] } };
+  service.omitUnchangedFirearmPropertyOrder(unknownSource, changed);
+  assert.deepEqual(changed.system.properties, ["lchFirearmMisfire"]);
+});
+
+test("dnd5e advancement preserves existing firearm properties and state", async t => {
+  const previousHooks = globalThis.Hooks;
+  const previousGame = globalThis.game;
+  const hooks = new Map();
+  globalThis.Hooks = { on(name, listener) { hooks.set(name, listener); } };
+  globalThis.game = {};
+  const properties = ["two", "lchFirearmMisfire", "lchFirearmReload"];
+  const weapon = makeFirearmItem({
+    name: "Мушкет (1/1) (клин)",
+    properties: new Set(properties),
+    values: { misfire: 2, reload: "Перезарядка 1", ammunition: "Мушкетные" },
+    ammoState: { current: 1, capacity: 1, ammunition: "Мушкетные" },
+    jammed: { value: true, threshold: 5, rollTotal: 3 }
+  });
+  weapon._source = { system: { properties } };
+  weapon.flags[MODULE_ID].firearmBaseMisfire = 2;
+  weapon.flags[MODULE_ID].firearmMisfire = 5;
+  const options = { recursive: false, diff: false, isAdvancement: true };
+  try {
+    registerCombatHooks({ combatAttackService: new CombatAttackService({}) });
+    await t.test("preUpdateItem retains the full property list", () => {
+      const changes = { system: { properties: [...properties], proficient: 1 } };
+      hooks.get("preUpdateItem")(weapon, changes, { recursive: false });
+      assert.deepEqual(changes.system, { properties, proficient: 1 });
+    });
+    await t.test("preUpdateItem sends the existing sync guard to other clients", () => {
+      const operation = { ...options, [MODULE_ID]: { existing: true } };
+      hooks.get("preUpdateItem")(weapon, { system: { properties: [...properties] } }, operation);
+      assert.deepEqual(operation[MODULE_ID], { existing: true, firearmPropertySync: true });
+    });
+    await t.test("updateItem preserves the charged, jammed firearm", async () => {
+      const flags = structuredClone(weapon.flags);
+      hooks.get("updateItem")(weapon, { system: { properties: [...properties] } }, options);
+      await Promise.resolve();
+      assert.deepEqual(weapon.flags, flags);
+      assert.equal(weapon.name, "Мушкет (1/1) (клин)");
+      assert.equal(weapon.updateCalls.length, 0);
+    });
+    await t.test("updateItem synchronizes property edits in other full replacements", async () => {
+      const editedWeapon = makeFirearmItem({
+        properties: new Set(["two"]),
+        ammoState: { current: 1, capacity: 1, ammunition: "Мушкетные" }
+      });
+      hooks.get("updateItem")(editedWeapon, { system: { properties: ["two"] } }, { recursive: false });
+      await Promise.resolve();
+      assert.equal(editedWeapon.getFlag(MODULE_ID, "firearmAmmoState"), undefined);
+      assert.equal(editedWeapon.updateCalls.length, 1);
+    });
+  } finally {
+    globalThis.Hooks = previousHooks;
+    globalThis.game = previousGame;
+  }
 });
 
 test("removing Misfire clears its values, runtime state, suffix, and maintenance activities", async () => {
@@ -2396,6 +3233,21 @@ test("completed firearm attack spends ammunition and resolves its misfire after 
   assert.equal(weapon.name, "Пистолет (0/1) (клин)");
   assert.equal(TestRoll.messages.length, 1);
   assert.match(TestRoll.messages[0].messageData.flavor, /Осечка/u);
+});
+
+test("confirmed firearm attacks start weapon tuning while aborted rolls leave it waiting",async()=>{
+  const priorTime=game.time;game.time={worldTime:100};
+  try{
+    const weapon=makeFirearmItem({name:"Musket"}),actor=makeActor([weapon]);
+    const effect={flags:{[MODULE_ID]:{firearmTuning:{startedAt:null}}},update:async patch=>{effect.flags[MODULE_ID].firearmTuning=patch[`flags.${MODULE_ID}.firearmTuning`];}};
+    weapon.effects={contents:[effect]};
+    const activity={id:"attack",type:"attack",item:weapon,actor},config={subject:activity,rolls:[{parts:[],options:{}}]},service=new CombatAttackService({});
+    service.applyDnd5eAttackRollConfig(config,{},{});
+    assert.ok(config.rolls[0].parts.includes("1"));assert.equal(effect.flags[MODULE_ID].firearmTuning.startedAt,null);
+    service.applyDnd5ePostAttackRoll([], {subject:activity});assert.equal(effect.flags[MODULE_ID].firearmTuning.startedAt,null);
+    service.applyDnd5ePostAttackRoll([{total:15}], {subject:activity});
+    await Promise.resolve();assert.equal(effect.flags[MODULE_ID].firearmTuning.startedAt,100);
+  }finally{game.time=priorTime;}
 });
 
 test("firearm jams persist the base threshold, jam state and name through one Item write", () => {
@@ -2663,7 +3515,216 @@ test("disabled Repeating Shot restores ordinary typed ammunition handling", () =
   assert.equal(config.ammunition, bolts.id);
   assert.equal(config.rolls[0].ammunition, bolts.id);
   assert.equal(config.rolls[0].options.ammunition, bolts.id);
-  assert.deepEqual(dialog.options.ammunitionOptions.map((option) => option.value), [bolts.id]);
+  assert.deepEqual(dialog.options.ammunitionOptions.map((option) => option.value), ["", bolts.id]);
+});
+
+for(const natural of [19,20])test(`a firearm jam forces the originating MIDI shot to miss before damage (natural=${natural})`,async()=>{
+  const previous=globalThis.MidiQOL;TestRoll.queuedTotals=[1];TestRoll.messages=[];ChatMessage.messages=[];
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true,lchFirearmMisfire:true},values:{reload:"Перезарядка 1",misfire:4},ammoState:{current:1,capacity:1}}),actor=makeActor([weapon]);
+  const activity={id:"attack",uuid:actor.uuid+".Item."+weapon.id+".Activity.attack",type:"attack",actor,item:weapon,attack:{type:{value:"firearm"}}};
+  const card={uuid:"ChatMessage.firearm",content:"<div>attack</div>",updates:[],update(patch){this.updates.push(patch);if(patch.content)this.content=patch.content;return this;}};
+  const target={id:"target"},workflow={id:card.uuid,actor,activity,chatCard:card,targets:new Set([target]),hitTargets:new Set([target]),hitTargetsEC:new Set([target]),isFumble:false,isCritical:natural===20,displayAttackRoll:async()=>{},hitDisplayData:{target:{hitResult:"hit",hitString:"Hit",hitSymbol:"fa-check"}}};
+  globalThis.MidiQOL={Workflow:{getWorkflow:id=>id===workflow.id?workflow:null}};
+  const service=new CombatAttackService({}),config={subject:activity,workflow,rolls:[{options:{criticalSuccess:20,criticalFailure:1}}]};
+  try{
+    service.applyDnd5eAttackRollConfig(config,{},{});
+    assert.equal(config.rolls[0].options.rebreyaFirearmWorkflowId,workflow.id);
+    const roll={total:natural,options:config.rolls[0].options,d20:{options:{criticalSuccess:20,criticalFailure:1}},isCritical:natural===20,isFumble:false};workflow.attackRoll=roll;
+    service.applyDnd5ePostAttackRoll([roll],{subject:activity});
+    assert.equal(ChatMessage.messages.length+TestRoll.messages.length,0,"MIDI status belongs in its actual attack card");
+    assert.match(card.content,/заклинено/u);
+    await service.applyMidiFirearmMisfire(workflow);
+    assert.equal(workflow.isFumble,true);assert.equal(workflow.isCritical,false);assert.equal(roll.total,natural);
+    assert.equal(roll.d20.options.criticalFailure,20);assert.equal(roll.d20.options.criticalSuccess,21);
+    await service.applyMidiFirearmMisfire(workflow,{afterHits:true});
+    assert.equal(workflow.hitTargets.size,0);assert.equal(workflow.hitTargetsEC.size,0);assert.equal(workflow.hitDisplayData.target.hitResult,"miss");
+    assert.equal(service.canRollFirearmDamage(workflow),false);assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").current,0);
+  }finally{globalThis.MidiQOL=previous;}
+});
+
+test("firearm damage guard leaves unrelated successful workflows alone",()=>{
+  assert.equal(new CombatAttackService({}).canRollFirearmDamage({attackRoll:{options:{}}}),true);
+});
+
+test("per-shot snapshots replace stale fields under native recursive JSON flag updates",async()=>{
+  const merge=(a,b)=>{const out=structuredClone(a??{});for(const[k,v]of Object.entries(b)){out[k]=v&&typeof v==='object'&&!Array.isArray(v)?merge(out[k],v):v;}return out;};
+  const path=`flags.${MODULE_ID}.firearmMisfire`,card={flags:{[MODULE_ID]:{keep:'authored',firearmMisfire:{stalePrevious:true,midiOriginal:{critical:{natural:false,forced:false,suppressed:false,override:false}}}}},async update(patch){
+    this.patch=patch;
+    for(const[k,v]of Object.entries(patch)){
+      if(k===`flags.${MODULE_ID}.-=firearmMisfire`)delete this.flags[MODULE_ID].firearmMisfire;
+      else if(k===path)this.flags[MODULE_ID].firearmMisfire=merge(this.flags[MODULE_ID].firearmMisfire,JSON.parse(JSON.stringify(v)));
+      else if(k===`flags.${MODULE_ID}.==firearmMisfire`)this.flags[MODULE_ID].firearmMisfire=JSON.parse(JSON.stringify(v));
+    }
+  }};
+  const state={actorUuid:"Actor.original",weaponId:"original",jammedAt:"shot",jammed:true,cancelled:false,rollOptions:{criticalSuccess:20,criticalFailure:1},dieOptions:{criticalSuccess:20,criticalFailure:1}},workflow={chatCard:card,rebreyaFirearmMisfire:state,attackRoll:{options:{},d20:{options:{}}},isCritical:true,isFumble:false,
+    attackRollModifierTracker:{critical:{get:{natural:true,forced:false,suppressed:false,override:undefined}},fumble:{get:{natural:false,forced:false,suppressed:false,override:undefined}}}};
+  await new CombatAttackService({}).applyMidiFirearmMisfire(workflow);
+  const saved=card.flags[MODULE_ID].firearmMisfire;
+  assert.ok(card.patch[`flags.${MODULE_ID}.==firearmMisfire`],"use native forced replacement rather than deleting and writing the same key");
+  assert.equal(saved.actorUuid,"Actor.original");assert.equal(saved.weaponId,"original");assert.equal(saved.jammed,true);
+  assert.equal(saved.stalePrevious,undefined);assert.equal(saved.midiOriginal.critical.override,undefined);assert.equal(saved.midiOriginal.critical.natural,true);assert.equal(card.flags[MODULE_ID].keep,'authored');
+});
+
+test("initialization binds actions to chat cards that were rendered before actors were ready",async()=>{
+  const previous={document:globalThis.document,messages:game.messages},root={dataset:{messageId:"old-card"}},message={id:"old-card"};
+  globalThis.document={querySelectorAll:()=>[root]};game.messages=new Map([[message.id,message]]);
+  const calls=[],service=new CombatAttackService({});service.renderFirearmChatActions=(m,r)=>calls.push([m,r]);
+  try{await service.initialize();assert.deepEqual(calls,[[message,root]]);}
+  finally{globalThis.document=previous.document;game.messages=previous.messages;}
+});
+
+for(const [natural,existingDamage,restored] of [[1,false],[19,false],[20,false],[19,true],[19,false,true]])test(`cancelling a shot misfire restores its original attack without spending again (natural=${natural}, existingDamage=${existingDamage}, restored=${Boolean(restored)})`,async()=>{
+  const previous={midi:globalThis.MidiQOL,fromUuidSync:globalThis.fromUuidSync};TestRoll.queuedTotals=[1];
+  const weapon=makeFirearmItem({name:"Аркебуза",properties:{lchFirearmReload:true,lchFirearmMisfire:true},values:{reload:"Перезарядка 1",misfire:4},ammoState:{current:1,capacity:1}}),actor=makeActor([weapon]);actor.isOwner=true;
+  const activity={uuid:actor.uuid+".Item."+weapon.id+".Activity.attack",type:"attack",actor,item:weapon,attack:{type:{value:"firearm"}}};
+  const card={uuid:"ChatMessage.cancel",author:{id:game.user.id},content:"<div>attack</div>",flags:{},snapshotUpdates:[],getFlag(s,k){return this.flags[s]?.[k];},async update(patch){if(Object.hasOwn(patch,`flags.${MODULE_ID}.==firearmMisfire`))this.snapshotUpdates.push(patch);for(const [k,v] of Object.entries(patch))foundry.utils.setProperty(this,k,v);return this;}};
+  const target={id:"target"},workflow={id:card.uuid,actor,activity,chatCard:card,isFumble:natural===1,isCritical:natural===20,hitTargets:new Set(),hitTargetsEC:new Set(),targets:new Set([target]),shouldRollDamage:true,
+    async checkHits(){this.hitTargets=new Set(natural>=15?[target]:[]);},async displayAttackRoll(){},async displayHits(){},async callMidiHooks(){},
+    damageRolls:existingDamage?[{total:12}]:[],postAttackRollState(){},WorkflowState_ConfirmRoll(){},async performState(stage,options){this.resumed=(this.resumed??0)+1;this.resumeStage=stage;this.resumeOptions=options;}};
+  globalThis.MidiQOL={Workflow:{getWorkflow:id=>id===workflow.id?workflow:null}};globalThis.fromUuidSync=id=>id===actor.uuid?actor:null;
+  const service=new CombatAttackService({}),config={subject:activity,workflow,rolls:[{options:{criticalFailure:1,criticalSuccess:20}}]};
+  try{
+    service.applyDnd5eAttackRollConfig(config,{},{});const roll={total:natural,options:config.rolls[0].options,d20:{options:{criticalFailure:1,criticalSuccess:20}},isFumble:natural===1,isCritical:natural===20};workflow.attackRoll=roll;
+    service.applyDnd5ePostAttackRoll([roll],{subject:activity});await service.applyMidiFirearmMisfire(workflow);await new Promise(resolve=>setImmediate(resolve));
+    if(restored){
+      // MIDI lazily loads persisted isFumble on its first getter call. This must
+      // happen before restoring the pre-misfire tracker state.
+      let loaded=false,fumble=true,critical=false;
+      Object.defineProperty(workflow,'isFumble',{get(){if(!loaded){fumble=true;loaded=true;}return fumble;},set(v){fumble=v;loaded=true;}});
+      Object.defineProperty(workflow,'isCritical',{get(){return critical;},set(v){critical=v;}});
+      workflow.attackRollModifierTracker={critical:{restore(s){critical=s.natural;}},fumble:{restore(s){fumble=s.natural;}}};
+      const saved=card.getFlag(MODULE_ID,'firearmMisfire');saved.midiOriginal.critical={natural:false};saved.midiOriginal.fumble={natural:false};workflow.persistFields=()=>{};
+    }
+    const before=weapon.getFlag(MODULE_ID,"firearmAmmoState").current;
+    const result=await service.cancelFirearmMisfire(card);
+    assert.equal(result.success,true);assert.equal(weapon.getFlag(MODULE_ID,"firearmJammed"),undefined);
+    assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").current,before);assert.equal(weapon.getFlag(MODULE_ID,"firearmMisfire"),undefined);
+    assert.equal(roll.total,natural);assert.equal(roll.d20.options.criticalFailure,1);assert.equal(roll.d20.options.criticalSuccess,20);
+    assert.equal(workflow.isFumble,natural===1);assert.equal(workflow.isCritical,natural===20);assert.equal(workflow.hitTargets.size,natural>=15?1:0);
+    assert.equal(card.getFlag(MODULE_ID,"firearmMisfire").cancelled,true);assert.match(card.content,/осечка отменена/u);
+    assert.equal(card.snapshotUpdates.length,3,"sync, preCheck and cancel must all use native forced replacement");
+    assert.equal(service.canRollFirearmDamage(workflow),true);
+    if(existingDamage){assert.equal(workflow.resumeStage,workflow.WorkflowState_ConfirmRoll);assert.equal(workflow.resumeOptions.damageRoll,workflow.damageRolls[0]);}
+    const resumed=workflow.resumed;await service.cancelFirearmMisfire(card);assert.equal(workflow.resumed,resumed);
+  }finally{globalThis.MidiQOL=previous.midi;globalThis.fromUuidSync=previous.fromUuidSync;}
+});
+
+test("cancellation does not remove a later weapon jam or increase its misfire threshold",async()=>{
+  const previous=globalThis.fromUuidSync;
+  const weapon=makeFirearmItem({name:"Аркебуза (клин)",jammed:{value:true,jammedAt:"later"},ammoState:{current:0,capacity:1}}),actor=makeActor([weapon]);actor.isOwner=true;weapon.flags[MODULE_ID].firearmMisfire=8;
+  const state={actorUuid:actor.uuid,weaponId:weapon.id,jammed:true,cancelled:false,jammedAt:"earlier"};
+  const message={author:{id:game.user.id},flags:{[MODULE_ID]:{firearmMisfire:state,firearmChatNotes:["Осечка 4, d20 = 2 (заклинено)"]}},content:"<div>attack</div>",getFlag(s,k){return this.flags[s]?.[k];},async update(patch){for(const [k,v] of Object.entries(patch))foundry.utils.setProperty(this,k,v);}};
+  globalThis.fromUuidSync=()=>actor;
+  try{await new CombatAttackService({}).cancelFirearmMisfire(message);assert.equal(weapon.getFlag(MODULE_ID,"firearmJammed").jammedAt,"later");assert.equal(weapon.getFlag(MODULE_ID,"firearmMisfire"),8);assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").current,0);}
+  finally{globalThis.fromUuidSync=previous;}
+});
+
+test("cancellation requires the attack author or GM and native actor/message rights",async()=>{
+  const previous={fromUuidSync:globalThis.fromUuidSync,isGM:game.user.isGM};
+  const weapon=makeFirearmItem({jammed:{value:true,jammedAt:"original"}}),actor=makeActor([weapon]);actor.isOwner=true;
+  const state={actorUuid:actor.uuid,weaponId:weapon.id,jammed:true,cancelled:false,jammedAt:"original"},message={author:{id:"other"},flags:{[MODULE_ID]:{firearmMisfire:state}},canUserModify:()=>true};
+  globalThis.fromUuidSync=()=>actor;game.user.isGM=false;const service=new CombatAttackService({});
+  try{
+    await assert.rejects(service.cancelFirearmMisfire(message),/Нет прав/u);
+    message.author.id=game.user.id;actor.isOwner=false;await assert.rejects(service.cancelFirearmMisfire(message),/Нет прав/u);
+    actor.isOwner=true;message.canUserModify=()=>false;await assert.rejects(service.cancelFirearmMisfire(message),/Нет прав/u);
+    assert.equal(state.cancelled,false);assert.equal(weapon.getFlag(MODULE_ID,"firearmJammed").jammedAt,"original");
+  }finally{globalThis.fromUuidSync=previous.fromUuidSync;game.user.isGM=previous.isGM;}
+});
+
+test("an older fallback cannot cancel a newer successful shot in the reused MIDI card",async()=>{
+  const previous={fromUuidSync:globalThis.fromUuidSync,midi:globalThis.MidiQOL};
+  const weapon=makeFirearmItem(),actor=makeActor([weapon]);actor.isOwner=true;
+  const old={actorUuid:actor.uuid,weaponId:weapon.id,jammed:true,cancelled:false,jammedAt:"old",workflowId:"ChatMessage.reused"};
+  const source={author:{id:game.user.id},flags:{[MODULE_ID]:{firearmMisfire:old}},async update(){throw Error("Unexpected write to stale card");}};
+  globalThis.fromUuidSync=()=>actor;globalThis.MidiQOL={Workflow:{getWorkflow:()=>({attackRoll:{},chatCard:{getFlag:()=>({...old,jammed:false,jammedAt:null})}})}};
+  try{await assert.rejects(new CombatAttackService({}).cancelFirearmMisfire(source),/другой выстрел/u);}
+  finally{globalThis.fromUuidSync=previous.fromUuidSync;globalThis.MidiQOL=previous.midi;}
+});
+
+test("misfire chat action opens once for its author or GM and is hidden after cancellation",async()=>{
+  const previous={fromUuidSync:globalThis.fromUuidSync,document:globalThis.document,isGM:game.user.isGM};
+  const weapon=makeFirearmItem(),actor=makeActor([weapon]);actor.isOwner=true;const buttons=[];
+  const root={querySelector(selector){if(selector.startsWith('.rm-firearm-'))return buttons.find(b=>'.'+b.className===selector)??null;return {append(b){buttons.push(b);}};}};
+  globalThis.document={createElement(){const b=new EventTarget();b.remove=()=>buttons.splice(buttons.indexOf(b),1);return b;}};globalThis.fromUuidSync=()=>actor;
+  const state={actorUuid:actor.uuid,weaponId:weapon.id,jammed:true,cancelled:false},message={author:{id:game.user.id},flags:{[MODULE_ID]:{firearmMisfire:state}}},service=new CombatAttackService({});let clicks=0;
+  service.cancelFirearmMisfire=async m=>{assert.equal(m,message);clicks++;};
+  try{
+    game.user.isGM=false;service.renderFirearmChatActions(message,root);service.renderFirearmChatActions(message,root);assert.equal(buttons.length,1);assert.equal(buttons[0].textContent,"Отменить осечку");
+    buttons[0].dispatchEvent(new Event('click'));await new Promise(resolve=>setImmediate(resolve));assert.equal(clicks,1);
+    message.author.id="other";service.renderFirearmChatActions(message,root);assert.equal(buttons.length,0);
+    game.user.isGM=true;service.renderFirearmChatActions(message,root);assert.equal(buttons.length,1);
+    state.workflowId="ChatMessage.expired";service.renderFirearmChatActions(message,root);assert.equal(buttons[0].disabled,true);
+    state.cancelled=true;service.renderFirearmChatActions(message,root);assert.equal(buttons.length,0);
+  }finally{globalThis.fromUuidSync=previous.fromUuidSync;globalThis.document=previous.document;game.user.isGM=previous.isGM;}
+});
+
+test("native damage is blocked only for an active misfire on the originating shot",()=>{
+  const previous=game.messages,state={jammed:true,cancelled:false};game.messages=new Map([["jam-card",{flags:{[MODULE_ID]:{firearmMisfire:state}}}]]);
+  const service=new CombatAttackService({}),config={event:{target:{closest:()=>({dataset:{messageId:"jam-card"}})}}};
+  try{assert.equal(service.applyDnd5eDamageRollConfig(config,{},{}),false);state.cancelled=true;assert.equal(service.applyDnd5eDamageRollConfig(config,{},{}),true);}
+  finally{game.messages=previous;}
+});
+
+for(const jammed of [false,true])test(`last firearm round publishes one styled status with misfire outcome (jammed=${jammed})`,()=>{
+  TestRoll.queuedTotals=[jammed?1:13];TestRoll.messages=[];ChatMessage.messages=[];
+  const weapon=makeFirearmItem({name:'Аркебуза <img src=x onerror="bad()">',properties:{lchFirearmReload:true,lchFirearmMisfire:true},values:{reload:"Перезарядка 1",misfire:4},ammoState:{current:1,capacity:1}}),actor=makeActor([weapon]);
+  new CombatAttackService({}).applyDnd5ePostAttackRoll([{total:15}],{subject:{type:"attack",actor,item:weapon}});
+  const messages=[...ChatMessage.messages,...TestRoll.messages.map(m=>m.messageData)];
+  assert.equal(messages.length,1,"one shot must not emit separate empty-magazine and misfire messages");
+  assert.match(messages[0].content,/data-rebreya-firearm-chat-notes/u);assert.match(messages[0].content,/магазин пуст/iu);
+  assert.match(messages[0].content,jammed?/заклинено/u:/без осечки/u);assert.match(messages[0].content,/&lt;img/u);assert.doesNotMatch(messages[0].content,/<img\b/u);
+  assert.equal(TestRoll.messages[0].formula,"1d20");assert.equal(TestRoll.queuedTotals.length,0);
+  assert.match(messages[0].content,jammed?/fa-triangle-exclamation/u:/fa-crosshairs/u);
+  assert.match(messages[0].content,/rm-firearm-reload-icon/u);
+  assert.deepEqual(messages[0].flags?.[MODULE_ID]?.firearmReload,{actorUuid:actor.uuid,weaponId:weapon.id});
+  assert.equal(weapon.getFlag(MODULE_ID,"firearmAmmoState").current,0);assert.equal(Boolean(weapon.getFlag(MODULE_ID,"firearmJammed")?.value),jammed);
+});
+
+test("last round without a misfire property still produces one styled empty-magazine notice and no die",()=>{
+  TestRoll.queuedTotals=[];TestRoll.messages=[];ChatMessage.messages=[];
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true},values:{reload:"Перезарядка 1"},ammoState:{current:1,capacity:1}}),actor=makeActor([weapon]);
+  new CombatAttackService({}).applyDnd5ePostAttackRoll([{total:15}],{subject:{type:"attack",actor,item:weapon}});
+  assert.equal(ChatMessage.messages.length,1);assert.match(ChatMessage.messages[0].content,/data-rebreya-firearm-chat-notes/u);
+  assert.match(ChatMessage.messages[0].content,/магазин пуст/iu);assert.doesNotMatch(ChatMessage.messages[0].content,/d20/u);assert.equal(TestRoll.messages.length,0);
+  assert.deepEqual(ChatMessage.messages[0].whisper,[game.user.id]);
+});
+
+test("empty-magazine hint is visible only to the attack author and an empty-only block is hidden for others",()=>{
+  const ownerRow={hidden:true},publicRow={hidden:false},cards=[{querySelectorAll:()=>[publicRow,ownerRow]},{querySelectorAll:()=>[ownerRow]}];
+  const root={querySelector:()=>null,querySelectorAll:selector=>selector==="[data-rebreya-firearm-owner-only]"?[ownerRow]:cards};
+  const service=new CombatAttackService({}),message={author:{id:game.user.id}};
+  service.renderFirearmChatActions(message,root);assert.equal(ownerRow.hidden,false);assert.equal(cards[0].hidden,false);assert.equal(cards[1].hidden,false);
+  message.author.id="other-user";service.renderFirearmChatActions(message,root);assert.equal(ownerRow.hidden,true);assert.equal(cards[0].hidden,false);assert.equal(cards[1].hidden,true);
+});
+
+test("jammed last-round status stays in its private originating card in one update",()=>{
+  TestRoll.queuedTotals=[1];TestRoll.messages=[];ChatMessage.messages=[];
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true,lchFirearmMisfire:true},values:{reload:"Перезарядка 1",misfire:4},ammoState:{current:1,capacity:1}}),actor=makeActor([weapon]);
+  const card={content:"<div>private attack</div>",whisper:["gm"],blind:true,updates:[],update(patch){this.updates.push(patch);this.content=patch.content??this.content;}};
+  new CombatAttackService({}).applyDnd5ePostAttackRoll([{total:15,parent:card}],{subject:{type:"attack",actor,item:weapon}});
+  assert.equal(TestRoll.messages.length+ChatMessage.messages.length,0);assert.equal(card.updates.length,1);
+  assert.match(card.content,/заклинено/u);assert.match(card.content,/магазин пуст/iu);assert.equal((card.content.match(/data-rebreya-firearm-chat-notes=/gu)??[]).length,1);
+  assert.deepEqual(card.updates[0][`flags.${MODULE_ID}.firearmReload`],{actorUuid:actor.uuid,weaponId:weapon.id});
+});
+
+test("chat reload action is local to the attack author, checks ownership, and opens one existing editor",async()=>{
+  const previous={document:globalThis.document,fromUuidSync:globalThis.fromUuidSync};
+  const weapon=makeFirearmItem(),actor=makeActor([weapon]);actor.isOwner=true;
+  const buttons=[],host={append(button){buttons.push(button);}};
+  const root={querySelector(selector){return selector===".rm-firearm-reload"?buttons[0]??null:host;}};
+  globalThis.document={createElement(){const b=new EventTarget();b.remove=()=>buttons.splice(buttons.indexOf(b),1);return b;}};
+  globalThis.fromUuidSync=uuid=>uuid===actor.uuid?actor:null;
+  const message={author:{id:game.user.id},flags:{[MODULE_ID]:{firearmReload:{actorUuid:actor.uuid,weaponId:weapon.id}}}},service=new CombatAttackService({});
+  let opened=0;service.openMagazineEditor=async(a,w)=>{assert.equal(a,actor);assert.equal(w,weapon);opened++;};
+  try{
+    service.renderFirearmChatActions(message,root);service.renderFirearmChatActions(message,root);
+    assert.equal(buttons.length,1);assert.equal(buttons[0].textContent,"Перезарядить");
+    buttons[0].dispatchEvent(new Event("click"));await new Promise(resolve=>setImmediate(resolve));assert.equal(opened,1);assert.equal(actor.embeddedDocumentUpdateCalls.length,0);
+    message.author.id="other-user";service.renderFirearmChatActions(message,root);assert.equal(buttons.length,0);
+    message.author.id=game.user.id;actor.isOwner=false;service.renderFirearmChatActions(message,root);assert.equal(buttons.length,0);
+    actor.isOwner=true;message.flags[MODULE_ID].firearmReload.weaponId="deleted";service.renderFirearmChatActions(message,root);assert.equal(buttons.length,0);
+  }finally{globalThis.document=previous.document;globalThis.fromUuidSync=previous.fromUuidSync;}
 });
 
 test("firearm attack roll notes ammo and misfire in the originating attack card", () => {
@@ -2726,9 +3787,40 @@ test("firearm attack roll notes ammo and misfire in the originating attack card"
   assert.equal(weapon.getFlag(MODULE_ID, "firearmAmmoState").current, 0);
   assert.equal(globalThis.ChatMessage.messages.length, 0);
   assert.equal(TestRoll.messages.length, 0);
+  assert.equal(cardMessage.updateCalls.length, 1);
   assert.match(cardMessage.content, /data-rebreya-firearm-chat-notes/u);
   assert.match(cardMessage.content, /Musket \(0\/1\)/u);
   assert.match(cardMessage.content, /d20 = 13/u);
+});
+
+test("successful misfire check remains visible when the attack roll has no parent message", () => {
+  TestRoll.queuedTotals = [13];
+  TestRoll.messages = [];
+  const weapon = makeFirearmItem({ name: "Musket", properties: { lchFirearmMisfire: true }, values: { misfire: 3 } });
+  const actor = makeActor([weapon]);
+  const activity = { id: "attack", type: "attack", actor, item: weapon };
+  new CombatAttackService({}).applyDnd5ePostAttackRoll([{ total: 15 }], { subject: activity });
+  assert.equal(TestRoll.messages.length, 1);
+  assert.match(TestRoll.messages[0].messageData.flavor, /осечки 3/iu);
+});
+
+test("successful misfire check remains visible when the roll parent cannot be updated", () => {
+  TestRoll.queuedTotals = [13];
+  TestRoll.messages = [];
+  const weapon = makeFirearmItem({ name: "Musket", properties: { lchFirearmMisfire: true }, values: { misfire: 3 } });
+  const actor = makeActor([weapon]);
+  new CombatAttackService({}).applyDnd5ePostAttackRoll([{ total: 15, parent: {} }], { subject: { type: "attack", actor, item: weapon } });
+  assert.equal(TestRoll.messages.length, 1);
+});
+for(const lastRound of [false,true])test(`a rejected attack-card update publishes the misfire result as a private fallback (lastRound=${lastRound})`,async()=>{
+  TestRoll.queuedTotals=[13];globalThis.ChatMessage.messages=[];
+  const weapon=makeFirearmItem({name:"Musket",properties:{lchFirearmMisfire:true,...(lastRound?{lchFirearmReload:true}:{})},values:{misfire:3,...(lastRound?{reload:"Перезарядка 1"}:{})},...(lastRound?{ammoState:{current:1,capacity:1}}:{})}),actor=makeActor([weapon]);
+  const card={content:"<div>attack</div>",speaker:{actor:actor.id},whisper:["gm"],blind:true,update:async()=>{throw Error("no access");}};
+  new CombatAttackService({}).applyDnd5ePostAttackRoll([{total:15,parent:card}],{subject:{type:"attack",actor,item:weapon}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(globalThis.ChatMessage.messages.at(-1).content,/d20 = 13/u);
+  assert.deepEqual(globalThis.ChatMessage.messages.at(-1).whisper,["gm"]);assert.equal(globalThis.ChatMessage.messages.at(-1).blind,true);
+  if(lastRound)assert.deepEqual(ChatMessage.messages.at(-1).flags?.[MODULE_ID]?.firearmReload,{actorUuid:actor.uuid,weaponId:weapon.id});
 });
 
 test("already jammed firearms cannot be used for attack activities", async () => {
@@ -2906,6 +3998,28 @@ test("firearm attacks spend loaded ammunition and mark an empty magazine in the 
   assert.match(weapon.name, /0\/1/u);
   assert.doesNotMatch(weapon.name, /пуст|боезапас/iu);
   assert.equal(TestRoll.queuedTotals.length, 0);
+  assert.equal(TestRoll.messages.length,0);assert.equal(ChatMessage.messages.length,0);
+});
+test("legacy firearm attack applies tuning to the shot and starts its minute",async()=>{
+ const previous=game.time;game.time={worldTime:200};
+ try{
+  TestRoll.queuedTotals=[15];const weapon=makeFirearmItem({properties:{},values:{}}),actor=makeActor([weapon]);
+  const effect={flags:{[MODULE_ID]:{firearmTuning:{startedAt:null}}},update:async patch=>{effect.flags[MODULE_ID].firearmTuning=patch[`flags.${MODULE_ID}.firearmTuning`];}};
+  weapon.effects={contents:[effect]};
+  const result=await new CombatAttackService({}).rollFirearmAttack(actor,weapon,{createMessage:false});
+  assert.equal(result.breakdown.situationalBonus,1);assert.equal(effect.flags[MODULE_ID].firearmTuning.startedAt,200);
+ }finally{game.time=previous;}
+});
+
+for(const reason of ["cancel","range"])test(`legacy firearm ${reason} rejection preserves ammo and never rolls misfire before conditions`,async()=>{
+  TestRoll.queuedTotals=[20,15];
+  const weapon=makeFirearmItem({properties:{lchFirearmAmmunition:true,lchFirearmFireMode:true,lchFirearmReload:true,lchFirearmMisfire:true},
+    values:{ammunition:"Пистолетные",fireMode:"Одиночные",reload:"Смена магазина 1",misfire:3},ammoState:{current:1,capacity:1,ammunition:"Пистолетные"}}),
+    actor=makeActor([weapon]),service=new CombatAttackService({itemUpgradeAutomationService:{rolls:{evaluate:()=>({weaponMods:{allowed:reason!=="range",needsDecision:reason==="cancel"?[{field:"targetVisible"}]:[]}})}}});
+  service.getWeaponModAttackConditions=()=>({});service.promptWeaponModConditions=async()=>null;
+  const before=structuredClone(weapon.flags);
+  await assert.rejects(service.rollFirearmAttack(actor,weapon,{createMessage:false}),/отменена|Условия/u);
+  assert.deepEqual(weapon.flags,before);assert.deepEqual(TestRoll.queuedTotals,[20,15]);
 });
 
 test("firearm shots persist ammo state and displayed count through one Item write", async () => {
@@ -3072,10 +4186,9 @@ test("reloading a firearm consumes matching actor ammunition and fills the magaz
   });
   assert.equal(weapon.getFlag(MODULE_ID, "firearmAmmoState").current, 24);
   assert.match(weapon.name, /24\/24/u);
-  assert.equal(
-    globalThis.ChatMessage.messages.at(-1)?.content,
-    "Автоматическая винтовка (24/24): перезарядка."
-  );
+  assert.match(globalThis.ChatMessage.messages.at(-1)?.content,/data-rebreya-firearm-chat-notes/u);
+  assert.match(globalThis.ChatMessage.messages.at(-1)?.content,/<span>Автоматическая винтовка \(24\/24\): перезарядка\.<\/span>/u);
+  assert.deepEqual(globalThis.ChatMessage.messages.at(-1)?.whisper,[game.user.id]);
   assert.doesNotMatch(globalThis.ChatMessage.messages.at(-1)?.content ?? "", /боезапас|загружено/iu);
 });
 
@@ -3207,6 +4320,7 @@ test("weapon reload implant loads one ammunition type into its twenty-round rese
     name: "Мушкетный патрон",
     quantity: 10
   });
+  rifleAmmo.effects=[]; // Native Item sources include their empty effects collection.
   const actor = makeActor([rifleAmmo, musketAmmo]);
   const service = new CombatAttackService({
     implantAutomationService: {
@@ -3226,6 +4340,7 @@ test("weapon reload implant loads one ammunition type into its twenty-round rese
   assert.equal(loaded.loaded, 12);
   assert.equal(rifleAmmo.system.quantity, 18);
   assert.deepEqual(actor.getFlag(MODULE_ID, "implantReloadReservoir"), {
+    ammunitionData: {name:"Винтовочный патрон",type:"consumable",img:undefined,system:{type:{value:"ammo",subtype:"firearmBullet"}},flags:{[MODULE_ID]:{}},effects:[]},
     ammunitionItemId: rifleAmmo.id,
     ammunitionIdentifier: rifleAmmo.id,
     ammunitionName: rifleAmmo.name,
@@ -3427,6 +4542,24 @@ test("automatic fire area action empties the magazine and reports save data", as
   assert.equal(result.ammoSpent, 7);
   assert.equal(weapon.getFlag(MODULE_ID, "firearmAmmoState").current, 0);
 });
+test("area fire combines its empty magazine notice without adding a misfire die",async()=>{
+  TestRoll.queuedTotals=[];TestRoll.messages=[];ChatMessage.messages=[];
+  const weapon=makeFirearmItem({properties:{lchFirearmReload:true,lchFirearmAutomatic:true,lchFirearmMisfire:true},values:{reload:"Перезарядка 6",fireMode:"Автоматический (4d8)",misfire:4},ammoState:{current:6,capacity:6}}),actor=makeActor([weapon]);
+  const result=await new CombatAttackService({}).resolveFirearmAreaFire(actor,weapon,{mode:"automatic"});
+  assert.equal(result.success,true);assert.equal(result.ammoSpent,6);assert.equal(result.current,0);
+  assert.equal(ChatMessage.messages.length,1);assert.match(ChatMessage.messages[0].content,/автоматический/u);assert.match(ChatMessage.messages[0].content,/магазин пуст/iu);
+  assert.match(ChatMessage.messages[0].content,/data-rebreya-firearm-chat-notes/u);assert.equal(TestRoll.messages.length,0);
+});
+
+test("successful automatic fire starts tuning without increasing its saving throw DC",async()=>{
+ const previous=game.time;game.time={worldTime:500};
+ try{
+  const weapon=makeFirearmItem({typeValue:"firearmAdvanced",properties:{lchFirearmAutomatic:true,lchFirearmReload:true},values:{fireMode:"Автоматический",reload:"Смена магазина 4"},ammoState:{current:4,capacity:4}}),actor=makeActor([weapon]);
+  const effect={flags:{[MODULE_ID]:{firearmTuning:{startedAt:null}}},update:async patch=>{effect.flags[MODULE_ID].firearmTuning=patch[`flags.${MODULE_ID}.firearmTuning`];}};weapon.effects={contents:[effect]};
+  const result=await new CombatAttackService({}).resolveFirearmAreaFire(actor,weapon,{mode:"automatic",createMessage:false});
+  assert.equal(result.success,true);assert.equal(result.attackBonus,5);assert.equal(effect.flags[MODULE_ID].firearmTuning.startedAt,500);
+ }finally{game.time=previous;}
+});
 
 test("attack reactions register with the global reaction queue", async () => {
   const registered = [];
@@ -3438,7 +4571,226 @@ test("attack reactions register with the global reaction queue", async () => {
 
   await service.initialize();
 
-  assert.deepEqual(registered, ["provoked-attack", "parry", "interception"]);
+  assert.deepEqual(registered, ["provoked-attack", "parry", "interception", "sentinel-defender"]);
+});
+
+async function defenceFixture(t, feat, { targetFeat = false, self = false, distance = 5, visible = true, held = true, staleGrip = false } = {}) {
+  const weapon = makeWeaponItem({ heldHands: held ? ["right"] : [] });
+  const nativeAttack = { type: "attack", attack: { type: { value: "melee" } }, item: weapon };
+  weapon.system.activities = new Map([["melee", nativeAttack]]);
+  const feature = identifier => ({ id: identifier, type: "feat", system: { identifier } });
+  const staleWeapon = makeWeaponItem({ id: "stale-axe", equipped: false, heldHands: ["right"] });
+  staleWeapon.system.activities = new Map([["melee", { ...nativeAttack, item: staleWeapon }]]);
+  const guard = makeActor([...(staleGrip ? [staleWeapon] : []), weapon, feature(feat)], { id: "guard" });
+  guard.system.attributes.hd = { max: 6 };
+  const enemy = makeActor([], { id: "enemy" });
+  const ally = makeActor(targetFeat ? [feature("strazh")] : [], { id: "ally" });
+  const scene = { id: "scene", grid: { units: "ft" } };
+  const token = (actor, disposition) => ({ id: actor.id, uuid: `Scene.scene.Token.${actor.id}`, actor, disposition, parent: scene });
+  const guardToken = token(guard, 1), enemyToken = token(enemy, -1), allyToken = self ? guardToken : token(ally, 1);
+  allyToken.actor.system.attributes.hp = { value: 12, temp: 2, damage: 0 };
+  scene.tokens = [...new Set([guardToken, enemyToken, allyToken])];
+  const gm = { id: "gm", active: true, isGM: true };
+  const prompts = [], attacks = [];
+  const old = { game: globalThis.game, MidiQOL: globalThis.MidiQOL };
+  t.after(() => Object.assign(globalThis, old));
+  globalThis.game = { user: gm, users: [gm], combat: testReactionCombat([guard, enemy, ally], "fight") };
+  globalThis.MidiQOL = {
+    computeDistance: () => distance, canSee: () => visible,
+    async completeActivityUse(activity, config) { attacks.push([activity, config.midiOptions.targetUuids]); return { activity }; }
+  };
+  const api = { reactionCapabilityIndex: new ReactionCapabilityIndex({ sceneProvider: () => scene }) };
+  api.reactionQueueService = new ReactionQueueService(api, { promptCandidate: async ({ prompt }) => {
+    prompts.push(prompt.title);
+    return { accepted: true };
+  } });
+  api.curseUpgradeAutomationService = { blocksReaction: () => false, damage: new CurseUpgradeDamageAdapter({ moduleApi: api }) };
+  const service = api.combatAttackService = new CombatAttackService(api);
+  await service.initialize();
+  const workflow = { id: "attack", itemCardId: "card", actor: enemy, token: enemyToken,
+    activity: { attack: {} }, attackRoll: { total: 20 }, targets: new Set([allyToken]), hitTargets: new Set([allyToken]) };
+  return { api, service, workflow, allyToken, enemyToken, guard, nativeAttack, prompts, attacks };
+}
+
+test("Interception absorbs the maximum Hit Dice only once and leaves at least one damage to self", async t => {
+  const h = await defenceFixture(t, "perehvat", { self: true });
+  const previousCombat = globalThis.Combat;
+  globalThis.Combat = class Combat {};
+  t.after(() => { globalThis.Combat = previousCombat; });
+  const markers = new Map();
+  const writes = [];
+  MidiQOL.hasUsedReaction = actor => markers.has(actor.id);
+  MidiQOL.setReactionUsed = async (actor, active) => {
+    writes.push([actor.id, active]);
+    if (active) markers.set(actor.id, (markers.get(actor.id) ?? 0) + 1);
+    else markers.delete(actor.id);
+  };
+  h.api.midiReactionAdapter = new MidiReactionAdapter({});
+  const detail = [{ type: "slashing", value: 3 }, { type: "fire", value: 2 }];
+  const packet = { damageDetail: detail, damageDetails: { combinedDamage: detail } };
+  await Promise.all([h.service.applyMidiInterception(h.allyToken, { workflow: h.workflow, damageItem: packet }),
+    h.service.applyMidiInterception(h.allyToken, { workflow: h.workflow, damageItem: packet })]);
+  assert.deepEqual(h.prompts, ["Перехват"]);
+  assert.equal(packet.healingAdjustedTotalDamage, 1);
+  assert.equal(packet.tempDamage, 1);
+  assert.equal(packet.newHP, 12);
+  assert.deepEqual(packet.damageDetail.map(row => row.type), ["slashing", "fire"]);
+  assert.equal(h.service.getReactionState(h.guard).usesRemaining, 0);
+  assert.equal(markers.get(h.guard.id), 1);
+  const turns = [h.workflow.actor, h.guard].map(actor => ({ id: actor.id, actor }));
+  const combat = Object.assign(new Combat(), game.combat, { round: 1, turn: 0, turns, combatant: turns[0] });
+  game.combat = combat;
+  await h.service.handleCombatTurnChange(combat, { turn: 0 });
+  assert.equal(markers.get(h.guard.id), 1);
+  Object.assign(combat, { turn: 1, combatant: turns[1] });
+  await h.service.handleCombatTurnChange(combat, { turn: 1 });
+  assert.equal(h.service.getReactionState(h.guard).usesRemaining, 1);
+  assert.equal(markers.has(h.guard.id), false);
+  assert.deepEqual(writes, [[h.guard.id, true], [h.guard.id, false]]);
+  assert.equal(h.guard.updateCalls.some(patch => Object.hasOwn(patch, "system.attributes.hp.value")), false);
+});
+
+test("Interception skips attacks against hostile and neutral targets", async t => {
+  const h = await defenceFixture(t, "perehvat");
+  for (const disposition of [-1, 0]) {
+    h.allyToken.disposition = disposition;
+    const packet = { damageDetail: [{ type: "slashing", value: 5 }] };
+    await h.service.applyMidiInterception(h.allyToken, { workflow: { ...h.workflow }, damageItem: packet });
+    assert.deepEqual(h.prompts, []);
+    assert.equal(packet.damageDetail[0].value, 5);
+  }
+  assert.equal(h.service.getReactionState(h.guard).usesRemaining, 1);
+});
+
+test("Interception uses one allowance across both MIDI damage batches", async t => {
+  const h = await defenceFixture(t, "perehvat");
+  h.guard.system.attributes.hd.max = 4;
+  h.workflow.otherDamageRolls = [{}];
+  const base = [{ type: "slashing", value: 2 }];
+  const other = [{ type: "fire", value: 3 }];
+  const detail = { combinedDamage: base, otherDamage: other };
+  for (const damageSelector of ["combinedDamage", "otherDamage"]) {
+    await h.service.applyMidiInterception(h.allyToken, { workflow: h.workflow,
+      damageItem: { damageSelector, damageDetail: detail[damageSelector], damageDetails: detail } });
+  }
+  assert.equal(base[0].value + other[0].value, 1);
+  assert.deepEqual(h.prompts, ["Перехват"]);
+});
+
+test("a rejected Interception ledger payment leaves target HP and the MIDI packet alone", async t => {
+  const h = await defenceFixture(t, "perehvat");
+  h.service.consumeReaction = async () => ({ consumed: false });
+  const packet = { damageDetail: [{ type: "slashing", value: 5 }] };
+  await h.service.applyMidiInterception(h.allyToken, { workflow: h.workflow, damageItem: packet });
+  assert.equal(h.allyToken.actor.system.attributes.hp.value, 12);
+  assert.deepEqual(h.allyToken.actor.updateCalls, []);
+  assert.equal(packet.damageDetail[0].value, 5);
+});
+
+test("Sentinel offers a normal melee activity when an ally without Sentinel is attacked, even on a miss", async t => {
+  const h = await defenceFixture(t, "strazh");
+  h.workflow.hitTargets.clear();
+  await h.service.applyMidiSentinel(h.workflow);
+  await h.service.applyMidiSentinel(h.workflow);
+  assert.deepEqual(h.prompts, ["Страж: Защитник"]);
+  assert.deepEqual(h.attacks, [[h.nativeAttack, [h.enemyToken.uuid]]]);
+  assert.equal(h.service.getReactionState(h.guard).usesRemaining, 0);
+});
+
+test("Interception cannot apply while Sentinel is spending the same last reaction use", async t => {
+  const h = await defenceFixture(t, "strazh");
+  h.guard.items.contents.push({ id: "perehvat", type: "feat", system: { identifier: "perehvat" } });
+  const rolled = Promise.withResolvers();
+  const completed = Promise.withResolvers();
+  MidiQOL.completeActivityUse = async (activity, config) => {
+    h.attacks.push([activity, config.midiOptions.targetUuids]);
+    rolled.resolve();
+    await completed.promise;
+    return { activity };
+  };
+  const sentinel = h.service.applyMidiSentinel(h.workflow);
+  await Promise.race([rolled.promise, sentinel]);
+  const packet = { damageDetail: [{ type: "slashing", value: 5 }] };
+  const workflow = { ...h.workflow, id: "second-attack", itemCardId: "second-card" };
+  try {
+    await h.service.applyMidiInterception(h.allyToken, { workflow, damageItem: packet });
+  }
+  finally {
+    completed.resolve();
+    await sentinel;
+  }
+  assert.deepEqual(h.prompts, ["Страж: Защитник"]);
+  assert.equal(packet.damageDetail[0].value, 5);
+  assert.equal(h.attacks.length, 1);
+  assert.equal(h.service.getReactionState(h.guard).usesRemaining, 0);
+});
+
+test("Sentinel skips a stowed melee weapon with stale held-hand data", async t => {
+  const h = await defenceFixture(t, "strazh", { staleGrip: true });
+  await h.service.applyMidiSentinel(h.workflow);
+  assert.deepEqual(h.attacks, [[h.nativeAttack, [h.enemyToken.uuid]]]);
+  assert.equal(h.service.getReactionState(h.guard).usesRemaining, 0);
+});
+
+test("Sentinel lets the player pick between held weapons and uses the selected attack", async t => {
+  const h = await defenceFixture(t, "strazh", { staleGrip: true });
+  const weapon = makeWeaponItem({ id: "axe", name: "Топор", heldHands: ["left"] });
+  const attack = { ...h.nativeAttack, item: weapon };
+  weapon.system.activities = new Map([["melee", attack]]);
+  h.guard.items.contents.push(weapon);
+  h.api.reactionQueueService._options.promptCandidate = async ({ prompt }) => {
+    assert.deepEqual(prompt.fields[0].options.map(option => option.value), ["sword", "axe"]);
+    return { accepted: true, weaponId: "axe" };
+  };
+  await h.service.applyMidiSentinel(h.workflow);
+  assert.deepEqual(h.attacks, [[attack, [h.enemyToken.uuid]]]);
+  assert.equal(h.service.getReactionState(h.guard).usesRemaining, 0);
+});
+
+test("Sentinel does not swap weapons when the offered weapon is put away before acceptance", async t => {
+  const h = await defenceFixture(t, "strazh");
+  h.api.reactionQueueService._options.promptCandidate = async () => {
+    h.nativeAttack.item.system.equipped = false;
+    const replacement = makeWeaponItem({ id: "axe", heldHands: ["right"] });
+    replacement.system.activities = new Map([["melee", { ...h.nativeAttack, item: replacement }]]);
+    h.guard.items.contents.push(replacement);
+    return { accepted: true };
+  };
+  await h.service.applyMidiSentinel(h.workflow);
+  assert.deepEqual(h.attacks, []);
+  assert.equal(h.service.getReactionState(h.guard).usesRemaining, 1);
+});
+
+test("Sentinel does not offer a strike against an attack on another Sentinel", async t => {
+  const h = await defenceFixture(t, "strazh", { targetFeat: true });
+  await h.service.applyMidiSentinel(h.workflow);
+  assert.deepEqual(h.prompts, []);
+  assert.equal(h.service.getReactionState(h.guard).usesRemaining, 1);
+});
+
+test("a player attack can trigger Sentinel on the GM only through its original attack card and trigger", async t => {
+  const h = await defenceFixture(t, "strazh");
+  const source = { id: "player", active: true, isGM: false };
+  const gm = game.user;
+  game.users = new Map([[gm.id, gm], [source.id, source]]);
+  game.socket = { emit() {} };
+  h.enemyToken.actor.testUserPermission = user => user === source;
+  const previous = globalThis.fromUuidSync;
+  t.after(() => { globalThis.fromUuidSync = previous; });
+  const tokens = [h.enemyToken, h.allyToken];
+  globalThis.fromUuidSync = uuid => tokens.find(token => token.uuid === uuid);
+  const card = { timestamp: Date.now(), author: source, type: "usage", speaker: { scene: "scene", token: h.enemyToken.id },
+    getAssociatedActivity: () => h.workflow.activity,
+    system: { midi: { sections: { hits: { data: { hits: [{ uuid: h.allyToken.uuid, hitClass: "failure" }] } } } } } };
+  game.messages = new Map([["card", card]]);
+  const triggerId = "sentinel-defender:card";
+  const context = { triggerId, attack: { attackId: "card", attackerTokenUuid: h.enemyToken.uuid, targetTokenUuids: [h.allyToken.uuid] } };
+  const offer = { type: "rebreya-main.reaction.trigger", kind: "sentinel-defender",
+    requestId: "request", senderId: source.id, forUserId: gm.id, triggerId, context };
+  await h.api.reactionQueueService.handleSocketMessage({ ...offer, triggerId: "unrelated" }, source.id);
+  assert.deepEqual(h.prompts, []);
+  await h.api.reactionQueueService.handleSocketMessage(offer, source.id);
+  assert.deepEqual(h.attacks, [[h.nativeAttack, [h.enemyToken.uuid]]]);
 });
 
 test("combat reaction ledger rejects actors suppressed by Magistrate detention", () => {
@@ -3462,9 +4814,11 @@ test("combat reaction ledger rejects actors suppressed by Magistrate detention",
   assert.equal(result.reason, "reactionSuppressed");
 });
 
-test("manual parry resolution uses the global ten-second reaction workflow", async () => {
+test("manual parry resolution uses the global ten-second reaction workflow", async t => {
   const weapon = makeWeaponItem();
   const defender = makeActor([weapon], { id: "defender", prof: 2 });
+  game.combat = testReactionCombat([defender], "parry");
+  t.after(() => { delete game.combat; });
   defender.system.attributes.ac = { value: 15 };
   defender.setFlag = async (scope, key, value) => {
     defender.flags[scope] ??= {};
@@ -3536,6 +4890,7 @@ test("one provoked-attack trigger lets every eligible reactor act in initiative 
   globalThis.game = {
     user: gm,
     users,
+    combat: testReactionCombat([first, second, target], "provoked"),
     actors: { get: (id) => actors.get(id) ?? null }
   };
   const moduleApi = {};

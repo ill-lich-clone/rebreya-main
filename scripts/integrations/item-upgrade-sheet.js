@@ -1,4 +1,7 @@
 import { MODULE_ID } from "../constants.js";
+import { isInstalledWeaponMod } from "../data/weapon-mod-rules.js?v=1.5.23";
+import {bindWeaponModPanel,installWeaponModWithChoices} from "./weapon-mod-panel.js?v=1.5.23";
+import {getWeaponModCandidate} from "../data/weapon-mod-catalog.js?v=1.5.23";
 import {
   getInstalledActorUpgradeItemIds,
   getInstalledUpgradeItems,
@@ -7,7 +10,7 @@ import {
   isUpgradeableHostItem,
   isUpgradeItem,
   UPGRADE_HOLD_DURATION_MS
-} from "../data/item-upgrade-service.js?v=1.4.292";
+} from "../data/item-upgrade-service.js?v=1.6.9";
 
 const DRAG_DATA_TYPES = ["text/plain", "text", "application/json"];
 const HOLD_STATES = new WeakMap();
@@ -17,9 +20,13 @@ const INVENTORY_ROW_HAS_UPGRADES_CLASS = "has-rebreya-installed-upgrades";
 const INVENTORY_ROW_INSTALLING_CLASS = "is-rebreya-upgrade-installing";
 const UPGRADE_INSTALL_ANIMATION_MS = 700;
 let filterHookRegistered = false;
+export function isInstalledModInventoryItem(item){return isInstalledUpgradeItem(item)||isInstalledWeaponMod(item);}
 
 /** Ask only for a missing catalog choice, before the service may split or install anything. */
 export async function installItemUpgradeWithChoices(hostItem, upgradeItem, moduleApi) {
+  const attachment=upgradeItem?.getFlag?.(MODULE_ID,"attachment")??upgradeItem?.flags?.[MODULE_ID]?.attachment;
+  const catalog=attachment?await moduleApi.itemUpgradeService?.getWeaponModCatalog?.():moduleApi.itemUpgradeAutomationService?.weaponModCatalog;
+  if(catalog && getWeaponModCandidate(upgradeItem,catalog).profile)return installWeaponModWithChoices(hostItem,upgradeItem,moduleApi,{catalog});
   const projection = await moduleApi.itemUpgradeService?.getUpgradeProjection?.(upgradeItem);
   if (!projection?.requiresChoice || !projection.availability.available) return moduleApi.installItemUpgrade(hostItem, upgradeItem);
   const options = projection.choiceOptions ?? [];
@@ -492,7 +499,7 @@ export function renderItemUpgradePanel(root, hostItem) {
   if (!(panel instanceof HTMLElement)) {
     return null;
   }
-  container.append(panel);
+  (container.querySelector?.("[data-weapon-mod-view='upgrades']")??container).append(panel);
   return panel;
 }
 
@@ -502,6 +509,7 @@ export function hideInstalledUpgradeInventoryRows(root, actor) {
   }
 
   const installedIds = getInstalledActorUpgradeItemIds(actor);
+  for(const item of getActorItems(actor))if(isInstalledModInventoryItem(item))installedIds.add(getItemId(item));
   let changed = false;
 
   for (const node of Array.from(root.querySelectorAll?.("[data-item-id]") ?? [])) {
@@ -537,7 +545,7 @@ export function registerItemUpgradeFilterHook() {
 
   filterHookRegistered = true;
   globalThis.Hooks.on("dnd5e.filterItem", (_sheet, item) => {
-    if (isInstalledUpgradeItem(item)) {
+    if (isInstalledModInventoryItem(item)) {
       return false;
     }
     return undefined;
@@ -617,8 +625,10 @@ export function bindItemUpgradeInventoryRows(root, { actor, app, moduleApi, rere
   return bound;
 }
 
-export function bindItemUpgradeSheet(root, app, moduleApi) {
+export function bindItemUpgradeSheet(root, app, moduleApi, {openContextMenu} = {}) {
   const hostItem = getSheetItem(app);
+  void bindWeaponModPanel(root,app,moduleApi,{getDropData:getItemUpgradeDropData,resolveDropItem,openContextMenu,
+    rerender:()=>rerenderItemSheet(app,moduleApi)}).catch(error=>ui.notifications?.error?.(error.message));
   if (root instanceof HTMLElement && hostItem && moduleApi?.itemUpgradeService?.getUpgradeProjection) {
     void renderItemUpgradeAvailability(root, hostItem, moduleApi.itemUpgradeService);
   }

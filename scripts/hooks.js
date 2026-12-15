@@ -1,7 +1,9 @@
-﻿import { MODULE_ID, SETTINGS_KEYS } from "./constants.js";
+import { MODULE_ID, SETTINGS_KEYS } from "./constants.js";
+import { registerPlayerHeroicInspirationHooks } from "./integrations/player-heroic-inspiration.js?v=1.5.54";
 
-import { isNativeStorageObject } from "./data/storage-object-kind.js";
+import { isNativeStorageObject } from "./data/storage-object-kind.js?v=1.5.19";
 import { PanelToolRegistry } from "./ui/panel-tool-registry.js";
+import { changesUserAccess } from "./infrastructure/foundry/user-access-change.js?v=1.6.25";
 
 let bg3HotbarSuppressionHookRegistered = false;
 let bg3HotbarDeathSavesCompatRegistered = false;
@@ -13,12 +15,17 @@ const DND5E_ACTOR_SIZES = new Set(["tiny", "sm", "med", "lg", "huge", "grg"]);
 const BG3_HOTBAR_MODULE_ID = "bg3-inspired-hotbar";
 const BG3_DEATH_SAVES_CONTAINER_PATH = `/modules/${BG3_HOTBAR_MODULE_ID}/scripts/components/containers/DeathSavesContainer.js`;
 const BG3_AUTO_POPULATE_CREATE_TOKEN_PATH = `/modules/${BG3_HOTBAR_MODULE_ID}/scripts/features/AutoPopulateCreateToken.js`;
+function getBg3RuntimeModuleUrl(path) {
+  const version = globalThis.game?.modules?.get?.(BG3_HOTBAR_MODULE_ID)?.version;
+  return version ? `${path}?v=${encodeURIComponent(version)}` : path;
+}
 const BG3_DEATH_SAVES_PATCH_FLAG = Symbol.for(`${MODULE_ID}.bg3DeathSavesPatch`);
 const BG3_STORAGE_COMMON_ACTIONS_PATCH_FLAG = Symbol.for(`${MODULE_ID}.bg3StorageCommonActionsPatch`);
 const PLAYER_INVENTORY_BUTTON_SELECTOR = "[data-rebreya-player-inventory-button='true']";
 const PLAYER_INVENTORY_BUTTON_GAP = 6;
 const PLAYER_INVENTORY_BUTTON_LEFT = "calc(clamp(220px, 8.5vw, 280px) + 8px)";
 const PLAYER_INVENTORY_BUTTON_SIZE = 36;
+const playerInventoryPlacements = new WeakMap();
 const PLAYER_INVENTORY_UTILITIES = Object.freeze([
   { key: "quest-log", label: "Квест лог", icon: "fa-book-open", method: "openQuestLogApp", direction: -1 },
   { key: "economy", label: "Экономика", icon: "fa-coins", method: "openEconomyApp", direction: 1 }
@@ -116,7 +123,7 @@ export async function patchBg3HotbarDeathSavesContainer({
 
   let module;
   try {
-    module = await importModule(BG3_DEATH_SAVES_CONTAINER_PATH);
+    module = await importModule(getBg3RuntimeModuleUrl(BG3_DEATH_SAVES_CONTAINER_PATH));
   }
   catch (error) {
     console.warn(`${MODULE_ID} | Failed to load BG3 hotbar death saves component for compatibility patch.`, error);
@@ -145,7 +152,7 @@ export async function patchBg3HotbarStorageCommonActions({
 
   let module;
   try {
-    module = await importModule(BG3_AUTO_POPULATE_CREATE_TOKEN_PATH);
+    module = await importModule(getBg3RuntimeModuleUrl(BG3_AUTO_POPULATE_CREATE_TOKEN_PATH));
   }
   catch (error) {
     console.warn(`${MODULE_ID} | Failed to load BG3 hotbar token auto-populate for storage compatibility patch.`, error);
@@ -353,7 +360,8 @@ export function positionPlayerInventoryQuickButton(button, playersElement, { vie
 
 function resolvePlayerInventoryQuickButtonImage(moduleApi) {
   try {
-    const context = moduleApi?.getGroupContext?.()
+    const context = moduleApi?.groupContextService?.resolveReferenceForCurrentUser?.()
+      ?? moduleApi?.getGroupContext?.()
       ?? moduleApi?.groupContextService?.resolveForCurrentUser?.()
       ?? null;
     const groupActor = context?.groupActor ?? null;
@@ -371,6 +379,8 @@ function resolvePlayerInventoryQuickButtonImage(moduleApi) {
 
 function updatePlayerInventoryQuickButtonImage(button, moduleApi, ownerDocument) {
   const imageSrc = resolvePlayerInventoryQuickButtonImage(moduleApi);
+  if (button.dataset.rebreyaPlayerInventoryImage === imageSrc) return;
+  button.dataset.rebreyaPlayerInventoryImage = imageSrc;
   const media = ownerDocument.createElement(imageSrc ? "img" : "i");
 
   if (imageSrc) {
@@ -421,10 +431,25 @@ function ensurePlayerInventoryUtilityButtons(buttonHost, ownerDocument, moduleAp
   }
 }
 
+function placePlayerInventoryQuickButton(button, playersElement, { viewport, deferPlacement }) {
+  if (!deferPlacement || typeof viewport?.ResizeObserver !== "function") {
+    positionPlayerInventoryQuickButton(button, playersElement, { viewport });
+    return;
+  }
+  const previous = playerInventoryPlacements.get(button);
+  if (previous?.anchor === playersElement) return;
+  previous?.observer.disconnect();
+  const observer = new viewport.ResizeObserver(() => {
+    if (playersElement.isConnected !== false) positionPlayerInventoryQuickButton(button, playersElement, { viewport });
+  });
+  playerInventoryPlacements.set(button, { anchor: playersElement, observer });
+  observer.observe(playersElement);
+}
+
 export function ensurePlayerInventoryQuickButton(
   playersElement,
   moduleApi = globalThis.game?.rebreyaMain,
-  { viewport = globalThis } = {}
+  { viewport = globalThis, deferPlacement = false } = {}
 ) {
   const ownerDocument = playersElement?.ownerDocument ?? globalThis.document;
   const buttonHost = ownerDocument?.body;
@@ -438,7 +463,7 @@ export function ensurePlayerInventoryQuickButton(
   if (existingButton) {
     ensurePlayerInventoryUtilityButtons(buttonHost, ownerDocument, moduleApi);
     updatePlayerInventoryQuickButtonImage(existingButton, moduleApi, ownerDocument);
-    positionPlayerInventoryQuickButton(existingButton, playersElement, { viewport });
+    placePlayerInventoryQuickButton(existingButton, playersElement, { viewport, deferPlacement });
     return false;
   }
 
@@ -469,13 +494,13 @@ export function ensurePlayerInventoryQuickButton(
     buttonHost.appendChild?.(button);
   }
   ensurePlayerInventoryUtilityButtons(buttonHost, ownerDocument, moduleApi);
-  positionPlayerInventoryQuickButton(button, playersElement, { viewport });
+  placePlayerInventoryQuickButton(button, playersElement, { viewport, deferPlacement });
   return true;
 }
 
 function injectPlayerInventoryQuickButton(app, html) {
   const playersElement = resolvePlayerInventoryButtonAnchor(app, html);
-  ensurePlayerInventoryQuickButton(playersElement);
+  ensurePlayerInventoryQuickButton(playersElement, undefined, { deferPlacement: true });
 }
 
 export function refreshPlayerInventoryQuickButton(moduleApi = globalThis.game?.rebreyaMain) {
@@ -499,7 +524,7 @@ function registerPlayerInventoryQuickButtonHook() {
     injectPlayerInventoryQuickButton();
   });
   globalThis.addEventListener?.("resize", () => {
-    injectPlayerInventoryQuickButton();
+    refreshPlayerInventoryQuickButton();
   }, { passive: true });
 }
 
@@ -616,6 +641,7 @@ function createRebreyaControlChange() {
 function buildToolsRecord() {
   const economyToolName = `${MODULE_ID}-economy`;
   const inventoryToolName = `${MODULE_ID}-inventory`;
+  const alchemyToolName = `${MODULE_ID}-alchemy`;
   const groupsToolName = `${MODULE_ID}-groups`;
   const calendarToolName = `${MODULE_ID}-calendar`;
   const cosmologyToolName = `${MODULE_ID}-cosmology`;
@@ -654,6 +680,15 @@ function buildToolsRecord() {
         () => game.rebreyaMain?.openInventoryApp?.(),
         "Inventory control click failed."
       )
+    },
+    [alchemyToolName]: {
+      name: alchemyToolName,
+      order: 22,
+      title: game.i18n.localize("REBREYA_MAIN.Controls.OpenAlchemy"),
+      icon: "fa-solid fa-flask",
+      button: true,
+      visible: game.system?.id === "dnd5e",
+      onChange: createSafeAction(() => game.rebreyaMain?.openAlchemyCraftingApp?.(), "Alchemy control click failed.")
     },
     [groupsToolName]: {
       name: groupsToolName,
@@ -808,6 +843,7 @@ export function refreshEconomyLauncher() {
 }
 
 export function registerSceneControlsHook() {
+  registerPlayerHeroicInspirationHooks();
   registerBg3HotbarAutoAddSuppression();
   registerBg3HotbarStorageCommonActionsCompat();
   registerBg3HotbarDeathSavesCompat();
@@ -834,7 +870,9 @@ export function registerSceneControlsHook() {
     refreshSceneActivities();
   });
   const refreshSceneActivities=()=>game.rebreyaMain?.refreshSceneActivityApps?.()?.catch(error=>console.warn(`${MODULE_ID} | Scene activity refresh failed.`,error));
-  Hooks.on("updateUser",refreshSceneActivities);
+  Hooks.on("updateUser", (_user, changes) => {
+    if (changesUserAccess(changes)) refreshSceneActivities();
+  });
   Hooks.on("deleteActor",refreshSceneActivities);
   Hooks.on("updateActor",(_actor,changes)=>{
     if(Object.keys(changes??{}).some(key=>key==="ownership"||key.startsWith("ownership.")||key==="system.members")||changes?.system?.members)refreshSceneActivities();

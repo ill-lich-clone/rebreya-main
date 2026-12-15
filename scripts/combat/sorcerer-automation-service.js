@@ -1,4 +1,6 @@
+import { originatingCardId } from "../integrations/midi-usage-card.js?v=1.5.61";
 import { MODULE_ID, SUBCLASSES_COMPENDIUM_NAME } from "../constants.js";
+import { nativeEffectUpdate } from "../shared/active-effect-changes.js?v=1.6.3";
 
 const SORCERER_ADVANCEMENT_ROOT = "sorcerer-rework-v011";
 const REBREYA_SUBCLASSES_PACK_ID = `world.${SUBCLASSES_COMPENDIUM_NAME}`;
@@ -36,8 +38,6 @@ const RESET_COOLDOWN_CONTEXT_CLASS = "rebreya-reset-sorcerer-cooldown-context-it
 let cooldownContextHookRegistered = false;
 let cooldownContextClickFallbackRegistered = false;
 const cooldownContextRows = new WeakMap();
-const EFFECT_MODE_ADD = globalThis.CONST?.ACTIVE_EFFECT_MODES?.ADD ?? 2;
-const EFFECT_MODE_UPGRADE = globalThis.CONST?.ACTIVE_EFFECT_MODES?.UPGRADE ?? 4;
 const COMPONENT_PROPERTY_KEYS = Object.freeze(new Set(["vocal", "somatic", "verbal", "s"]));
 const DRACONIC_PROTECTION_DAMAGE_TYPES = Object.freeze(new Set(["acid", "cold", "fire", "lightning", "poison"]));
 const DAMAGE_TYPE_BY_LABEL = Object.freeze(new Map([
@@ -663,37 +663,28 @@ function spellDuration(activity) {
   };
 }
 
+const DURATION_SECONDS_PER_UNIT = {
+  second: 1,
+  seconds: 1,
+  round: 6,
+  rounds: 6,
+  turn: 6,
+  turns: 6,
+  minute: 60,
+  minutes: 60,
+  hour: 3600,
+  hours: 3600,
+  day: 86400,
+  days: 86400
+};
+
 function durationSeconds({ value, units }) {
-  const multipliers = {
-    round: 6,
-    rounds: 6,
-    turn: 6,
-    turns: 6,
-    minute: 60,
-    minutes: 60,
-    hour: 3600,
-    hours: 3600,
-    day: 86400,
-    days: 86400
-  };
-  return value * (multipliers[units] ?? 0);
+  return value * (DURATION_SECONDS_PER_UNIT[units] ?? 0);
 }
 
 function durationFromSeconds(seconds, preferredUnits) {
   const normalizedSeconds = Math.min(MAX_EXTENDED_DURATION_SECONDS, Math.max(0, seconds));
-  const multipliers = {
-    round: 6,
-    rounds: 6,
-    turn: 6,
-    turns: 6,
-    minute: 60,
-    minutes: 60,
-    hour: 3600,
-    hours: 3600,
-    day: 86400,
-    days: 86400
-  };
-  const multiplier = multipliers[preferredUnits] ?? 0;
+  const multiplier = DURATION_SECONDS_PER_UNIT[preferredUnits] ?? 0;
   if (multiplier && normalizedSeconds % multiplier === 0) {
     return { value: normalizedSeconds / multiplier, units: preferredUnits };
   }
@@ -705,7 +696,9 @@ function durationFromSeconds(seconds, preferredUnits) {
 
 function spellHasSave(activity) {
   const save = activity?.save ?? activity?.system?.save ?? activity?.item?.system?.save ?? {};
-  return Boolean(cleanText(save?.ability ?? save?.abilityId ?? save?.type));
+  const ability = save.ability ?? save.abilityId ?? save.type;
+  if (ability instanceof Set || Array.isArray(ability)) return Array.from(ability).some(key => typeof key === "string" && key.trim());
+  return typeof ability === "string" && Boolean(ability.trim());
 }
 
 function spellTargetCount(activity) {
@@ -897,7 +890,7 @@ function temporaryMetamagicEffectData(activity, { name, kind, changes, specialDu
     origin: origin || null,
     disabled: false,
     transfer: false,
-    changes: deepClone(changes ?? []),
+    system: { changes: deepClone(changes ?? []) },
     duration: {
       rounds: 1,
       turns: 1,
@@ -923,7 +916,7 @@ function draconicProtectionEffectData(activity, damageType) {
     kind: "draconicDragonProtection",
     changes: [{
       key: "system.traits.dr.value",
-      mode: EFFECT_MODE_ADD,
+      type: "add",
       value: type,
       priority: 20
     }],
@@ -940,8 +933,8 @@ function draconicDragonWingEffectData(activity, spent) {
     kind: "draconicDragonWing",
     changes: [{
       key: "system.attributes.movement.fly",
-      mode: EFFECT_MODE_UPGRADE,
-      value: String(flySpeed),
+      type: "upgrade",
+      value: flySpeed,
       priority: 20
     }],
     specialDuration: ["turnEndSource", "combatEnd"],
@@ -968,7 +961,7 @@ async function createActorEffects(actor, effects = []) {
   const rows = (effects ?? []).filter(Boolean).map((effect) => {
     const data = deepClone(effect);
     delete data._id;
-    return data;
+    return nativeEffectUpdate(data);
   });
   if (!rows.length || typeof actor?.createEmbeddedDocuments !== "function") {
     return [];
@@ -1064,6 +1057,15 @@ function metamagicOptions(actor) {
     });
   }
 
+  // Older actors may own only the CPR feat. It grants the same choice and never counts as a second copy.
+  if (!byId.has("quickened-spell")) {
+    const legacy = collectionValues(actor?.items).find(item => item.type === "feat"
+      && item.flags?.["chris-premades"]?.info?.identifier === "quickenedSpell");
+    if (legacy) byId.set("quickened-spell", {
+      id: "quickened-spell", label: legacy.name, detail: metamagicDescription(legacy), item: legacy,
+      cost: 2, costMode: "fixed", minCost: 2, maxCost: 2, stacking: "base", ownedCount: 1
+    });
+  }
   return Array.from(byId.values()).map((option) => {
     if (hasTranscendence && option.ownedCount > 1) {
       return {
@@ -1170,8 +1172,7 @@ function rollConfigMessageId(rollConfig = {}) {
   const messageIdFromElement = (element) => optionalText(element?.dataset?.messageId)
     ?? optionalText(element?.closest?.("[data-message-id]")?.dataset?.messageId);
   const event = rollConfig?.event ?? {};
-  const originatingMessage = rollConfig?.message?.getFlag?.("dnd5e", "originatingMessage")
-    ?? getProperty(rollConfig?.message, "flags.dnd5e.originatingMessage", undefined);
+  const originatingMessage = originatingCardId(rollConfig?.message);
   return cleanText(
     messageIdFromElement(event.target)
       ?? messageIdFromElement(event.currentTarget)
@@ -1191,8 +1192,7 @@ function rollConfigMessageId(rollConfig = {}) {
 
 function messageOriginatingMessageId(message) {
   return cleanText(
-    message?.getFlag?.("dnd5e", "originatingMessage")
-      ?? getProperty(message, "flags.dnd5e.originatingMessage", undefined)
+    originatingCardId(message)
   );
 }
 
@@ -2300,8 +2300,9 @@ export class SorcererAutomationService {
       if (id === "heightened-spell" && (!spellHasSave(activity) || targetUuids.length !== 1)) {
         return null;
       }
-      if (id === "extended-spell" && durationSeconds(spellDuration(activity)) < 60) {
-        return null;
+      if (id === "extended-spell") {
+        const seconds = durationSeconds(spellDuration(activity));
+        if (seconds < 60 || seconds >= MAX_EXTENDED_DURATION_SECONDS) return null;
       }
       if (id === "twinned-spell") {
         const range = spellRange(activity);
@@ -3221,29 +3222,36 @@ export class SorcererAutomationService {
       return true;
     }
 
-    const cooldowns = actorFlag(actor, COOLDOWNS_FLAG);
-    const changedCooldowns = [];
-    for (const [key, record] of Object.entries(cooldowns)) {
-      if (!hasOwnerTurnCooldown(record)) {
-        continue;
-      }
-      const remaining = cooldownRemaining(record);
-      if (remaining <= 0) {
-        continue;
-      }
-      const nextRemaining = remaining - 1;
-      cooldowns[key] = { ...record, remaining: nextRemaining };
-      changedCooldowns.push({ key, remaining: nextRemaining });
-    }
-    if (!changedCooldowns.length) {
+    const snapshot = this._paymentLocks.has(actor) ? null : actorFlag(actor, COOLDOWNS_FLAG);
+    if (snapshot && !Object.keys(snapshot).length) {
       return true;
     }
 
-    await setActorFlag(actor, COOLDOWNS_FLAG, cooldowns);
-    await Promise.all(changedCooldowns.map(({ key, remaining }) => (
-      this.#updateCooldownCards(actor, key, remaining)
-    )));
-    return true;
+    return this.#withActorPaymentLock(actor, async () => {
+      const cooldowns = snapshot ?? actorFlag(actor, COOLDOWNS_FLAG);
+      const changedCooldowns = [];
+      for (const [key, record] of Object.entries(cooldowns)) {
+        if (!hasOwnerTurnCooldown(record)) {
+          continue;
+        }
+        const remaining = cooldownRemaining(record);
+        if (remaining <= 0) {
+          continue;
+        }
+        const nextRemaining = remaining - 1;
+        cooldowns[key] = { ...record, remaining: nextRemaining };
+        changedCooldowns.push({ key, remaining: nextRemaining });
+      }
+      if (!changedCooldowns.length) {
+        return true;
+      }
+
+      await setActorFlag(actor, COOLDOWNS_FLAG, cooldowns);
+      await Promise.all(changedCooldowns.map(({ key, remaining }) => (
+        this.#updateCooldownCards(actor, key, remaining)
+      )));
+      return true;
+    });
   }
 
   #resolveCombatTurnActor(combat, updateData = {}) {
@@ -3390,7 +3398,7 @@ export class SorcererAutomationService {
       }
       const usageMessageId = this.#rollUsageMessageId(safeRolls);
       const rerolled = await activity.rollAttack({}, {}, usageMessageId
-        ? { data: { "flags.dnd5e.originatingMessage": usageMessageId } }
+        ? { data: { system: { origin: usageMessageId }, "flags.dnd5e.originatingMessage": usageMessageId } }
         : {});
       if (!rerolled && cost > 0) {
         await updateDocument(points, { "system.uses.spent": spent });
@@ -3668,12 +3676,14 @@ export class SorcererAutomationService {
     const previous = this._paymentLocks.get(actor) ?? Promise.resolve();
     let release;
     const next = new Promise((resolve) => { release = resolve; });
-    this._paymentLocks.set(actor, previous.catch(() => undefined).then(() => next));
+    const pending = previous.catch(() => undefined).then(() => next);
+    this._paymentLocks.set(actor, pending);
     await previous.catch(() => undefined);
     try {
       return await operation();
     }
     finally {
+      if (this._paymentLocks.get(actor) === pending) this._paymentLocks.delete(actor);
       release();
     }
   }

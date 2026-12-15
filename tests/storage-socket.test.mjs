@@ -26,6 +26,159 @@ import {
 } from "../scripts/data/storage-command-service.js";
 import { createEmptyStorageTriggerState } from "../scripts/data/storage-trigger-service.js";
 
+for (const mixed of [false, true]) {
+  test(`ground currency token deposits balances with restart-safe retries (${mixed ? "mixed" : "pp"})`, async () => {
+    const h = createHarness({ depositSource: resolveStorageDepositSource });
+    const source = { ...h.storageToken, id: "coin-source", uuid: "Scene.scene.Token.coin-source", flags: {
+      [MODULE_ID]: { groundPile: { enabled: true, coinPile: true }, storage: {
+        state: "opened", storageKind: "pile", manualCoins: { pp: 100, gp: mixed ? 1000 : 0 }
+      } }
+    } };
+    h.documents.set(source.uuid, source);
+    await h.storageService.configure(h.storageToken, { state: "opened", manualCoins: { sp: 2 } });
+    const request = depositPayload(h, { source: { kind: "storage-token", tokenUuid: source.uuid }, quantity: mixed ? 1 : 50 });
+    await h.service.deposit(request, { sender: h.gm });
+    assert.deepEqual(readStorageState(h.storageToken).manualCoins, { pp: mixed ? 100 : 50, gp: mixed ? 1000 : 0, sp: 2, cp: 0 });
+    assert.equal(readStorageState(h.storageToken).manualRows.length, 0);
+    await h.createCommandService().deposit(request, { sender: h.gm });
+    assert.equal(readStorageState(h.storageToken).manualCoins.pp, mixed ? 100 : 50);
+    assert.equal(readStorageState(source).coinsClaimed, mixed);
+    if (!mixed) assert.equal(readStorageState(source).manualCoins.pp, 50);
+  });
+}
+
+test("narrative character and group claims preserve the exact saved physical instance", async () => {
+  for (const destination of ["self", "party"]) {
+    const h = createHarness();
+    const itemData = { name: "Летопись", type: "loot", system: { quantity: 1, description: { value: "<h3>Летопись</h3><p>Saved instance</p>" } },
+      flags: { "rebreya-main": { gearId: "book", narrativeVariantId: "book-saved", narrativeTitle: "Летопись", narrativeDescription: "Saved instance", nonStackable: true } } };
+    await h.storageService.configure(h.storageToken, { state: "opened", manualRows: [{ rowId: "saved-book", name: "Летопись", quantity: 1, itemData }] });
+    const request = { tokenUuid: h.storageToken.uuid, characterTokenUuid: h.characterToken.uuid, rowId: "saved-book", destination, quantity: 1,
+      mutationId: `saved-book-${destination}`, target: destination === "party" ? { groupActorId: h.groupActor.id, folderId: null } : null };
+    await h.service.claimRow(request, { sender: h.player });
+    assert.equal(h.itemGrants.length, 1);
+    assert.deepEqual(h.itemGrants[0].row.itemData, itemData);
+    assert.equal(h.itemGrants[0].destination, destination);
+    await h.service.claimRow(request, { sender: h.player });
+    assert.equal(h.itemGrants.length, 1);
+  }
+});
+
+test("moving a coin token to a character grants wallet currency without container materialization", async () => {
+  const h = createHarness({ depositSource: resolveStorageDepositSource });
+  h.storageToken.flags[MODULE_ID].groundPile = { enabled: true, coinPile: true };
+  await h.storageService.configure(h.storageToken, { state: "opened", storageKind: "pile", manualCoins: { pp: 100, gp: 1000 } });
+  const request = { tokenUuid: h.storageToken.uuid, actorUuid: h.targetHero.uuid, mutationId: "move-coin-token", characterTokenUuid: h.characterToken.uuid };
+  await h.service.moveStorageTokenToCharacter(request, { sender: h.gm });
+  assert.equal(h.itemGrants.length, 0);
+  assert.equal(h.coinGrants.reduce((sum, grant) => sum + Number(grant.coins.pp ?? 0), 0), 100);
+  assert.equal(h.coinGrants.reduce((sum, grant) => sum + Number(grant.coins.gp ?? 0), 0), 1000);
+  await h.createCommandService().moveStorageTokenToCharacter(request, { sender: h.gm });
+  assert.equal(h.coinGrants.reduce((sum, grant) => sum + Number(grant.coins.pp ?? 0), 0), 100);
+});
+
+for (const failingSide of ["target", "source", "completion"]) {
+  test(`coin deposit ${failingSide} failure preserves balances and recovers without duplicate credit`, async () => {
+    const h = createHarness({ depositSource: resolveStorageDepositSource });
+    const source = { ...h.storageToken, id: "coin-source", uuid: "Scene.scene.Token.coin-source", flags: {
+      [MODULE_ID]: { groundPile: { enabled: true, coinPile: true }, storage: {
+        state: "opened", storageKind: "pile", manualCoins: { pp: 100, gp: 1000 }
+      } }
+    } };
+    h.documents.set(source.uuid, source);
+    await h.storageService.configure(h.storageToken, { state: "opened" });
+    let once = true;
+    const originalComplete = h.storageService.completeBulkClaimMutation.bind(h.storageService);
+    if (failingSide === "completion") h.storageService.completeBulkClaimMutation = async (...args) => {
+      if (once) { once = false; throw new Error("completion rejected"); }
+      return originalComplete(...args);
+    };
+    else (failingSide === "target" ? h.storageToken : source).beforeUpdate = patch => {
+      const next = patch[`flags.${MODULE_ID}.storage`];
+      if (once && (failingSide === "target" ? next?.manualCoins?.pp === 100 : next?.coinsClaimed === true)) {
+        once = false; throw new Error(`${failingSide} rejected`);
+      }
+    };
+    const request = depositPayload(h, { source: { kind: "storage-token", tokenUuid: source.uuid }, quantity: 1 });
+    await assert.rejects(h.service.deposit(request, { sender: h.gm }), /rejected/u);
+    if (failingSide === "completion") await assert.rejects(h.createCommandService().claimCoins({
+      tokenUuid: source.uuid, characterTokenUuid: h.characterToken.uuid, destination: "self", mutationId: "competing-credit"
+    }, { sender: h.gm }), /не завершён/u);
+    if (failingSide !== "completion") {
+      assert.equal(readStorageState(source).manualCoins.pp, 100);
+      assert.equal(readStorageState(source).coinsClaimed, false);
+      assert.equal(readStorageState(h.storageToken).manualCoins.pp, 0);
+    }
+    await h.createCommandService().deposit(request, { sender: h.gm });
+    assert.deepEqual(readStorageState(h.storageToken).manualCoins, { pp: 100, gp: 1000, sp: 0, cp: 0 });
+    assert.equal(readStorageState(source).coinsClaimed, true);
+    await h.createCommandService().deposit(request, { sender: h.gm });
+    assert.equal(readStorageState(h.storageToken).manualCoins.pp, 100);
+  });
+}
+
+test("concurrent partial coin deposits cannot overdraw the ground balance", async () => {
+  const h = createHarness({ depositSource: resolveStorageDepositSource });
+  const source = { ...h.storageToken, id: "coin-source", uuid: "Scene.scene.Token.coin-source", flags: {
+    [MODULE_ID]: { groundPile: { enabled: true, coinPile: true }, storage: {
+      state: "opened", storageKind: "pile", manualCoins: { pp: 100 }
+    } }
+  } };
+  h.documents.set(source.uuid, source);
+  await h.storageService.configure(h.storageToken, { state: "opened" });
+  const results = await Promise.allSettled(["a", "b"].map(mutationId => h.service.deposit(
+    depositPayload(h, { source: { kind: "storage-token", tokenUuid: source.uuid }, quantity: 60, mutationId }), { sender: h.gm }
+  )));
+  assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+  assert.equal(readStorageState(h.storageToken).manualCoins.pp, 60);
+  assert.equal(readStorageState(source).manualCoins.pp, 40);
+});
+
+test("coin deposit resumes from a source-only crash reservation", async () => {
+  const h = createHarness({ depositSource: resolveStorageDepositSource });
+  const source = { ...h.storageToken, id: "coin-source", uuid: "Scene.scene.Token.coin-source", flags: {
+    [MODULE_ID]: { groundPile: { enabled: true, coinPile: true }, storage: {
+      state: "opened", storageKind: "pile", manualCoins: { pp: 100 }
+    } }
+  } };
+  h.documents.set(source.uuid, source);
+  await h.storageService.configure(h.storageToken, { state: "opened" });
+  let crashState;
+  const bind = h.storageService.bindBulkClaimMutation.bind(h.storageService);
+  h.storageService.bindBulkClaimMutation = async (...args) => {
+    const result = await bind(...args);
+    if (!crashState && args[0] === source) crashState = clone(readStorageState(source));
+    return result;
+  };
+  h.storageToken.beforeUpdate = patch => {
+    if (patch[`flags.${MODULE_ID}.storage`]?.manualCoins?.pp === 50) throw new Error("crash before target credit");
+  };
+  const request = depositPayload(h, { source: { kind: "storage-token", tokenUuid: source.uuid }, quantity: 50 });
+  await assert.rejects(h.service.deposit(request, { sender: h.gm }), /crash/u);
+  delete h.storageToken.beforeUpdate;
+  await source.update({ [`flags.${MODULE_ID}.storage`]: crashState });
+  await h.createCommandService().deposit(request, { sender: h.gm });
+  assert.equal(readStorageState(h.storageToken).manualCoins.pp, 50);
+  assert.equal(readStorageState(source).manualCoins.pp, 50);
+});
+
+test("gold-only coin token wallet transfer recovers the interrupted denomination before empty ones", async () => {
+  const h = createHarness({ depositSource: resolveStorageDepositSource });
+  h.storageToken.flags[MODULE_ID].groundPile = { enabled: true, coinPile: true };
+  await h.storageService.configure(h.storageToken, { state: "opened", storageKind: "pile", manualCoins: { gp: 100 } });
+  const claim = h.storageService.claim.bind(h.storageService);
+  let fail = true;
+  h.storageService.claim = async (...args) => {
+    if (fail && args[1].denomination === "gp") { fail = false; throw new Error("source debit rejected"); }
+    return claim(...args);
+  };
+  const request = { tokenUuid: h.storageToken.uuid, actorUuid: h.targetHero.uuid, mutationId: "interrupted-gold", characterTokenUuid: h.characterToken.uuid };
+  await assert.rejects(h.service.moveStorageTokenToCharacter(request, { sender: h.gm }), /debit rejected/u);
+  await h.createCommandService().moveStorageTokenToCharacter(request, { sender: h.gm });
+  assert.equal(h.coinGrants.reduce((sum, grant) => sum + Number(grant.coins.gp ?? 0), 0), 100);
+  assert.equal(readStorageState(h.storageToken).coinsClaimed, true);
+});
+
 test("coin claims validate a denomination and credit only the selected stack", async () => {
   const harness = createHarness();
   const access = { tokenUuid: harness.storageToken.uuid, characterTokenUuid: harness.characterToken.uuid };
@@ -214,6 +367,7 @@ function createHarness({
   createChatMessage = null,
   logger = null,
   triggerService = null,
+  template = { name: "Тестовый набор", form: { itemCount: 1 } },
   lootgenTemplateItems = null
 } = {}) {
   const player = { id: "player", name: playerName, isGM: false };
@@ -288,7 +442,7 @@ function createHarness({
     name: "Сундук",
     parent: scene,
     actor: storageActor,
-    flags: {},
+    flags: { [MODULE_ID]: { storage: { template } } },
     getFlag(scope, key) {
       return this.flags?.[scope]?.[key];
     },
@@ -764,6 +918,20 @@ test("recording a Journal row creates one exact Item on the authoritative reader
   assert.equal(harness.hero.items.contents.length, 1);
 });
 
+test("player records a storage note into an owned group and reads that exact group record", async () => {
+  const harness = createHarness({ journalReader: { read: async () => ({ name: "Group notes", pages: [{ text: "shared" }] }) } });
+  harness.groupActor.testUserPermission = (user, permission) => user.id === harness.player.id && permission === "OWNER";
+  await harness.storageService.configure(harness.storageToken, { state: "opened", manualRows: [{ rowKind: "journal", rowId: "notes", sourceId: "JournalEntry.notes", sourceType: "journal", sourceDocumentName: "JournalEntry", name: "Group notes", quantity: 1 }] });
+  const result = await harness.service.recordJournal({ tokenUuid: harness.storageToken.uuid, characterTokenUuid: harness.characterToken.uuid,
+    groupActorId: harness.groupActor.id, rowId: "notes", mutationId: "group-note" }, { sender: harness.player });
+  assert.equal(result.actorId, harness.groupActor.id); assert.equal(harness.hero.items.contents.length, 0);
+  const item = harness.groupActor.items.contents[0];
+  assert.deepEqual(await harness.service.readJournalRecord({ itemUuid: item.uuid }, { sender: harness.player }), { name: "Group notes", pages: [{ text: "shared" }] });
+  harness.groupActor.testUserPermission = () => false;
+  await assert.rejects(harness.service.recordJournal({ tokenUuid: harness.storageToken.uuid, characterTokenUuid: harness.characterToken.uuid,
+    groupActorId: harness.groupActor.id, rowId: "notes", mutationId: "denied-group-note" }, { sender: harness.player }), /прав|владельц/iu);
+});
+
 test("Journal record creation repeats storage access and sends GM records to the active group", async () => {
   const harness = createHarness({ distance: 11 });
   await harness.storageService.configure(harness.storageToken, {
@@ -854,8 +1022,22 @@ test("direct Journal page drop creates one linked record in the exact group and 
   assert.equal(harness.folderAssignments.at(-1).folderId, "folder-a");
   await assert.rejects(
     harness.service.recordJournalDrop({ ...request, mutationId: "record-drop-player" }, { sender: harness.player }),
-    /мастер/iu
+    /прав|владельц/iu
   );
+});
+
+test("player can drop a readable note into an owned group but cannot expose a protected source", async () => {
+  const harness = createHarness();
+  harness.groupActor.testUserPermission = (user, permission) => user.id === harness.player.id && permission === "OWNER";
+  const page = { uuid: "JournalEntry.notes.JournalEntryPage.page-a", documentName: "JournalEntryPage", name: "Read me",
+    testUserPermission: (_user, permission) => permission === "OBSERVER" };
+  harness.documents.set(page.uuid, page);
+  const request = { sourceUuid: page.uuid, documentName: page.documentName, groupActorId: harness.groupActor.id, folderId: "folder-a", mutationId: "player-readable-note" };
+  const created = await harness.service.recordJournalDrop(request, { sender: harness.player });
+  assert.equal(created.actorId, harness.groupActor.id); assert.equal(harness.groupActor.items.contents.length, 1);
+  page.testUserPermission = () => false;
+  await assert.rejects(harness.service.recordJournalDrop({ ...request, mutationId: "secret-source" }, { sender: harness.player }), /чтени|прав/iu);
+  assert.equal(harness.groupActor.items.contents.length, 1);
 });
 
 test("reading a Journal record authorizes its parent Actor and returns the exact buttonless snapshot source", async () => {
@@ -2473,6 +2655,7 @@ test("storage template configuration validates exact operation-bound payloads", 
 test("active GM assigns authoritative detached snapshots and rejects unauthorized or conflicting retries", async () => {
   let revision = 1;
   const h = createHarness({
+    template: null,
     lootgenTemplateItems: {
       async buildSnapshot(itemUuid) {
         if (itemUuid !== "Item.template") throw new Error("not a template");
@@ -2931,50 +3114,82 @@ test("Journal deposits are GM-only, quantity-one, re-resolved, and consumed only
   assert.deepEqual(readStorageState(harness.storageToken).manualRows, [journalSource.row]);
 });
 
-test("Journal rows are rejected before every claim materialization path while GM deletion remains available", async () => {
-  const materialized = [];
-  const harness = createHarness({
-    durabilityService: {
-      async getOrBuildDurability() { throw new Error("Journal durability must be skipped"); }
-    },
-    containerItemService: {
-      async materializeToActorOnce(...args) { materialized.push(args); }
-    }
-  });
-  await harness.storageService.configure(harness.storageToken, {
-    state: "opened",
-    manualRows: [{
-      rowKind: "journal",
-      rowId: "journal-row",
-      stackKey: "",
-      sourceId: "JournalEntry.notes",
-      sourceType: "journal",
-      name: "Полевые заметки",
-      img: "icons/book.webp",
-      quantity: 1
-    }]
-  });
+test("journal row transfer creates an openable reference and claims exactly once", async () => {
+  const harness = createHarness({ journalReader: { read: async () => ({ name: "Заметки", pages: [{ text: "содержимое" }] }) },
+    durabilityService: { async getOrBuildDurability() { throw new Error("Journal durability must be skipped"); } } });
+  await harness.storageService.configure(harness.storageToken, { state: "opened", manualRows: [{
+    rowKind: "journal", rowId: "journal-row", stackKey: "", sourceId: "JournalEntry.notes.JournalEntryPage.page-a",
+    sourceType: "journal", sourceDocumentName: "JournalEntryPage", name: "Полевые заметки", img: "icons/book.webp", quantity: 1
+  }] });
+  const request = { tokenUuid: harness.storageToken.uuid, characterTokenUuid: harness.characterToken.uuid,
+    rowId: "journal-row", destination: "self", quantity: 1, target: null, mutationId: "journal-claim" };
+  await harness.service.claimRow(request, { sender: harness.player });
+  await harness.service.claimRow(request, { sender: harness.player });
+  assert.equal(harness.itemGrants.length, 1);
+  assert.deepEqual(harness.itemGrants[0].row.itemData.flags[MODULE_ID].journalRecord,
+    { version: 1, sourceUuid: "JournalEntry.notes.JournalEntryPage.page-a", documentName: "JournalEntryPage" });
+  assert.equal(harness.itemGrants[0].row.itemData.type, "loot");
+  const [record] = await harness.hero.createEmbeddedDocuments("Item", [harness.itemGrants[0].row.itemData]);
+  assert.deepEqual(await harness.service.readJournalRecord({ itemUuid: record.uuid }, { sender: harness.player }),
+    { name: "Заметки", pages: [{ text: "содержимое" }] });
+  assert.deepEqual(readStorageState(harness.storageToken).claimedRowIds, ["journal-row"]);
+});
 
-  await assert.rejects(
-    harness.service.claimRow({
-      tokenUuid: harness.storageToken.uuid,
-      characterTokenUuid: harness.characterToken.uuid,
-      rowId: "journal-row",
-      destination: "self",
-      quantity: 1,
-      target: null,
-      mutationId: "journal-claim"
-    }, { sender: harness.player }),
-    /журнал.*нельзя забрать/iu
-  );
-  assert.deepEqual(harness.itemGrants, []);
-  assert.deepEqual(harness.groundCalls, []);
-  assert.deepEqual(materialized, []);
+test("journal row can move to a party folder through inventory ingress", async () => {
+  const harness = createHarness();
+  await harness.storageService.configure(harness.storageToken, { state: "opened", manualRows: [{
+    rowKind: "journal", rowId: "journal-row", sourceId: "JournalEntry.notes", sourceType: "journal",
+    sourceDocumentName: "JournalEntry", name: "Заметки", quantity: 1
+  }] });
+  const request = { tokenUuid: harness.storageToken.uuid, characterTokenUuid: harness.characterToken.uuid,
+    rowId: "journal-row", destination: "party", quantity: 1,
+    target: { groupActorId: harness.groupActor.id, folderId: "folder-a" }, mutationId: "journal-party" };
+  await harness.service.claimRow(request, { sender: harness.player });
+  assert.equal(harness.itemGrants.length, 1);
+  assert.deepEqual(harness.itemGrants[0].row.itemData.flags[MODULE_ID].journalRecord,
+    { version: 1, sourceUuid: "JournalEntry.notes", documentName: "JournalEntry" });
+  assert.deepEqual(readStorageState(harness.storageToken).claimedRowIds, ["journal-row"]);
+});
+
+test("journal row moves out of nested storage", async () => {
+  const harness = createHarness();
+  const bag = buildStorageContainerRow({ containerId: "notes-bag", storageKind: "bag", name: "Сумка", state: {
+    state: "opened", manualRows: [{ rowKind: "journal", rowId: "journal-row", sourceId: "JournalEntry.notes",
+      sourceType: "journal", sourceDocumentName: "JournalEntry", name: "Заметки", quantity: 1 }], generatedRows: []
+  } }, { rowId: "bag-row" });
+  await harness.storageService.configure(harness.storageToken, { state: "opened", manualRows: [bag] });
+  await harness.service.claimRow({ tokenUuid: harness.storageToken.uuid, characterTokenUuid: harness.characterToken.uuid,
+    path: ["bag-row"], rowId: "journal-row", destination: "self", quantity: 1, target: null, mutationId: "nested-journal" }, { sender: harness.player });
+  assert.deepEqual(harness.itemGrants[0].row.itemData.flags[MODULE_ID].journalRecord,
+    { version: 1, sourceUuid: "JournalEntry.notes", documentName: "JournalEntry" });
+  assert.deepEqual(readStorageStateAtPath(harness.storageToken, ["bag-row"]).claimedRowIds, ["journal-row"]);
+});
+
+test("journal transfer after a lost debit response never duplicates the item", async () => {
+  const harness = createHarness();
+  await harness.storageService.configure(harness.storageToken, { state: "opened", manualRows: [{
+    rowKind: "journal", rowId: "journal-row", sourceId: "JournalEntry.notes", sourceType: "journal",
+    sourceDocumentName: "JournalEntry", name: "Заметки", quantity: 1
+  }] });
+  const claim = harness.storageService.claim.bind(harness.storageService); let fail = true;
+  harness.storageService.claim = async (...args) => { const result = await claim(...args); if (fail) { fail = false; throw new Error("lost response"); } return result; };
+  const request = { tokenUuid: harness.storageToken.uuid, characterTokenUuid: harness.characterToken.uuid,
+    rowId: "journal-row", destination: "self", quantity: 1, target: null, mutationId: "journal-retry" };
+  await assert.rejects(harness.service.claimRow(request, { sender: harness.player }), /lost response/u);
+  await harness.createCommandService().claimRow(request, { sender: harness.player });
+  assert.equal(harness.itemGrants.length, 1);
+  assert.deepEqual(readStorageState(harness.storageToken).claimedRowIds, ["journal-row"]);
+});
+
+test("journal grant failure leaves storage note untouched", async () => {
+  const harness = createHarness({ rejectItemGrant: true });
+  await harness.storageService.configure(harness.storageToken, { state: "opened", manualRows: [{
+    rowKind: "journal", rowId: "journal-row", sourceId: "JournalEntry.notes", sourceType: "journal",
+    sourceDocumentName: "JournalEntry", name: "Заметки", quantity: 1
+  }] });
+  await assert.rejects(harness.service.claimRow({ tokenUuid: harness.storageToken.uuid, characterTokenUuid: harness.characterToken.uuid,
+    rowId: "journal-row", destination: "self", quantity: 1, target: null, mutationId: "journal-failed" }, { sender: harness.player }), /grant failed/u);
   assert.deepEqual(readStorageState(harness.storageToken).claimedRowIds, []);
-
-  const deleted = await harness.storageService.deleteRow(harness.storageToken, "journal-row");
-  assert.deepEqual(deleted.manualRows, []);
-  assert.equal(deleted.state, "empty");
 });
 
 test("RebreyaMainModule preserves the exact Journal source in an active-GM deposit", async () => {
@@ -3444,6 +3659,11 @@ test("dead NPC storage open reuses player access checks, allows GM, and rejects 
       corpseMaterialization: { version: 1, status: "complete" }
     }
   };
+  await assert.rejects(materializedHarness.service.open({
+    tokenUuid: materializedHarness.storageToken.uuid,
+    characterTokenUuid: materializedHarness.characterToken.uuid
+  }, { sender: materializedHarness.player }), /не является хранилищем/iu);
+  materializedHarness.storageToken.actor.system.attributes.hp.value = 0;
   const materializedResult = await materializedHarness.service.open({
     tokenUuid: materializedHarness.storageToken.uuid,
     characterTokenUuid: materializedHarness.characterToken.uuid

@@ -1,5 +1,5 @@
 import { DisarmError, evaluateDisarmRules, resolveDisarmOutcome } from "./disarm-rules.js?v=1.4.252";
-import { itemInstanceFingerprint } from "../application/item-instance-workflow.js";
+import { itemInstanceFingerprint } from "../application/item-instance-workflow.js?v=1.5.105";
 
 /** One durable owner; human decisions return between commands and never hold a queue. */
 export class DisarmService {
@@ -123,7 +123,7 @@ export class DisarmService {
       const rules = evaluateDisarmRules({ ...record, ...live.saveConditions, saveAbility: intent.saveAbility });
       record = await this.#phase(record, "save-rolling", { saveAbility: intent.saveAbility, saveMode: rules.saveMode }, context);
       try {
-        const saveRoll = await this.rollAdapter.save(live.targetActor, intent.saveAbility, rules.saveMode);
+        const saveRoll = await this.rollAdapter.save(live.targetActor, intent.saveAbility, rules.saveMode,{item:live.targetItem});
         record = await this.#phase(record, "save-resolved", { saveRoll, dropped: resolveDisarmOutcome({ attackTotal: record.attackRoll.total, saveTotal: saveRoll.total }).dropped }, context);
       } catch (error) {
         await context.assertAuthority();

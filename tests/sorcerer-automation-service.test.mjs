@@ -841,7 +841,7 @@ test("a synchronous dnd5e pre-use hook completes Sorcerer preflight before one p
       }
     };
     registerCombatHooks(moduleApi);
-    const preUse = handlers.get("dnd5e.preUseActivity")?.[0];
+    const preUse = handlers.get("dnd5e.preUseActivity")?.find(callback => callback.name !== "canUseActivityFromLiveToken");
     const activity = makeSorcererSpell(actor);
     activity.use = async (...args) => {
       resumedUses.push(args);
@@ -904,7 +904,7 @@ test("a generic deferred cancellation happens after Sorcerer preflight but befor
       },
       combatAttackService: { applyDnd5ePreUseActivity: () => true }
     });
-    const preUse = handlers.get("dnd5e.preUseActivity")?.[0];
+    const preUse = handlers.get("dnd5e.preUseActivity")?.find(callback => callback.name !== "canUseActivityFromLiveToken");
     const activity = makeSorcererSpell(actor);
     activity.use = async (...args) => {
       resumedUses += 1;
@@ -991,7 +991,7 @@ test("a generic deferred resume reaches one paid Sorcerer final cast after neutr
         }
       }
     });
-    const preUse = handlers.get("dnd5e.preUseActivity")?.[0];
+    const preUse = handlers.get("dnd5e.preUseActivity")?.find(callback => callback.name !== "canUseActivityFromLiveToken");
     const activity = makeSorcererSpell(actor, { baseLevel: 3 });
     activity.use = async (...args) => {
       resumedUses.push(args);
@@ -1059,7 +1059,7 @@ test("RED: Sorcerer preflight does not reach native dnd5e usage when spell react
         }
       }
     });
-    const preUse = handlers.get("dnd5e.preUseActivity")?.[0];
+    const preUse = handlers.get("dnd5e.preUseActivity")?.find(callback => callback.name !== "canUseActivityFromLiveToken");
     const activity = makeSorcererSpell(actor, { baseLevel: 3 });
     activity.use = async (usageConfig, ...rest) => {
       usageConfigs.push(usageConfig);
@@ -1763,6 +1763,35 @@ test("RED: level-three virtual-slot cooldown counts down on each owner turn", as
   assert.deepEqual(actor.getFlag(MODULE_ID, "sorcererAutomation.virtualSlotCooldowns"), {
     "fireball:3": { remaining: 0 }
   });
+});
+
+test("overlapping turns of the same Sorcerer each decrement the virtual-slot cooldown", async () => {
+  const actor = levelActor(5, { includePoints: true });
+  const service = new SorcererAutomationService({});
+  const flag = "sorcererAutomation.virtualSlotCooldowns";
+  await actor.setFlag(MODULE_ID, flag, { "fireball:3": { remaining: 3 } });
+  const setFlag = actor.setFlag.bind(actor);
+  const firstWrite = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const written = [];
+  actor.setFlag = async (scope, key, value) => {
+    written.push(value["fireball:3"].remaining);
+    if (written.length === 1) {
+      firstWrite.resolve();
+      await release.promise;
+    }
+    return setFlag(scope, key, value);
+  };
+  const combat = { combatant: { actor } };
+  const first = service.handleCombatTurnChange(combat, { turn: 0, round: 1 });
+  await Promise.race([firstWrite.promise, first]);
+  const second = service.handleCombatTurnChange(combat, { turn: 0, round: 2 });
+  await new Promise(setImmediate);
+  release.resolve();
+  await Promise.all([first, second]);
+
+  assert.deepEqual(written, [2, 1]);
+  assert.equal(actor.getFlag(MODULE_ID, flag)["fireball:3"].remaining, 1);
 });
 
 test("RED: an unrelated combatant turn leaves another Sorcerer's cooldown unchanged", async () => {
@@ -3664,7 +3693,10 @@ test("Elemental Affinity ignores spells that do not match the draconic damage ty
   assert.equal(activity.damage.parts.some((part) => part._id === "rebreya-draconic-elemental-affinity"), false);
 });
 
-test("Draconic Dragon Protection creates a temporary resistance effect with its Sorcery Point cost", async () => {
+test("Draconic Dragon Protection creates a temporary resistance effect with its Sorcery Point cost", async (t) => {
+  const currentGame = game;
+  currentGame.release = { generation: 14 };
+  t.after(() => { delete currentGame.release; });
   const actor = metamagicActor();
   addMetamagic(actor, "draconic-dragon-protection", 1, "base", {
     metamagicAutomation: "draconic-dragon-protection"
@@ -3683,8 +3715,10 @@ test("Draconic Dragon Protection creates a temporary resistance effect with its 
   assert.equal(pointsItem(actor).system.uses.spent, 3);
   assert.equal(actor.createdEffects.length, 1);
   const effect = actor.createdEffects[0].rows[0];
-  const resistance = effect.changes.find((change) => change.key === "system.traits.dr.value");
-  assert.equal(resistance.mode, 2);
+  assert.equal(effect.changes, undefined);
+  const resistance = effect.system.changes.find((change) => change.key === "system.traits.dr.value");
+  assert.equal(resistance.type, "add");
+  assert.equal(resistance.priority, 20);
   assert.equal(resistance.value, "acid");
   assert.deepEqual(effect.flags.dae.specialDuration, ["turnStartSource", "combatEnd"]);
   assert.equal(effect.flags[MODULE_ID].sorcererAutomation.kind, "draconicDragonProtection");
@@ -3735,7 +3769,10 @@ test("Draconic Dragon Spell requires spell damage matching the dragon ancestor b
   assert.equal(activity.damage.parts.some((part) => part._id === "rebreya-draconic-dragon-spell"), false);
 });
 
-test("Draconic Dragon Wing creates temporary flight equal to ten feet per selected Sorcery Point", async () => {
+test("Draconic Dragon Wing creates temporary flight equal to ten feet per selected Sorcery Point", async (t) => {
+  const currentGame = game;
+  currentGame.release = { generation: 14 };
+  t.after(() => { delete currentGame.release; });
   const actor = metamagicActor();
   addMetamagic(actor, "draconic-dragon-wing", 3, "base", {
     costMode: "variable",
@@ -3758,9 +3795,11 @@ test("Draconic Dragon Wing creates temporary flight equal to ten feet per select
   assert.equal(pointsItem(actor).system.uses.spent, 4);
   assert.equal(actor.createdEffects.length, 1);
   const effect = actor.createdEffects[0].rows[0];
-  const flight = effect.changes.find((change) => change.key === "system.attributes.movement.fly");
-  assert.equal(flight.mode, 4);
-  assert.equal(flight.value, "20");
+  assert.equal(effect.changes, undefined);
+  const flight = effect.system.changes.find((change) => change.key === "system.attributes.movement.fly");
+  assert.equal(flight.type, "upgrade");
+  assert.equal(flight.value, 20);
+  assert.equal(flight.priority, 20);
   assert.deepEqual(effect.flags.dae.specialDuration, ["turnEndSource", "combatEnd"]);
   assert.equal(effect.flags[MODULE_ID].sorcererAutomation.kind, "draconicDragonWing");
 });
@@ -3854,11 +3893,11 @@ test("RED: Seeking reroll retains dnd5e's originating usage-message reference", 
     sorcererVirtualSpellLevel: 1,
     sorcererMetamagic: { ids: ["seeking-spell"] }
   }, {}, {}), true);
-  await service.applyDnd5ePostAttackRoll([{ isFailure: true, parent: { flags: { dnd5e: { originatingMessage: "usage-card" } } } }], {
+  await service.applyDnd5ePostAttackRoll([{ isFailure: true, parent: { system: { origin: {id:"usage-card"} } } }], {
     subject: activity,
     ammoUpdate: null
   });
-  assert.equal(messageConfig.data["flags.dnd5e.originatingMessage"], "usage-card");
+  assert.equal(messageConfig.data.system.origin, "usage-card");
 });
 
 test("RED: simultaneous virtual casts serialize Sorcery Point payment for one actor", async () => {
@@ -3999,4 +4038,63 @@ test("failed final Twinned cast leaves the native target selection alone while r
     globalThis.fromUuid = previousFromUuid;
     globalThis.game = previousGame;
   }
+});
+
+test("saved Quickened feat uses two points from the existing Sorcerer resource and only the selected native slot; abort refunds", async () => {
+  for (const cancelled of [false,true]) {
+    const actor=levelActor(5,{includePoints:true});
+    const points=pointsItem(actor);
+    const formula="@scale.sorcerer-rework-v011.sorcery-points";
+    points._source={system:{uses:{max:formula,recovery:[{period:"lr",type:"recoverAll",formula:""}]}}};
+    points.system.uses.max=32;
+    actor.system.spells={spell1:{value:4},spell2:{value:3}};
+    actor.items.contents.push(makeItemFromData(actor,{type:"feat",name:"Метамагия: Быстрое заклинание",
+      system:{identifier:"metamagic-quickened-spell"},flags:{"chris-premades":{info:{identifier:"quickenedSpell"}}}},"oldQuickened"));
+    const service=new SorcererAutomationService({});
+    const activity=makeSorcererSpell(actor,{baseLevel:1,system:{activation:{type:"action",value:1}}});
+    let preflight,final;
+    activity.use=async usage=>{
+      if(!preflight){preflight=usage;return {};}
+      final=usage;
+      if(cancelled)return undefined;
+      if(usage.consume.spellSlot)actor.system.spells[usage.spell.slot].value--;
+      return {message:{}};
+    };
+    const usage={spell:{slot:"spell2"},consume:{spellSlot:true},sorcererVirtualSpellLevel:{spellLevel:2,castingMode:"normal",metamagic:{ids:["quickened-spell"]}}};
+    service.deferDnd5ePreUseActivity(activity,usage,{},{});
+    await waitForDeferredActivityUse();assert.ok(preflight);
+    service.finalizeDnd5ePreUseActivity(activity,completeReactionCheck(preflight),{},{});
+    await waitForDeferredActivityUse();
+    assert.deepEqual(final.activation,{type:"bonus",value:1});
+    assert.equal(points.system.uses.spent,cancelled?0:2);
+    assert.equal(actor.system.spells.spell2.value,cancelled?3:2);
+    assert.equal(actor.system.spells.spell1.value,4);
+    assert.equal(points._source.system.uses.max,formula);
+    assert.ok(points.updates.every(patch=>Object.keys(patch).every(path=>path==="system.uses.spent")));
+  }
+});
+
+test("metamagic requires a nonempty dnd5e 6 save ability set before spending points", async () => {
+  for (const id of ["careful-spell", "heightened-spell"]) {
+    const actor = metamagicActor(), service = new SorcererAutomationService({});
+    await service.syncSorceryPoints(actor);
+    const use = () => ({sorcererVirtualSpellLevel: 1, sorcererMetamagic: {ids: [id], targetUuids: ["Token.enemy"]}});
+    const activity = makeSorcererSpell(actor, {activity: {save: {ability: new Set()}}});
+    assert.equal(await service.applyDnd5ePreUseActivity(activity, use(), {}, {}), false);
+    assert.equal(pointsItem(actor).system.uses.spent, 0);
+    activity.save.ability.add("wis");
+    assert.equal(await service.applyDnd5ePreUseActivity(activity, use(), {}, {}), true);
+  }
+});
+
+test("Extended Spell doubles sixty seconds and never shortens an already longer spell", async () => {
+  const actor = metamagicActor(), service = new SorcererAutomationService({});
+  await service.syncSorceryPoints(actor);
+  const use = () => ({sorcererVirtualSpellLevel: 1, sorcererMetamagic: {ids: ["extended-spell"]}});
+  const cast = (value,units,config) => service.applyDnd5ePreUseActivity(makeSorcererSpell(actor,{system:{duration:{value,units}}}), config, {}, {});
+  assert.equal(await cast(2,"day",use()),false);
+  assert.equal(pointsItem(actor).system.uses.spent,0);
+  const config = use();
+  assert.equal(await cast(60,"second",config),true);
+  assert.deepEqual(config.spellCast.duration,{value:120,units:"second"});
 });

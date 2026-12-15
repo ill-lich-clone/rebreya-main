@@ -1,8 +1,11 @@
-import { planItemInstanceMutation } from "../data/item-instance-rules.js";
+import { planItemInstanceMutation } from "../data/item-instance-rules.js?v=1.4.379";
 import { ReputationPanel } from "./reputation-panel.js?v=1.4.251";
+import { InventoryCraftingView } from "./inventory-crafting-view.js?v=1.6.54";
 import { MODULE_ID } from "../constants.js";
+import { canViewItem } from "../infrastructure/foundry/item-source-resolver.js?v=1.4.377";
+import { getPlantExtractionData } from "../data/alchemy-extraction-service.js";
 import { REBREYA_TOOLS } from "../constants.js";
-import { GROUP_CONTEXT_ERRORS } from "../data/group-context-service.js";
+import { GROUP_CONTEXT_ERRORS } from "../data/group-context-service.js?v=1.5.90";
 import {
   buildInventoryFolderSearchIndex,
   buildInventoryFolderTree,
@@ -13,9 +16,11 @@ import {
   normalizePinnedFolderIds,
   projectInventoryFolderRows,
   resolveInventoryDropFolderId
-} from "../data/inventory-folder-tree.js?v=1.4.318";
+} from "../data/inventory-folder-tree.js?v=1.6.1";
+import { inventoryWeightToPounds } from "../data/inventory-weight.js?v=1.5.94";
 import { normalizeInventoryAcquisitionHistory } from "../data/inventory-acquisition-history.js?v=1.4.318";
-import { buildPartyInventoryItemDragData } from "../integrations/inventory-sync.js?v=1.4.327";
+import { buildPartyInventoryItemDragData } from "../integrations/inventory-sync.js?v=1.6.44";
+import { promptStorageTransferQuantity } from "./storage-transfer-ui.js?v=1.5.10";
 import {
   INVENTORY_INGRESS_RULE_FIELD_DEFINITIONS,
   normalizeInventoryIngressRule,
@@ -63,6 +68,25 @@ export async function openInventoryItem(item, {
   await item?.sheet?.render?.(true);
   bringAppToFront(item?.sheet);
   return "sheet";
+}
+
+export async function openInventoryItemSource(item, { moduleApi, hints = {}, openViewer } = {}) {
+  if (isJournalRecordItem(item)) return openInventoryItem(item, { moduleApi, openViewer });
+  if (item?.flags?.[MODULE_ID]?.narrativeVariantId || item?.getFlag?.(MODULE_ID, "narrativeVariantId")) {
+    return canViewItem(item) ? openInventoryItem(item, { moduleApi, openViewer }) : null;
+  }
+  if (moduleApi.alchemyExtractionService && item?.type === "loot" && item.parent && canViewItem(item)) {
+    try {
+      const { materialById } = await moduleApi.getModel();
+      if (getPlantExtractionData(item, materialById)) return openInventoryItem(item, { moduleApi, openViewer });
+    } catch { /* Keep ordinary source inspection available when the economy model cannot be read. */ }
+  }
+  let source = null;
+  try { source = await moduleApi.resolveItemSource?.(item, hints) ?? null; }
+  catch { /* An unavailable external source still permits the inventory Item sheet. */ }
+  const target = canViewItem(source) ? source : (canViewItem(item) ? item : null);
+  if (!target) return null;
+  return openInventoryItem(target, { moduleApi });
 }
 
 const KNOWN_GROUP_CONTEXT_ERROR_MESSAGES = new Set([
@@ -2530,12 +2554,16 @@ function mapDowntimeRequest(request, actionCatalogById = new Map()) {
     hasResources: resourceActions.length > 0,
     hasCheckActions: checkActions.length > 0,
     hasResultActions: resultActions.length > 0,
-    isArchived: DOWNTIME_ARCHIVE_STATUSES.has(status),
+    isArchived: DOWNTIME_ARCHIVE_STATUSES.has(status)
+      && !(status === "completed" && request.alchemyCraft && !request.alchemyCraft.itemId)
+      && !request.alchemyCraft?.refundPending,
     hasResult: Boolean(cleanText(request?.result)),
-    canApprove: status === "pending" || status === "returned",
-    canReturn: status === "pending" || status === "approved",
-    canReject: status === "pending" || status === "approved" || status === "returned",
-    canComplete: status === "approved"
+    canApprove: status === "pending" || (status === "returned" && !request.alchemyCraft),
+    canReturn: !request.alchemyCraft && (status === "pending" || status === "approved"),
+    canReject: status === "pending" || status === "approved" || status === "returned" || request.alchemyCraft?.refundPending === true,
+    canComplete: request.alchemyCraft ? status === "completed" && !request.alchemyCraft.itemId : status === "approved",
+    isAlchemyCraft: Boolean(request.alchemyCraft),
+    alchemyRefundPending: request.alchemyCraft?.refundPending === true
   };
 }
 
@@ -2865,9 +2893,9 @@ function parseCurrencyInputValue(rawValue, fallback = 0) {
   return Math.max(0, toInteger(text, safeFallback));
 }
 
-function parseQuantityInputValue(rawValue, fallback = 0, { relative = false, min = null } = {}) {
+function parseQuantityInputValue(rawValue, fallback = 0, { relative = false, min = null, precision = 2 } = {}) {
   const text = String(rawValue ?? "").trim().replace(",", ".");
-  const safeFallback = roundNumber(fallback, 2);
+  const safeFallback = roundNumber(fallback, precision);
   const relativeNumberPattern = /^[+-](?:\d+(?:\.\d+)?|\.\d+)$/u;
   const absoluteNumberPattern = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/u;
   const parsed = relative && relativeNumberPattern.test(text)
@@ -2875,7 +2903,7 @@ function parseQuantityInputValue(rawValue, fallback = 0, { relative = false, min
     : absoluteNumberPattern.test(text)
       ? Number(text)
       : safeFallback;
-  const rounded = roundNumber(parsed, 2);
+  const rounded = roundNumber(parsed, precision);
   return min === null ? rounded : Math.max(min, rounded);
 }
 
@@ -2914,9 +2942,12 @@ export async function promptInventoryPartialTransfer({ quantity, step = 1, folde
     ], rejectClose: false
   });
   if (result?.confirmed !== true) return null;
+  const selectedQuantity = await promptStorageTransferQuantity(quantity, {
+    material: step !== 1 && step !== 0.01, prompt: async () => result.quantity
+  });
   planItemInstanceMutation({ source: { quantity, step }, quantity: result.quantity, sameActor: true, sameFolder: false, forHeroSlot: false });
   if (result.folderId !== null && !folders.some(folder => folder.id === result.folderId)) throw new Error("Папка назначения недоступна.");
-  return { quantity: result.quantity, folderId: result.folderId };
+  return { quantity: selectedQuantity, folderId: result.folderId };
 }
 
 export async function promptInventoryFolderColor(initialColor = null) {
@@ -3043,7 +3074,7 @@ export async function promptInventoryIngressConfirmation(preview) {
   const content = dismantleRows.map((row) => {
     const outputs = (Array.isArray(row.dismantlePreview) ? row.dismantlePreview : [])
       .map((output) => (
-        `${foundry.utils.escapeHTML(cleanText(output?.name))} × ${foundry.utils.escapeHTML(String(output?.quantity ?? 0))}`
+        `${foundry.utils.escapeHTML(cleanText(output?.name))} × ${foundry.utils.escapeHTML(String(output?.quantity ?? 0))} ед. материала`
       ))
       .join(", ");
     return `
@@ -3468,12 +3499,14 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.inventoryViewKey = cleanText(inventoryViewKey) || "main";
     this.expandedFolderIds = new Set();
     this.pinnedFolderIds = new Set();
+    this.hideInventoryFolders = false;
     this.inventorySnapshotCache = null;
     this.inventoryFolderTreeCache = null;
     this.inventorySearchIndexCache = null;
     this.inventoryContextCache = null;
     this.missingRootCloseScheduled = false;
     this.activeTab = "inventory";
+    this.compactHeader = true;
     this.search = "";
     this.typeFilter = "all";
     this.sortMode = "name";
@@ -3538,6 +3571,11 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.inventoryContextCache = null;
     this.inventorySearchRenderPending = false;
     return this.render({ force: true, preserveScroll });
+  }
+
+  get headerView() {
+    const canResizeHeader = !this.rootFolderId && ["inventory", "party", "craft", "calendar"].includes(this.activeTab);
+    return { canResizeHeader, compactHeader: canResizeHeader && this.compactHeader };
   }
 
   setActiveTab(tab, { render = true } = {}) {
@@ -4050,6 +4088,34 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return this.moduleApi.openInventoryFolderPopout(groupActorId, folderId);
   }
 
+  #showInventoryFolderInfo(folderId) {
+    const folder = this.inventoryFolderTreeCache?.foldersById.get(folderId);
+    if (!folder) return;
+
+    let weightLb = 0;
+    let valueCopper = 0;
+    const addContents = (node) => {
+      for (const item of node.items) {
+        weightLb += inventoryWeightToPounds(item.totalWeight, item.weightUnits);
+        valueCopper += getInventoryEntryItemValueCopper(item);
+      }
+      for (const child of node.folders) addContents(child);
+    };
+    addContents(folder);
+
+    return foundry.applications.api.DialogV2.wait({
+      window: { title: "Информация о папке" },
+      content: `<p><strong>${escapeHtml(folder.name)}</strong></p>
+        <dl>
+          <dt>Общий вес</dt><dd>${formatNumber(weightLb, 12)} фнт.</dd>
+          <dt>Оценка при продаже за 100%</dt><dd>${formatCopperValue(valueCopper)}</dd>
+          <dt>Оценка при продаже за 50%</dt><dd>${formatCopperValue(valueCopper / 2)}</dd>
+        </dl>`,
+      buttons: [{ action: "close", label: "Закрыть", default: true }],
+      rejectClose: false
+    });
+  }
+
   async #promptInventoryFolderBatch(folderId, folderName, action) {
     const safeAction = action === "dismantle" ? "dismantle" : "sell";
     const folder = this.inventoryFolderTreeCache?.foldersById?.get(folderId) ?? null;
@@ -4338,11 +4404,15 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (cleanText(snapshot.actor?.id) !== groupActorId) throw new Error("Группа инвентаря изменилась.");
     const item = (snapshot.allItems ?? snapshot.items ?? []).find(entry => (entry.itemId ?? entry.id) === itemId);
     if (!item) throw new Error("Предмет больше не существует.");
-    const result = await promptInventoryPartialTransfer({
-      quantity: item.quantity, step: item.sourceType === "material" ? 0.00001 : 1,
+    if (!chooseFolder && (cleanText(item.folderId) || null) === folderId) return null;
+    const result = !chooseFolder && item.sourceType !== "material" && item.quantity === 1
+      ? { quantity: 1, folderId }
+      : await promptInventoryPartialTransfer({
+      quantity: item.quantity, step: item.sourceType === "material" ? 1e-12 : Number.isInteger(item.quantity) ? 1 : 0.01,
       folders: snapshot.folders ?? [], folderId, chooseFolder
     });
     if (!result) return null;
+    if ((cleanText(item.folderId) || null) === result.folderId) return null;
     return this.#submitPartialTransfer({ groupActorId, itemId, ...result, expectedSourceQuantity: item.quantity, operationId: crypto.randomUUID() });
   }
 
@@ -4383,7 +4453,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
       actions.push({ label: "Повторить незавершённый перенос", icon: "fa-solid fa-rotate-right",
         callback: () => this.#submitPartialTransfer(this.pendingItemInstanceTransfer) });
     }
-    if (this.canOrganizeInventory && Number(row.dataset.quantity) > (row.dataset.sourceType === "material" ? 0.00001 : 1)) {
+    if (this.canOrganizeInventory && Number(row.dataset.quantity) > (row.dataset.sourceType === "material" ? 1e-12 : 1)) {
       actions.push({ label: "Перенести часть…", icon: "fa-solid fa-arrow-right-arrow-left",
         callback: () => this.#transferInventoryPart(row.dataset.itemId, null, { chooseFolder: true }) });
     }
@@ -4774,14 +4844,16 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
 
     this.sortMode = normalizeInventorySortMode(this.sortMode);
-    sortInventoryFolderTreeItems(this.inventoryFolderTreeCache.root, this.sortMode);
+    if (!this.hideInventoryFolders) sortInventoryFolderTreeItems(this.inventoryFolderTreeCache.root, this.sortMode);
     const projection = projectInventoryFolderRows({
       tree: this.inventoryFolderTreeCache,
       searchIndex: this.inventorySearchIndexCache,
       rootFolderId: this.rootFolderId,
       expandedFolderIds: [...this.expandedFolderIds],
       search: this.search,
-      typeFilter: this.typeFilter
+      typeFilter: this.typeFilter,
+      hideFolders: this.hideInventoryFolders,
+      compareItems: (left, right) => compareInventoryEntries(left, right, this.sortMode)
     });
     const inventoryRows = projection.rows.map((row) => ({
       ...row,
@@ -4800,7 +4872,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
         }
       : null;
 
-    const pinnedInventoryFolders = this.rootFolderId === null && this.inventoryMode === "items"
+    const pinnedInventoryFolders = !this.hideInventoryFolders && this.rootFolderId === null && this.inventoryMode === "items"
       ? [...this.pinnedFolderIds].flatMap((folderId) => {
           const folder = this.inventoryFolderTreeCache.foldersById.get(folderId);
           return folder ? [{
@@ -4816,6 +4888,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
       ...this.#inventoryRuleContext(),
       search: this.search,
       typeFilter: this.typeFilter,
+      hideInventoryFolders: this.hideInventoryFolders,
       inventoryActorId: this.inventoryActorId,
       inventoryRootFolder,
       inventoryRootFolderMissing: projection.rootFolderMissing,
@@ -4940,7 +5013,9 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
         groupContextError = groupContextError || error.message || "Не удалось определить группу Rebreya.";
       }
-      const partySnapshot = await this.moduleApi.getPartySnapshot();
+      const partySnapshot = await this.moduleApi.getPartySnapshot({
+        groupActorId: inventorySnapshot.actor?.type === "group" ? inventorySnapshot.actor.id : ""
+      });
       this.reputationActorIds = (partySnapshot.members ?? []).map(member => member.actorId).filter(Boolean);
       const reputationHtml = this.activeTab === "party" && typeof this.moduleApi.getReputation === "function"
         ? await this.reputationPanel.renderContent(this.reputationActorIds.map(id => game.actors?.get?.(id)).filter(Boolean)) : "";
@@ -5176,7 +5251,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
             workshopLabel: request.craftProject?.ownedWorkshop === true ? "Собственная" : "Городская"
           };
         });
-      const craftProjects = (craftSnapshot.projects ?? []).map((project) => {
+      const craftProjects = (craftSnapshot.projects ?? []).filter((project) => !project.queueOrder).map((project) => {
         const targetGold = Math.max(0, toNumber(project.targetGold, 0));
         const progressGold = Math.max(0, toNumber(project.progressGold, 0));
         const progressPercent = targetGold > 0
@@ -5226,6 +5301,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
           canEdit: false
         },
         activeTab: this.activeTab,
+        ...this.headerView,
         activeTabLabel: INVENTORY_TAB_LABELS[this.activeTab] ?? INVENTORY_TAB_LABELS.inventory,
         appDomId: this.id,
         search: this.search,
@@ -5295,6 +5371,8 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
           projects: craftProjects,
           projectCount: craftProjects.length,
           hasProjects: craftProjects.length > 0,
+          hasDowntime: craftPendingRequests.length > 0 || craftProjects.length > 0 || this.craftDowntimeOpen === true,
+          downtimeOpen: this.craftDowntimeOpen === true,
           hasQueue: false,
           hasCrafters: craftHasCrafters,
           queueDisabledReason: craftHasCrafters
@@ -5314,6 +5392,8 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
         typeOptions: [
           { value: "all", label: "Все", selected: this.typeFilter === "all" },
           { value: "gear", label: "Снаряжение", selected: this.typeFilter === "gear" },
+          { value: "implant", label: "Импланты", selected: this.typeFilter === "implant" },
+          { value: "journal", label: "Записки", selected: this.typeFilter === "journal" },
           { value: "material", label: "Материалы", selected: this.typeFilter === "material" },
           { value: "supply", label: "Запасы", selected: this.typeFilter === "supply" },
           { value: "downtime", label: "Простой", selected: this.typeFilter === "downtime" },
@@ -5358,7 +5438,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async #openItemSheet(itemId) {
     const actor = await this.moduleApi.inventoryService.getInventoryActor({
-      create: true,
+      create: false,
       groupActorId: this.inventoryActorId
     });
     const item = actor?.items.get(itemId) ?? null;
@@ -5367,6 +5447,16 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
 
     await openInventoryItem(item, { moduleApi: this.moduleApi });
+  }
+
+  async #openItemSource(itemId, hints = {}) {
+    const groupActorId = this.inventoryActorId;
+    const actor = await this.moduleApi.inventoryService.getInventoryActor({ create: false, groupActorId });
+    const item = actor?.items.get(itemId) ?? null;
+    if (!item) throw new Error("Предмет уже не найден в складе.");
+    if (!await openInventoryItemSource(item, { moduleApi: this.moduleApi, hints })) {
+      throw new Error("Нет доступа к карточке предмета.");
+    }
   }
 
   async #createInventoryItem() {
@@ -5564,10 +5654,10 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
         expectedFromIsoDate,
         processDowntime: true,
         processSupplies,
-        processDailyCycles: processSupplies,
+        processDailyCycles: true,
         consumeSupplies: processSupplies,
         applyEnergy: processSupplies,
-        processCraft: processSupplies,
+        processCraft: true,
         refreshApps: false,
         reason: "calendar-ui"
       };
@@ -6985,6 +7075,15 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.renderListenersAbortController?.abort();
     this.renderListenersAbortController = new AbortController();
     const listenerOptions = { signal: this.renderListenersAbortController.signal };
+    const craftDowntime = element.querySelector(".rm-craft-downtime");
+    craftDowntime?.addEventListener("toggle", () => { this.craftDowntimeOpen = craftDowntime.open; }, listenerOptions);
+    const craftPanel = element.querySelector("[data-craft-order-panel]");
+    if (craftPanel && this.moduleApi.getCraftOrderOptions) {
+      this.craftingView ??= new InventoryCraftingView(this.moduleApi);
+      void this.craftingView.bind(craftPanel, listenerOptions).catch((error) => {
+        if (!listenerOptions.signal.aborted) craftPanel.textContent = error.message;
+      });
+    }
 
     element.querySelectorAll(".is-drop-target-ready").forEach((node) => {
       node.classList.remove("is-drop-target-ready");
@@ -7076,6 +7175,20 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
         activeInventoryTreeDragSession = null;
       }, listenerOptions);
     });
+
+    element.querySelectorAll("[data-action='open-second-inventory']").forEach(button => {
+      button.addEventListener("click", async () => {
+        await this.moduleApi.openInventoryApp({ newWindow: true });
+      }, listenerOptions);
+    });
+
+    if (context?.canResizeHeader) {
+      element.querySelector("[data-toggle-panorama]")?.addEventListener("click", ({ currentTarget }) => {
+        this.compactHeader = !this.compactHeader;
+        currentTarget.closest("header").toggleAttribute("data-compact", this.compactHeader);
+        currentTarget.setAttribute("aria-expanded", String(!this.compactHeader));
+      }, listenerOptions);
+    }
 
     element.querySelectorAll("[data-action='switch-tab']").forEach((button) => {
       button.addEventListener("click", (event) => {
@@ -7677,6 +7790,14 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
       }, listenerOptions);
     });
 
+    element.querySelectorAll("[data-action='show-inventory-folder-info']").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        return this.#showInventoryFolderInfo(event.currentTarget.dataset.folderId);
+      }, listenerOptions);
+    });
+
     element.querySelectorAll("[data-action='open-inventory-folder-menu']").forEach((button) => {
       button.addEventListener("click", (event) => {
         event.preventDefault();
@@ -7720,6 +7841,13 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
         }, listenerOptions);
       });
     }
+
+    element.querySelector("[data-action='toggle-inventory-folders']")?.addEventListener("click", async (event) => {
+      event.preventDefault();
+      this.hideInventoryFolders = !this.hideInventoryFolders;
+      this.inventorySearchRenderPending = true;
+      await this.render({ force: true, preserveScroll: true });
+    }, listenerOptions);
 
     element.querySelectorAll("[data-action='toggle-inventory-folder']").forEach((button) => {
       button.addEventListener("click", async (event) => {
@@ -7804,22 +7932,18 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
       }, listenerOptions);
     });
 
-    element.querySelectorAll("[data-action='open-compendium-entry']").forEach((button) => {
+    element.querySelectorAll("[data-action='open-item-source']").forEach((button) => {
       button.addEventListener("click", async (event) => {
         event.preventDefault();
         event.stopPropagation();
-        const { sourceType, sourceId, sourceName } = event.currentTarget.dataset;
-        const normalizedSourceType = normalizeInventorySourceType(sourceType);
+        const { itemId, sourceType, sourceId, sourceName } = event.currentTarget.dataset;
         try {
-          const document = await this.moduleApi.openTradeEntry(normalizedSourceType, sourceId, sourceName);
-          bringAppToFront(document?.sheet);
-          if (!document) {
-            ui.notifications?.warn("Не удалось найти запись в компендии.");
-          }
+          await this.#openItemSource(itemId, { sourceType, sourceId, sourceName });
         }
         catch (error) {
-          console.error(`${MODULE_ID} | Failed to open inventory compendium entry '${normalizedSourceType}:${sourceId}'.`, error);
-          ui.notifications?.error("Не удалось открыть запись предмета.");
+          console.error(`${MODULE_ID} | Failed to open inventory item source '${itemId}'.`, error);
+          ui.notifications?.error(error.message || "Не удалось открыть запись предмета.");
+          await this.render?.({ force: true });
         }
       }, listenerOptions);
     });
@@ -7840,7 +7964,9 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
       button.addEventListener("click", async (event) => {
         const itemId = event.currentTarget.dataset.itemId;
         const currentQuantity = event.currentTarget.dataset.quantity ?? "0";
+        const groupActorId = this.inventoryActorId;
         const itemName = event.currentTarget.dataset.itemName ?? "Предмет";
+        const sourceType = event.currentTarget.dataset.sourceType;
 
         try {
           const nextQuantity = await promptNumericValue({
@@ -7848,7 +7974,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
             label: "Новое количество",
             value: currentQuantity,
             min: 0,
-            step: "0.01",
+            step: sourceType === "material" ? "any" : "0.01",
             confirmLabel: "Сохранить",
             allowRelative: true
           });
@@ -7859,9 +7985,12 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
           const parsedQuantity = parseQuantityInputValue(nextQuantity, currentQuantity, {
             relative: true,
+            precision: sourceType === "material" ? 12 : 2,
             min: 0
           });
-          await this.moduleApi.updateInventoryItemQuantity(itemId, parsedQuantity);
+          await this.moduleApi.updateInventoryItemQuantity(itemId, parsedQuantity, {
+            groupActorId, expectedSourceQuantity: Number(currentQuantity)
+          });
           ui.notifications?.info(`Количество предмета «${itemName}» обновлено.`);
           bringAppToFront(this);
         }
@@ -7899,7 +8028,9 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
             Math.min(maxQuantity, toInteger(quantity, minQuantity))
           );
           const result = await this.moduleApi.breakInventoryItemToMaterial(itemId, safeQuantity);
-          ui.notifications?.info(`Разобрано: ${result.breakQuantity} x ${result.itemName} -> ${result.materialWeight} фнт. (${result.materialName}).`);
+          ui.notifications?.info(result?.skipped
+            ? "Разбор пропущен входящим фильтром. Предмет остался в инвентаре."
+            : `Разобрано: ${result.breakQuantity} x ${result.itemName} -> ${result.materialWeight} фнт. (${result.materialName}).`);
         }
         catch (error) {
           console.error(`${MODULE_ID} | Failed to break inventory item.`, error);
@@ -7912,15 +8043,16 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
       button.addEventListener("click", async (event) => {
         const itemId = event.currentTarget.dataset.itemId;
         const itemName = event.currentTarget.dataset.itemName ?? "предмет";
-        const maxQuantity = Math.max(1, toInteger(event.currentTarget.dataset.quantity, 1));
+        const material = event.currentTarget.dataset.sourceType === "material";
+        const maxQuantity = material ? toNumber(event.currentTarget.dataset.quantity, 0) : Math.max(1, toInteger(event.currentTarget.dataset.quantity, 1));
         try {
-          const quantity = maxQuantity > 1
+          const quantity = material || maxQuantity > 1
             ? await promptNumericValue({
               title: `Забрать: ${itemName}`,
               label: `Сколько забрать (1-${maxQuantity})`,
-              value: "1",
-              min: 1,
-              step: "1",
+              value: material ? String(maxQuantity) : "1",
+              min: material ? 1e-12 : 1,
+              step: material ? "any" : "1",
               confirmLabel: "Забрать"
             })
             : 1;
@@ -7928,7 +8060,8 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
             return;
           }
 
-          const safeQuantity = Math.max(1, Math.min(maxQuantity, toInteger(quantity, 1)));
+          const safeQuantity = material ? Math.min(maxQuantity, Number(Number(quantity).toFixed(12))) : Math.max(1, Math.min(maxQuantity, toInteger(quantity, 1)));
+          if (!(safeQuantity > 0)) throw new Error("Количество должно быть положительным.");
           const result = await this.moduleApi.takeInventoryItemToCharacter(itemId, {
             quantity: safeQuantity
           });
@@ -7948,15 +8081,16 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
       button.addEventListener("click", async (event) => {
         const itemId = event.currentTarget.dataset.itemId;
         const itemName = event.currentTarget.dataset.itemName ?? "предмет";
-        const maxQuantity = Math.max(1, toInteger(event.currentTarget.dataset.quantity, 1));
+        const material = event.currentTarget.dataset.sourceType === "material";
+        const maxQuantity = material ? toNumber(event.currentTarget.dataset.quantity, 0) : Math.max(1, toInteger(event.currentTarget.dataset.quantity, 1));
         try {
-          const quantity = maxQuantity > 1
+          const quantity = material || maxQuantity > 1
             ? await promptNumericValue({
               title: `Продать: ${itemName}`,
               label: `Сколько продать (1-${maxQuantity})`,
-              value: "1",
-              min: 1,
-              step: "1",
+              value: material ? String(maxQuantity) : "1",
+              min: material ? 1e-12 : 1,
+              step: material ? "any" : "1",
               confirmLabel: "Продать"
             })
             : 1;
@@ -7964,7 +8098,8 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
             return;
           }
 
-          const safeQuantity = Math.max(1, Math.min(maxQuantity, toInteger(quantity, 1)));
+          const safeQuantity = material ? Math.min(maxQuantity, Number(Number(quantity).toFixed(12))) : Math.max(1, Math.min(maxQuantity, toInteger(quantity, 1)));
+          if (!(safeQuantity > 0)) throw new Error("Количество должно быть положительным.");
           const result = await this.moduleApi.sellInventoryItem(itemId, safeQuantity);
           ui.notifications?.info(result?.requested
             ? `Запрос на продажу «${itemName}» отправлен мастеру.`
@@ -8082,13 +8217,13 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
       dropzone.addEventListener("drop", async (event) => {
         const accepted = readAcceptedDrop(event);
-        const partialTransfer = event.shiftKey === true;
         const groupActorId = this.inventoryActorId;
         const rootFolderId = this.rootFolderId;
         activeInventoryTreeDragSession = null;
         clearDropState();
         if (!accepted) return;
         event.preventDefault();
+        event.stopPropagation?.();
 
         try {
           const snapshot = await this.moduleApi.getInventorySnapshot({ createActor: false, groupActorId });
@@ -8117,7 +8252,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
             await this.refreshInventorySnapshot();
             return;
           }
-          if (partialTransfer && action.kind === "item") {
+          if (action.kind === "item") {
             await this.#transferInventoryPart(action.internal.itemId, target.folderId, { snapshot, groupActorId });
             return;
           }
@@ -8262,7 +8397,8 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
         try {
           this.#rememberExpandedPartyMembers(element);
-          await this.moduleApi.updatePartyMember(actorId, patch);
+          const groupActorId = this.inventorySnapshotCache?.actor?.type === "group" ? this.inventoryActorId : "";
+          await this.moduleApi.updatePartyMember(actorId, patch, { groupActorId });
         }
         catch (error) {
           console.error(`${MODULE_ID} | Failed to update party member field '${fieldName}'.`, error);
@@ -8381,11 +8517,12 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
         }
 
         try {
+          const groupActorId = this.inventorySnapshotCache?.actor?.type === "group" ? this.inventoryActorId : "";
           await this.moduleApi.updatePartyDefaults({
             [fieldName]: event.currentTarget.type === "checkbox"
               ? event.currentTarget.checked
               : (event.currentTarget.value ?? "")
-          });
+          }, { groupActorId });
         }
         catch (error) {
           console.error(`${MODULE_ID} | Failed to update party default field '${fieldName}'.`, error);
@@ -8585,6 +8722,7 @@ export class InventoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.inventoryContextCache = null;
     this.expandedFolderIds.clear();
     this.pinnedFolderIds.clear();
+    this.hideInventoryFolders = false;
     this.craftSearchRenderTimeout = null;
     this.actionFeedbackTimeout = null;
     this.renderListenersAbortController?.abort();

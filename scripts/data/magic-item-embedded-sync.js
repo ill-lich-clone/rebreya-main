@@ -1,3 +1,5 @@
+import { SPELL_RING_ID } from "./spell-storing-ring.js?v=1.6.50";
+
 const MODULE_ID = "rebreya-main";
 const DEFERRED_EMBEDDED_ITEM_NAMES = new Set([
   "особый кинжал телепортации",
@@ -284,7 +286,7 @@ function stableHashId(seed, scope = "id") {
   return token.padEnd(16, "0").slice(0, 16);
 }
 
-function buildAbilityRingEffect(projection, resolution) {
+function buildAbilityRingEffect(projection, resolution, existingEffects) {
   const definition = projection?.automationDefinition;
   if (definition?.kind !== "abilityRing") return null;
   const ability = cleanText(resolution?.choice?.ability);
@@ -296,7 +298,7 @@ function buildAbilityRingEffect(projection, resolution) {
   }
   const magicItemId = cleanText(projection?.magicItemId ?? resolution?.magicItemId);
   const id = stableHashId(`magic-item:${magicItemId}:ability-ring`, "magic-item-effect");
-  return {
+  const data = {
     _id: id,
     name: `Кольцо характеристики: ${ability.toUpperCase()}`,
     type: "base",
@@ -317,6 +319,16 @@ function buildAbilityRingEffect(projection, resolution) {
     sort: 0,
     flags: { [MODULE_ID]: { managed: true, magicItemAutomation: true, abilityRing: true } }
   };
+  const Effect = globalThis.CONFIG?.ActiveEffect?.documentClass;
+  if (!(globalThis.game?.release?.generation >= 14) || typeof Effect?.cleanData !== "function") return data;
+  const previous = existingEffects.find(effect => effect._id === id && isManagedAutomation(effect));
+  if (previous?._stats) data._stats = cloneValue(previous._stats);
+  const native = Effect.cleanData(data);
+  for (const change of native.system.changes) {
+    const prior = previous?.system?.changes?.find(row => row.key === change.key);
+    change._id = prior?._id ?? stableHashId(change.key,id);
+  }
+  return native;
 }
 
 function hasEquippedArmor(item) {
@@ -339,9 +351,9 @@ function hasEquippedShield(item) {
   ));
 }
 
-function projectRuntimeEffects(item, projection, resolution) {
+function projectRuntimeEffects(item, projection, resolution, existingEffects) {
   const effects = (Array.isArray(projection?.effects) ? projection.effects : []).map(cloneValue);
-  const ringEffect = buildAbilityRingEffect(projection, resolution);
+  const ringEffect = buildAbilityRingEffect(projection, resolution, existingEffects);
   if (ringEffect) effects.push(ringEffect);
   const suppressNaturalArmor = hasEquippedArmor(item);
   for (const effect of effects) {
@@ -360,10 +372,19 @@ function isManagedAutomation(document) {
   return getModuleFlags(document).magicItemAutomation === true;
 }
 
-function effectKeys(effect) {
-  return new Set((Array.isArray(effect?.changes) ? effect.changes : [])
-    .map((change) => cleanText(change?.key))
-    .filter(Boolean));
+function effectChanges(effect) {
+  if (Array.isArray(effect?.system?.changes)) return effect.system.changes;
+  return Array.isArray(effect?.changes) ? effect.changes : [];
+}
+
+function effectKey(change) {
+  const key = cleanText(change?.key);
+  const shims = globalThis.CONFIG?.ActiveEffect?.documentClass?.SHIM_FIELDS;
+  if (!shims) return key;
+  if (shims[key]?.key) return shims[key].key;
+  // dnd5e also constructs these aliases dynamically in ActiveEffect5e._applyChangeShim.
+  const bonus = /^system\.(abilities|skills|tools)\.(\w+)\.bonuses\.(check|save)$/u.exec(key);
+  return bonus ? `system.${bonus[1]}.${bonus[2]}.${bonus[1] === "abilities" ? bonus[3] + "." : ""}roll.bonus` : key;
 }
 
 function compactMechanicalValue(value) {
@@ -473,7 +494,12 @@ export function buildMagicItemAutomationProjection(packItem) {
   return {
     magicItemId: cleanText(flags.magicItemId),
     signature: cleanText(flags.signature),
+    catalogAttunement: cleanText(flags.attunement),
     automationDefinition: cloneValue(flags.magicItemAutomation ?? null),
+    ...(flags.magicItemId === "ожерелье-огненных-шаров" && source.type === "equipment"
+      ? { necklaceEquipmentType: cloneValue(source.system.type) }
+      : {}),
+    ...(flags.magicArmorProfile ? { armorProfile: cloneValue(flags.magicArmorProfile) } : {}),
     effects,
     activities,
     uses: cloneValue(source?.system?.uses ?? null)
@@ -483,15 +509,19 @@ export function buildMagicItemAutomationProjection(packItem) {
 function mergeEffects(existingEffects, projectedEffects) {
   const unmanaged = existingEffects.filter((effect) => !isManagedAutomation(effect));
   const merged = unmanaged.map(cloneValue);
-  const unmanagedKeys = new Set(unmanaged.flatMap((effect) => [...effectKeys(effect)]));
+  const unmanagedKeys = new Set(unmanaged.flatMap(effect => effectChanges(effect).map(effectKey)).filter(Boolean));
   for (const projectedEffect of projectedEffects) {
     const nextEffect = cloneValue(projectedEffect);
-    const projectedChanges = Array.isArray(nextEffect?.changes) ? nextEffect.changes : [];
-    nextEffect.changes = projectedChanges.filter((change) => (
-      !unmanagedKeys.has(cleanText(change?.key))
-    ));
-    if (projectedChanges.length && !nextEffect.changes.length) {
-      continue;
+    if (getModuleFlags(nextEffect).nativeSpellcastingBonus === true) {
+      const previous = existingEffects.find(effect => effect._id === nextEffect._id && isManagedAutomation(effect));
+      if (typeof previous?.disabled === "boolean") nextEffect.disabled = previous.disabled;
+    }
+    const projectedChanges = effectChanges(nextEffect);
+    if (unmanagedKeys.size && projectedChanges.length) {
+      const retained = projectedChanges.filter(change => !unmanagedKeys.has(effectKey(change)));
+      if (!retained.length) continue;
+      if (Array.isArray(nextEffect.system?.changes)) nextEffect.system.changes = retained;
+      else nextEffect.changes = retained;
     }
     merged.push(nextEffect);
   }
@@ -504,7 +534,9 @@ function mergeActivities(existingActivities, projectedActivities) {
   const managed = {};
   for (const [id, projectedActivity] of Object.entries(projectedActivities)) {
     const signature = buildActivityMechanicalSignature(projectedActivity);
-    const equivalentEntry = [...unmanaged.entries()].find(([, activity]) => (
+    // A no-cost utility signature alone cannot identify the ring's loading action.
+    const isRingLoader = getModuleFlags(projectedActivity).magicItemRuntime?.action === "store-spell";
+    const equivalentEntry = !isRingLoader && [...unmanaged.entries()].find(([, activity]) => (
       buildActivityMechanicalSignature(activity) === signature
     ));
     let previousActivity = existingActivities[id];
@@ -535,13 +567,16 @@ export function buildEmbeddedMagicItemPatch(item, projection, resolution) {
 
   const itemSource = documentSource(item) ?? {};
   const existingEffects = effectSources(itemSource.effects);
-  const projectedEffects = projectRuntimeEffects(item, projection, resolution);
+  const projectedEffects = projectRuntimeEffects(item, projection, resolution, existingEffects);
   const effects = mergeEffects(existingEffects, projectedEffects);
   if (!effects) {
     return { status: "unresolved", reason: "automation-conflict" };
   }
 
   const itemType = cleanText(itemSource?.type ?? item?.type);
+  const migrateNecklace = resolution.magicItemId === "ожерелье-огненных-шаров"
+    && itemType === "consumable" && itemSource.system?.type?.value === "potion"
+    && projection?.necklaceEquipmentType?.value === "wondrous";
   const supportsActivities = !itemType || DND5E_ACTIVITY_ITEM_TYPES.has(itemType);
   const existingActivities = activitySources(itemSource?.system?.activities);
   const projectedActivities = objectActivities(projection?.activities);
@@ -559,6 +594,31 @@ export function buildEmbeddedMagicItemPatch(item, projection, resolution) {
   );
 
   const system = supportsActivities ? { activities } : {};
+  const requireAttunement = resolution.magicItemId === SPELL_RING_ID && itemSource.system?.attunement !== "required";
+  if (requireAttunement) system.attunement = "required";
+  const armorProfile = resolution.armorProfile ?? projection?.armorProfile;
+  const selectedGearId = getModuleFlags(itemSource).magicEquipmentGearId;
+  const currentBase = cleanText(itemSource?.system?.type?.baseItem);
+  const legacyElvenChain = itemType === "equipment"
+    && resolution.magicItemId === "эльфийская-кольчуга" && !selectedGearId
+    && currentBase === "chainmail" && itemSource?.system?.type?.value === "heavy"
+    && Number(itemSource?.system?.armor?.value) === 16
+    && [0, 13].includes(Number(itemSource?.system?.strength ?? 0))
+    && [0, null, undefined].includes(itemSource?.system?.armor?.dex)
+    && armorProfile?.type === "medium" && armorProfile?.baseItem === "chainshirt" && armorProfile?.armor?.value === 13;
+  const armorChanged = legacyElvenChain || (itemType === "equipment"
+    && Number(itemSource?.system?.armor?.value ?? 0) === 0
+    && armorProfile?.armor?.value > 0
+    && (!selectedGearId || selectedGearId === armorProfile.gearId)
+    && (!currentBase || currentBase === armorProfile.baseItem || selectedGearId === armorProfile.gearId));
+  if (armorChanged) {
+    system.armor = legacyElvenChain
+      ? { ...cloneValue(itemSource?.system?.armor ?? {}), ...cloneValue(armorProfile.armor) }
+      : cloneValue(armorProfile.armor);
+    system.type = { ...(legacyElvenChain ? cloneValue(itemSource?.system?.type ?? {}) : {}), value: armorProfile.type, baseItem: armorProfile.baseItem ?? currentBase };
+    system.strength = armorProfile.strength;
+    system.properties = [...new Set([...(itemSource?.system?.properties ?? []), ...armorProfile.properties])];
+  }
   if (supportsActivities && projection?.uses) {
     system.uses = cloneValue(projection.uses);
     system.uses.spent = itemSource?.system?.uses?.spent ?? system.uses.spent;
@@ -578,6 +638,17 @@ export function buildEmbeddedMagicItemPatch(item, projection, resolution) {
     signature: cleanText(projection?.signature),
     magicItemAutomation: cloneValue(projection?.automationDefinition ?? null)
   };
+  if (legacyElvenChain) {
+    if (flags[MODULE_ID].foundryBaseItem === "chainmail") flags[MODULE_ID].foundryBaseItem = "chainshirt";
+    if (flags[MODULE_ID].itemSubtype === "Кольчуга") flags[MODULE_ID].itemSubtype = "Кольчужная рубаха";
+  }
+  if (migrateNecklace) {
+    flags[MODULE_ID].foundryType = "equipment";
+    flags[MODULE_ID].foundrySubtype = "wondrous";
+  }
+  if (resolution.reason !== "managed-pack" && Object.hasOwn(projection ?? {}, "catalogAttunement")) {
+    flags[MODULE_ID].catalogAttunement = cleanText(projection.catalogAttunement);
+  }
 
   const effectsChanged = !sameValue(effects, existingEffects);
   const activitiesChanged = supportsActivities
@@ -589,7 +660,7 @@ export function buildEmbeddedMagicItemPatch(item, projection, resolution) {
       : false
     : Object.hasOwn(system, "-=uses");
   const flagsChanged = !sameValue(flags, existingFlags);
-  if (!effectsChanged && !activitiesChanged && !usesChanged && !flagsChanged) {
+  if (!effectsChanged && !activitiesChanged && !usesChanged && !flagsChanged && !armorChanged && !migrateNecklace && !requireAttunement) {
     return { status: "unchanged" };
   }
 
@@ -598,9 +669,12 @@ export function buildEmbeddedMagicItemPatch(item, projection, resolution) {
     update: {
       _id: cleanText(itemSource?._id ?? item?._id ?? item?.id),
       effects,
-      system,
+      ...(migrateNecklace ? {
+        type: "equipment",
+        "==system": { ...itemSource.system, ...system, type: cloneValue(projection.necklaceEquipmentType) }
+      } : { system }),
       flags,
-      ...Object.fromEntries(removalPlan.activityIdsToDelete.map((id) => [
+      ...Object.fromEntries((migrateNecklace ? [] : removalPlan.activityIdsToDelete).map((id) => [
         `system.activities.-=${id}`,
         null
       ]))

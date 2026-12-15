@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { MODULE_ID, REBREYA_GROUP_FLAGS, SETTINGS_KEYS } from "../scripts/constants.js";
+import { withInventoryItemQuantity, readInventoryItemQuantity } from "../scripts/data/inventory-material-quantity.js";
 import { InventoryIngressPlanner } from "../scripts/application/inventory-ingress-planner.js";
 import { buildInventoryIngressDescriptor } from "../scripts/data/inventory-ingress-descriptor.js";
 import { InventoryIngressRuleCompilerCache } from "../scripts/data/inventory-ingress-rules.js";
@@ -13,12 +14,66 @@ globalThis.Item = class TestItemDocument {};
 
 const {
   captureInventoryTransferIdentity,
+  itemsCanRepresentSameTransfer,
+  inventoryTransferIdentityMatches,
   InventoryService
 } = await import(`../scripts/data/inventory-service.js?simple-transfer=${Date.now()}`);
+
+test("same catalog weapon of another owner size cannot merge or satisfy a stale transfer identity", () => {
+  const medium = createItem({ id: "medium", name: "Sword" });
+  const large = createItem({ id: "large", name: "Sword" });
+  for (const item of [medium, large]) {
+    item.type = "weapon";
+    item.flags[MODULE_ID] = { sourceType: "gear", sourceId: "sword", gearId: "sword" };
+  }
+  large.flags[MODULE_ID].equipmentSize = { version: 1, size: "lg" };
+  assert.equal(itemsCanRepresentSameTransfer(medium, large), false);
+  const oldIdentity = captureInventoryTransferIdentity(medium);
+  assert.equal(inventoryTransferIdentityMatches(medium, oldIdentity), true);
+  assert.equal(inventoryTransferIdentityMatches(large, oldIdentity), false);
+  assert.equal(captureInventoryTransferIdentity(large).equipmentSize, "lg");
+});
 
 function clone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));
 }
+
+test("material take splits a half-pound stack without changing its mass or price", async () => {
+  const source = createItem({ id: "scrap", quantity: 1 });
+  Object.assign(source, withInventoryItemQuantity({ ...source.toObject(), flags: { [MODULE_ID]: {
+    sourceType: "material", sourceId: "adamant", materialId: "adamant"
+  } }, system: { quantity: 1, weight: { value: 10, units: "lb" }, price: { value: 500, denomination: "gp" } } }, 0.05));
+  const hero = createActor({ id: "hero-scrap" });
+  const group = createActor({ id: "group-scrap", type: "group", managed: true, items: [source], members: [{ actor: hero }] });
+  const fixture = installFixture({ group, actors: [group, hero] });
+  try {
+    const request = { actorId: hero.id, quantity: 0.02, mutationId: "split-scrap" };
+    await fixture.service.takeInventoryItemToCharacter(source.id, request);
+    await fixture.service.takeInventoryItemToCharacter(source.id, request);
+    const target = hero.items.contents[0];
+    assert.equal(hero.items.contents.length, 1);
+    assert.equal(readInventoryItemQuantity(target.toObject()), 0.02);
+    assert.equal(readInventoryItemQuantity(source.toObject()), 0.03);
+    for (const item of [source, target]) assert.ok(Number.isInteger(item.system.quantity));
+    assert.equal(source.system.weight.value * source.system.quantity + target.system.weight.value * target.system.quantity, 0.5);
+    assert.equal(source.system.price.value * source.system.quantity + target.system.price.value * target.system.quantity, 25);
+  } finally { fixture.restore(); }
+});
+
+test("tiny material take rejects a target that drifted by one stock quantum before debit", async () => {
+  const source = createItem({ id: "tiny-scrap", quantity: 1 });
+  Object.assign(source, withInventoryItemQuantity({ ...source.toObject(), flags: { [MODULE_ID]: { sourceType: "material", sourceId: "adamant", materialId: "adamant" } }, system: { quantity: 1, weight: { value: 10, units: "lb" }, price: { value: 500, denomination: "gp" } } }, 1e-12));
+  const hero = createActor({ id: "tiny-hero" });
+  const create = hero.createEmbeddedDocuments.bind(hero);
+  hero.createEmbeddedDocuments = async (type, rows, options) => create(type, rows.map(row => withInventoryItemQuantity(row, 2e-12)), options);
+  const group = createActor({ id: "tiny-group", type: "group", managed: true, items: [source], members: [{ actor: hero }] });
+  const fixture = installFixture({ group, actors: [group, hero] });
+  try {
+    await assert.rejects(fixture.service.takeInventoryItemToCharacter(source.id, { actorId: hero.id, quantity: 1e-12, mutationId: "tiny-drift" }), error => error.code === "transfer-manual-review");
+    assert.equal(readInventoryItemQuantity(source.toObject()), 1e-12);
+    assert.equal(readInventoryItemQuantity(hero.items.contents[0].toObject()), 2e-12);
+  } finally { fixture.restore(); }
+});
 
 function setProperty(source, path, value) {
   const parts = String(path ?? "").split(".");
@@ -286,6 +341,157 @@ function ingressItemData(sourceId, quantity = 1) {
     }
   };
 }
+
+for (const mode of ["partial", "full", "lost-update-ack", "failed-update", "stale", "material", "uncertain-update", "identity-drift", "identity-drift-during-journal"]) {
+  test(`selected character import conserves stock and recovery: ${mode}`, async () => {
+    const source = createItem({ id: "source", quantity: 5, throwAfterUpdateOnce: mode === "lost-update-ack", failUpdate: mode === "failed-update" });
+    if (mode === "material") {
+      const data = withInventoryItemQuantity({ ...source.toObject(), flags: { [MODULE_ID]: { sourceType: "material", sourceId: "adamant", materialId: "adamant" } }, system: { ...source.system, weight: { value: 10, units: "lb" }, price: { value: 500, denomination: "gp" } } }, 0.05);
+      source.system = data.system; source.flags = data.flags;
+    }
+    if (mode === "uncertain-update") source.update = async () => { source.system.quantity = 1; throw new Error("drift after source update"); };
+    const hero = createActor({ id: "hero-import", items: [source] });
+    const group = createActor({ id: "group-import", type: "group", managed: true, members: [{ actor: hero }] });
+    if (mode === "identity-drift") {
+      const create = group.createEmbeddedDocuments.bind(group);
+      group.createEmbeddedDocuments = async (...args) => { const result = await create(...args); source.name = "Another item"; return result; };
+    }
+    const f = installFixture({ group, actors: [group, hero], uuidDocuments: new Map([[source.uuid, source]]) });
+    if (mode === "identity-drift-during-journal") {
+      const find = f.service.mutationJournal.find.bind(f.service.mutationJournal);
+      f.service.mutationJournal.find = async id => { if (group.items.contents.length) source.name = "Changed during journal read"; return find(id); };
+    }
+    const quantity = mode === "material" ? 0.01234 : mode === "full" ? 5 : 2;
+    const request = { groupActorId: group.id, quantity, expectedSourceQuantity: mode === "stale" ? 6 : mode === "material" ? 0.05 : 5 };
+    try {
+      const operation = f.service.importDroppedItem({ uuid: source.uuid, mutationId: `import-${mode}` }, request);
+      if (["failed-update", "stale", "uncertain-update", "identity-drift", "identity-drift-during-journal"].includes(mode)) {
+        await assert.rejects(operation);
+        assert.equal(group.items.contents.length, mode === "uncertain-update" ? 1 : 0);
+        assert.equal(source.system.quantity, mode === "uncertain-update" ? 1 : 5);
+      } else {
+        await operation;
+        assert.equal(group.items.contents.length, 1);
+        assert.equal(readInventoryItemQuantity(group.items.contents[0].toObject()), quantity);
+        if (mode === "full") assert.equal(hero.items.contents.length, 0);
+        else assert.equal(readInventoryItemQuantity(source.toObject()), mode === "material" ? 0.03766 : 3);
+        if (mode === "material") {
+          assert.equal(source.system.quantity * source.system.weight.value + group.items.contents[0].system.quantity * group.items.contents[0].system.weight.value, 0.5);
+        }
+      }
+    } finally { f.restore(); }
+  });
+}
+
+for (const quantity of [2, 5, 0.5]) test(`selected import replays its recorded result before rereading depleted stock: ${quantity}`, async () => {
+  const source = createItem({ id: "source", quantity: 5 });
+  const hero = createActor({ id: "replay-hero", items: [source] });
+  const group = createActor({ id: "replay-group", type: "group", managed: true, members: [{ actor: hero }] });
+  const f = installFixture({ group, actors: [group, hero], uuidDocuments: new Map([[source.uuid, source]]) });
+  const drop = { uuid: source.uuid, mutationId: "replay-import" };
+  const request = { groupActorId: group.id, quantity, expectedSourceQuantity: 5 };
+  try {
+    const first = await f.service.importDroppedItem(drop, request);
+    assert.deepEqual(await f.service.importDroppedItem(drop, request), first);
+    assert.equal(group.items.contents.length, 1); assert.equal(readInventoryItemQuantity(group.items.contents[0]), quantity);
+    assert.equal(hero.items.contents.length ? readInventoryItemQuantity(source) : 0, 5 - quantity);
+    await assert.rejects(f.service.importDroppedItem(drop, { ...request, quantity: 1 }), error => error.code === "mutation-conflict");
+  } finally { f.restore(); }
+});
+
+test("selected legacy import resumes an interruption after debit without issuing or debiting twice", async () => {
+  const source = createItem({ id: "legacy-source", quantity: 5 });
+  const hero = createActor({ id: "legacy-hero", items: [source] });
+  const group = createActor({ id: "legacy-group", type: "group", managed: true, members: [{ actor: hero }] });
+  const f = installFixture({ group, actors: [group, hero], uuidDocuments: new Map([[source.uuid, source]]) });
+  const commit = f.service.commitInventoryIngressBatch.bind(f.service);
+  f.service.commitInventoryIngressBatch = async (request, adapters) => {
+    const id = `inventory-ingress:${request.batchMutationId}`;
+    if (!await f.service.mutationJournal.find(id)) {
+      const rows = await adapters.resolveRows({});
+      const preview = await f.planner.preview({ groupActorId: group.id, requestedFolderId: null, rows, batch: false });
+      await f.service.mutationJournal.start({ id, kind: "ingress-batch", phase: "prepared", groupActorId: group.id, sourceOrigin: "import", fingerprint: JSON.stringify(request), rulesRevision: preview.rulesRevision, requestedFolderId: null,
+        rows: [{ sourceKey: "item", sourceIdentity: preview.rows[0].identity, itemData: rows[0].itemData, quantity: 2, container: null, acquisition: null, matchedRuleId: null, overrideToRoot: false, action: preview.rows[0].action, effectiveType: "legacy", derivedFolderId: null, dismantlePreview: [], phase: "prepared", targetReceipts: [] }] });
+    }
+    return commit(request, adapters);
+  };
+  const checkpoint = f.service.mutationJournal.checkpoint.bind(f.service.mutationJournal); let interrupted = false;
+  f.service.mutationJournal.checkpoint = async (...args) => {
+    if (!interrupted && args[3]?.rows?.some(row => row.phase === "source-debited")) { interrupted = true; throw new Error("checkpoint unavailable after source debit"); }
+    return checkpoint(...args);
+  };
+  const drop = { uuid: source.uuid, mutationId: "legacy-recover" };
+  const request = { groupActorId: group.id, quantity: 2, expectedSourceQuantity: 5 };
+  try {
+    await assert.rejects(f.service.importDroppedItem(drop, request));
+    assert.equal(source.system.quantity, 3); assert.equal(group.items.contents.length, 1);
+    await f.service.importDroppedItem(drop, request);
+    assert.equal(source.system.quantity, 3); assert.equal(group.items.contents.length, 1);
+    assert.equal(group.items.contents[0].system.quantity, 2);
+  } finally { f.restore(); }
+});
+
+test("fresh document ingress preserves world and compendium source UUIDs before cleanup", async () => {
+  for (const [uuid, compendiumSource] of [["Item.world-source", null], ["Compendium.thirdparty.items.Item.source", null], ["Item.world-copy", "Compendium.thirdparty.items.Item.original"]]) {
+    const source = createItem({ id: "source", name: "Custom source", quantity: 3 });
+    source.uuid = uuid;
+    const readSource = source.toObject.bind(source);
+    source.toObject = () => ({ ...readSource(), _stats: { compendiumSource }, ownership: { default: 3 } });
+    const before = source.toObject();
+    const group = createActor({ id: "source-link-group", type: "group", managed: true });
+    const created = [];
+    const create = group.createEmbeddedDocuments.bind(group);
+    group.createEmbeddedDocuments = async (type, rows, ...rest) => { created.push(...clone(rows)); return create(type, rows, ...rest); };
+    const f = installFixture({ group, actors: [group], uuidDocuments: new Map([[uuid, source]]) });
+    try {
+      await f.service.importDroppedItem({ uuid, mutationId: "source-link-import" }, { groupActorId: group.id });
+      const target = group.items.contents[0];
+      assert.equal(target.flags[MODULE_ID].itemSourceUuid, compendiumSource || uuid);
+      assert.deepEqual(source.toObject(), before);
+      assert.equal(created[0]._stats, undefined);
+      assert.equal(created[0].ownership, undefined);
+      assert.deepEqual(target.system, source.system);
+      assert.deepEqual(captureInventoryTransferIdentity(target), captureInventoryTransferIdentity(source));
+      assert.equal(target.flags[MODULE_ID].nativeImportSource, undefined);
+    } finally { f.restore(); }
+  }
+});
+
+test("display provenance does not split compatible inventory stacks or rewrite target source", async () => {
+  const data = ingressItemData("shared", 2);
+  data.flags[MODULE_ID].itemSourceUuid = "Item.original-target";
+  const target = createItem({ id: "existing", name: data.name, quantity: 2 });
+  Object.assign(target, clone(data));
+  const group = createActor({ id: "source-merge-group", type: "group", managed: true, items: [target] });
+  const f = installFixture({ group, actors: [group] });
+  try {
+    const incoming = ingressItemData("shared", 3);
+    incoming.flags[MODULE_ID].itemSourceUuid = "Item.incoming-source";
+    const identity = captureInventoryTransferIdentity(incoming);
+    const plain = clone(incoming); delete plain.flags[MODULE_ID].itemSourceUuid;
+    assert.deepEqual(captureInventoryTransferIdentity(plain), identity);
+    const rows = [{ sourceKey: "source-row", quantity: 3, itemData: incoming, legacyFolderId: null, container: null }];
+    const serializedPlan = await serializeIngressPlan(f.planner, group.id, rows);
+    await f.service.commitInventoryIngressBatch({ groupActorId: group.id, batchMutationId: "source-merge", sourceOrigin: "import", serializedPlan }, { resolveRows: async () => clone(rows), debitRow: async () => {} });
+    assert.equal(group.items.contents.length, 1);
+    assert.equal(target.system.quantity, 5);
+    assert.equal(target.flags[MODULE_ID].itemSourceUuid, "Item.original-target");
+  } finally { f.restore(); }
+});
+
+test("persisted ingress ItemData is not retroactively enriched with source metadata", async () => {
+  const group = createActor({ id: "legacy-source-group", type: "group", managed: true });
+  const f = installFixture({ group, actors: [group] });
+  try {
+    const data = ingressItemData("legacy-source", 2);
+    data.flags.core = { sourceId: "Compendium.thirdparty.items.Item.original" };
+    const before = clone(data);
+    const persisted = await f.service.buildLootgenItemData({ sourceType: "gear", sourceId: "legacy-source", quantity: 2, itemData: data }, { allowPersistedItemData: true });
+    assert.equal(persisted.flags[MODULE_ID].itemSourceUuid, undefined);
+    assert.deepEqual(persisted.flags, data.flags);
+    assert.deepEqual(data, before);
+  } finally { f.restore(); }
+});
 
 async function serializeIngressPlan(planner, groupActorId, rows) {
   const preview = await planner.preview({

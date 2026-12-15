@@ -414,6 +414,15 @@ test("city trader summaries do not generate unopened shop inventories", async ()
     assert.equal(materialsSummary.totalDistinctItems, 0);
     assert.equal(materialsSummary.totalQuantity, 0);
     assert.equal(materialsSummary.statusLabel, "Готов к открытию");
+    assert.equal(materialsSummary.inventoryKnown, false);
+    const id = citySnapshot.id + "::materials-shop";
+    state.traders[id] = { ...materialsSummary, cityId:citySnapshot.id, assortmentSeedSalt:"1200-05", inventory:[] };
+    const shop = async () => (await service.getCityTraderSummaries(citySnapshot.id)).find(row => row.traderKey === "materials-shop");
+    const empty = await shop();
+    assert.equal(empty.inventoryKnown, true);
+    assert.equal(empty.totalQuantity, 0);
+    state.traders[id].assortmentSeedSalt = "1200-04";
+    assert.equal((await shop()).inventoryKnown, false);
   }
   finally {
     globalThis.game = previousGame;

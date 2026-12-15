@@ -1,0 +1,15 @@
+load compendium-startup.json
+use compendium-startup.mjs
+probe-compendium-startup
+assert last before.packReads 29
+assert last before.iconBrowses 81
+assert last cold.publishers 15
+assert last warm.publishers 0
+assert last warm.packReads 1
+assert last warm.indexReads 18
+assert last warm.iconBrowses 0
+assert last warm.checkpointWrites 0
+assert last gearChange.publishers 2
+assert last gearChange.packReads 5
+assert last manual.publishers 15
+assert last manual.ownedChecks 1

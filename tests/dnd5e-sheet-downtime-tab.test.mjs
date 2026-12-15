@@ -1,6 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { extname } from "node:path";
 import { readFile, stat } from "node:fs/promises";
+
+test("equipment owner-size control is editable, idempotent and delegates to the size service", async () => {
+  const stubs = installSheetExtensionStubs();
+  try {
+    const { upsertEquipmentSizeField } = await import("../scripts/integrations/dnd5e-sheet-extensions.js");
+    const item = new globalThis.Item();
+    Object.assign(item, { type: "weapon", isOwner: true, system: {}, flags: {}, getFlag() {} });
+    const details = new stubs.HTMLElement(), root = new stubs.HTMLElement({ selectors: { ".tab[data-tab='details']": details } });
+    const calls = [], api = { equipmentSizeService: { async setItemSize(target, size) { calls.push([target, size]); } } };
+    upsertEquipmentSizeField(root, { item, isEditable: true }, api);
+    const group = findTreeNode(details, node => node.dataset?.rebreyaItemField === "equipment-size");
+    assert.ok(group);
+    const select = findTreeNode(group, node => node.tagName === "SELECT");
+    assert.equal(select.children.length, 6);
+    select.value = "lg";
+    await select.listeners.change[0]({ currentTarget: select });
+    assert.deepEqual(calls, [[item, "lg"]]);
+    upsertEquipmentSizeField(root, { item, isEditable: false }, api);
+    const readOnly = findTreeNode(details, node => node.dataset?.rebreyaItemField === "equipment-size");
+    assert.equal(findTreeNode(readOnly, node => node.tagName === "SELECT").disabled, true);
+  }
+  finally { stubs.restore(); }
+});
 
 function readWebpDimensions(bytes) {
   assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
@@ -184,6 +208,12 @@ function installSheetExtensionStubs() {
     }
   }
 
+  class NPCActorSheet {
+    static TABS = [{tab:"features"},{tab:"inventory"},{tab:"specialTraits"}];
+    static PARTS = {features:{template:"npc-features.hbs"},inventory:{template:"npc-inventory.hbs"}};
+    constructor(actor) {this.actor=actor;this.tabGroups={primary:"heroDoll"};}
+    async _preparePartContext(partId,context) {return {...context,preparedPartId:partId};}
+  }
   const hooks = new Map();
   const fakeDocument = new FakeHTMLElement();
   fakeDocument.documentElement = new FakeHTMLElement();
@@ -203,7 +233,8 @@ function installSheetExtensionStubs() {
     dnd5e: {
       applications: {
         actor: {
-          CharacterActorSheet
+          CharacterActorSheet,
+          NPCActorSheet
         }
       }
     },
@@ -257,6 +288,7 @@ function installSheetExtensionStubs() {
     Actor: FakeActor,
     HTMLElement: FakeHTMLElement,
     CharacterActorSheet,
+    NPCActorSheet,
     document: fakeDocument,
     hooks,
     restore() {
@@ -309,16 +341,101 @@ function findTreeNode(root, predicate) {
   return null;
 }
 
-test("registerDnd5eSheetExtensions registers hero doll and downtime without replacing native class templates", async () => {
+test("registered character and NPC templates satisfy Foundry server extension validation", async () => {
+  const stubs=installSheetExtensionStubs();
+  try {
+    const {registerDnd5eSheetExtensions}=await import(`../scripts/integrations/dnd5e-sheet-extensions.js?template-path=${Date.now()}`);
+    registerDnd5eSheetExtensions({});
+    for (const Sheet of [stubs.CharacterActorSheet,stubs.NPCActorSheet]) {
+      for (const part of Object.values(Sheet.PARTS)) {
+        for (const path of [part.template,...(part.templates??[])]) {
+          if (!path?.startsWith("modules/rebreya-main/")) continue;
+          assert.ok([".handlebars",".hbs",".html"].includes(extname(path)),`Foundry rejects template extension: ${path}`);
+          assert.ok((await readFile(new URL(`../${path.slice("modules/rebreya-main/".length)}`,import.meta.url),"utf8")).length);
+        }
+      }
+    }
+  } finally {stubs.restore();}
+});
+test("NPC sheets get only the hero doll and preserve native parts and context", async () => {
+  const stubs=installSheetExtensionStubs();
+  try {
+    const {registerDnd5eSheetExtensions}=await import(`../scripts/integrations/dnd5e-sheet-extensions.js?npc-doll=${Date.now()}`);
+    const actor=createActor(stubs.Actor,{id:"npc-a",name:"Страж"});actor.type="npc";
+    registerDnd5eSheetExtensions({heroDollService:{getActorSnapshot:target=>({actorId:target.id})}});
+    assert.deepEqual(stubs.NPCActorSheet.TABS.map(t=>t.tab),["features","inventory","heroDoll","specialTraits"]);
+    assert.equal(stubs.NPCActorSheet.PARTS.features.template,"npc-features.hbs");
+    assert.equal(stubs.NPCActorSheet.PARTS.modification,undefined);
+    assert.equal(stubs.NPCActorSheet.PARTS.downtime,undefined);
+    const sheet=new stubs.NPCActorSheet(actor);
+    const context=await sheet._preparePartContext("heroDoll",{base:true},{});
+    assert.equal(context.heroDoll.actorId,"npc-a");assert.equal(context.heroDollTab.active,true);
+    assert.deepEqual(await sheet._preparePartContext("inventory",{base:true},{}),{base:true,preparedPartId:"inventory"});
+    const feat={id:"npc-feat",name:"Черта",type:"feat",flags:{"rebreya-main":{sourceType:"feat"}}};
+    const features={sections:[{id:"actions",label:"Actions",items:[feat]}],itemContext:{"npc-feat":{groups:{activation:"action"}}}};
+    assert.deepEqual(await sheet._preparePartContext("features",structuredClone(features),{}),{...features,preparedPartId:"features"});
+    registerDnd5eSheetExtensions({});
+    assert.equal(stubs.NPCActorSheet.TABS.filter(t=>t.tab==="heroDoll").length,1);
+  } finally {stubs.restore();}
+});
+test("NPC doll listeners bind through both actor sheet and ApplicationV2 renders", async () => {
+  const stubs=installSheetExtensionStubs();
+  try {
+    const {registerDnd5eSheetExtensions}=await import(`../scripts/integrations/dnd5e-sheet-extensions.js?npc-render=${Date.now()}`);
+    const actor=createActor(stubs.Actor,{id:"npc-a",name:"Страж",type:"npc"});
+    const panel=new stubs.HTMLElement();
+    const root=new stubs.HTMLElement({selectors:{".rm-hero-doll-tab[data-tab='heroDoll']":panel}});
+    const app={actor,element:root,tabGroups:{primary:"heroDoll"},_toggleSidebar(){},async render(){}};
+    registerDnd5eSheetExtensions({heroDollService:{getActorSnapshot:()=>({slots:[]})}});
+    stubs.hooks.get("renderNPCActorSheet")(app,root);
+    assert.equal(typeof panel.listeners.click.at(-1),"function");
+    const oldSignal=panel.listenerOptions.click.at(-1).signal;
+    stubs.hooks.get("renderApplicationV2")(app,root);
+    assert.equal(oldSignal.aborted,true);
+    assert.equal(panel.listenerOptions.click.at(-1).signal.aborted,false);
+    assert.equal(root.style.getPropertyValue("--rm-character-sheet-header-image"),"");
+  } finally {stubs.restore();}
+});
+test("registerDnd5eSheetExtensions prepares the three character tabs and lists implants independently of inventory", async () => {
   const stubs = installSheetExtensionStubs();
+  const previousCustomElements = globalThis.customElements;
   try {
     const { registerDnd5eSheetExtensions } = await import(`../scripts/integrations/dnd5e-sheet-extensions.js?downtime-tabs=${Date.now()}`);
+    const { ImplantService } = await import("../scripts/data/implant-service.js");
     const actor = createActor(stubs.Actor, { id: "actor-a", name: "Asha" });
-    actor.items.push({
-      id: "craftsman-class",
-      type: "class",
-      system: { identifier: "craftsman-v01", levels: 1 }
+    actor.system.attributes = { prof: 3 };
+    const implant = (id, data = {}, { installed = false, quantity = 1, container = null, gearId } = {}) => ({
+      id,
+      uuid: `Actor.${actor.id}.Item.${id}`,
+      name: id,
+      type: "equipment",
+      system: { quantity, container },
+      flags: { "rebreya-main": {
+        gearId,
+        implant: { pointsMin: 1, pointsMax: 1, ...data },
+        implantInstallation: { installed }
+      } }
     });
+    const armor = implant("Навесная броня", {}, { installed: true });
+    const contained = implant("Встроенный станок", { pointsMin: 2, pointsMax: 2 }, { container: "bag" });
+    const union = implant("Система термоконтроля", { type: "Общая" });
+    const bag = { id: "bag", name: "Сумка", type: "container" };
+    const implantService = new ImplantService();
+    globalThis.customElements = { get(name) {
+      assert.equal(name, "dnd5e-inventory");
+      return { mapColumns: (ids) => ids.map((id) => ({ id })) };
+    } };
+    const unavailable = [
+      implant("Военный имплант", { type: "Военная" }),
+      implant("Дорогой имплант", { pointsMin: 3, pointsMax: 3 }),
+      implant("Имплант без цены", { pointsMax: null }),
+      implant("Пустой стак", {}, { quantity: 0, gearId: "dopolnitelnaya-konechnost" })
+    ];
+    actor.items.push(
+      { id: "craftsman-class", type: "class", system: { identifier: "craftsman-v01", levels: 1 } },
+      bag, armor, contained, union, ...unavailable
+    );
+    actor.items.get = (id) => actor.items.find((item) => item.id === id);
     const calls = [];
     const moduleApi = {
       heroDollService: {
@@ -336,13 +453,7 @@ test("registerDnd5eSheetExtensions registers hero doll and downtime without repl
       implantService: {
         getActorSnapshot(targetActor) {
           calls.push(["modification", targetActor.id]);
-          return {
-            actorId: targetActor.id,
-            capacity: 2,
-            used: 1,
-            remaining: 1,
-            entries: []
-          };
+          return implantService.getActorSnapshot(targetActor);
         }
       },
       async refreshOpenApps() {}
@@ -356,11 +467,7 @@ test("registerDnd5eSheetExtensions registers hero doll and downtime without repl
     );
     assert.match(stubs.CharacterActorSheet.PARTS.heroDoll.template, /hero-doll-tab\.hbs$/u);
     assert.match(stubs.CharacterActorSheet.PARTS.modification.template, /modification-tab\.hbs$/u);
-    assert.ok(
-      stubs.CharacterActorSheet.PARTS.modification.templates.includes(
-        "systems/dnd5e/templates/inventory/inventory.hbs"
-      )
-    );
+    assert.ok(stubs.CharacterActorSheet.PARTS.modification.templates.includes("systems/dnd5e/templates/inventory/inventory.hbs"));
     assert.match(stubs.CharacterActorSheet.PARTS.downtime.template, /character-downtime-tab\.hbs$/u);
     assert.equal(
       stubs.CharacterActorSheet.PARTS.features.template,
@@ -370,12 +477,42 @@ test("registerDnd5eSheetExtensions registers hero doll and downtime without repl
 
     const sheet = new stubs.CharacterActorSheet(actor);
     const heroContext = await sheet._preparePartContext("heroDoll", { base: true }, {});
-    const modificationContext = await sheet._preparePartContext("modification", { base: true }, {});
+    sheet.expandedSections = new Map([[`items.${contained.id}`, true]]);
+    const containedSummary = { description: "Описание станка" };
+    contained.getChatData = async () => containedSummary;
+    const itemContext = { [armor.id]: { clickAction: "use", subtitle: "Чудесный предмет", columns: [{ id: "roll" }] } };
+    const modificationContext = await sheet._preparePartContext("modification", {
+      elements: { inventory: "dnd5e-inventory" }, itemContext
+    }, {});
     const downtimeContext = await sheet._preparePartContext("downtime", { base: true }, {});
 
     assert.equal(heroContext.heroDoll.actorId, "actor-a");
-    assert.equal(modificationContext.modification.actorId, "actor-a");
-    assert.equal(modificationContext.preparedPartId, "inventory");
+    assert.equal(modificationContext.preparedPartId, "modification");
+    assert.deepEqual(modificationContext.modification.installedEntries.map(({ name, uuid }) => ({ name, uuid })),
+      [{ name: armor.name, uuid: armor.uuid }]);
+    assert.deepEqual(modificationContext.sections.map(({ label, items, columns }) => ({ label, items, columns })), [
+      { label: "Установленные", items: [armor], columns: [{ id: "controls" }] },
+      { label: "В запасе", items: [contained, ...unavailable, union]
+        .sort((a, b) => a.name.localeCompare(b.name, "ru")), columns: [{ id: "controls" }] }
+    ]);
+    for (const item of [armor, contained, union]) {
+      const row = modificationContext.itemContext[item.id];
+      assert.equal(row.clickAction, "view");
+      assert.equal(row.columns, null);
+    }
+    assert.match(modificationContext.itemContext[union.id].subtitle, /Требуется объединение/u);
+    assert.match(modificationContext.itemContext["Военный имплант"].subtitle, /Несовместимо/u);
+    assert.match(modificationContext.itemContext["Дорогой имплант"].subtitle, /Недостаточно очков/u);
+    assert.match(modificationContext.itemContext["Имплант без цены"].subtitle, /Стоимость не указана/u);
+    assert.match(modificationContext.itemContext["Пустой стак"].subtitle, /Нет экземпляров/u);
+    assert.equal(itemContext[armor.id].clickAction, "use");
+    assert.equal(modificationContext.itemContext[contained.id].isExpanded, true);
+    assert.equal(modificationContext.itemContext[contained.id].expanded, containedSummary);
+    assert.equal(modificationContext.listControls, null);
+    assert.equal(modificationContext.showCurrency, false);
+    assert.equal(modificationContext.modification.capacity, 2);
+    assert.equal(modificationContext.modification.used, 1);
+    assert.equal(modificationContext.modification.remaining, 1);
     assert.equal(downtimeContext.characterDowntime.actorId, "actor-a");
     assert.deepEqual(calls, [
       ["heroDoll", "actor-a"],
@@ -384,6 +521,7 @@ test("registerDnd5eSheetExtensions registers hero doll and downtime without repl
     ]);
   }
   finally {
+    globalThis.customElements = previousCustomElements;
     stubs.restore();
   }
 });
@@ -5873,4 +6011,30 @@ test("character downtime roll buttons use native dnd5e death saves", async () =>
   finally {
     stubs.restore();
   }
+});
+
+test("owned magic item sheet shows catalog attunement outside the editor and removes stale display", async () => {
+  const stubs = installSheetExtensionStubs();
+  try {
+    const { upsertOwnedMagicAttunement } = await import(`../scripts/integrations/dnd5e-sheet-extensions.js?attunement-test=${Date.now()}`);
+    const section = new stubs.HTMLElement();
+    section.querySelectorAll = () => section.children.filter(child => child.dataset.rebreyaCatalogAttunement === "true");
+    const root = new stubs.HTMLElement({ selectors: { ".tab[data-tab='description']": section } });
+    const item = { parent: { documentName: "Actor" }, flags: { "rebreya-main": { catalogAttunement: "магом <мастером>" } }, system: { identified: true } };
+    upsertOwnedMagicAttunement(root, item);
+    assert.equal(section.children[0].textContent, "Настройка: магом <мастером>");
+    upsertOwnedMagicAttunement(root, item);
+    assert.equal(section.children.length, 1);
+    item.system.identified = false;
+    upsertOwnedMagicAttunement(root, item);
+    assert.equal(section.children.length, 0);
+    item.system.identified = true;
+    section.textContent = "Настройка: магом <мастером>";
+    upsertOwnedMagicAttunement(root, item);
+    assert.equal(section.children.length, 0);
+    section.textContent = "";
+    item.flags["rebreya-main"].catalogAttunement = "";
+    upsertOwnedMagicAttunement(root, item);
+    assert.equal(section.children.length, 0);
+  } finally { stubs.restore(); }
 });

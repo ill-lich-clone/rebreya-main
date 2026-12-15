@@ -1,21 +1,22 @@
-import { readLootgenPreparedComposition } from "./lootgen-prepared-item.js?v=1.4.268";
-import { normalizeLootgenComposition } from "./lootgen-composition.js?v=1.4.268";
-import { buildCompositeItemGraph } from "./composite-item-graph.js?v=1.4.292";
-import { buildRuntimeGraphDocuments, materializeRuntimeItemGraph } from "./runtime-item-graph.js?v=1.4.267-native-schema";
-import { itemInstanceFingerprint } from "../application/item-instance-workflow.js";
+import { readLootgenPreparedComposition } from "./lootgen-prepared-item.js?v=1.4.396";
+import { normalizeLootgenComposition, weaponModComponents } from "./lootgen-composition.js?v=1.4.393";
+import { getEquipmentSize } from "./equipment-size-rules.js?v=1.4.393";
+import { buildCompositeItemGraph } from "./composite-item-graph.js?v=1.5.23";
+import { buildRuntimeGraphDocuments, captureRuntimeItemGraph, materializeRuntimeItemGraph, getRuntimeWeaponModChildren, indexRuntimeItemParents, indexRuntimeItems } from "./runtime-item-graph.js?v=1.5.66";
+import { itemInstanceFingerprint } from "../application/item-instance-workflow.js?v=1.5.105";
 import { WorldMutationCoordinator } from "../application/world-mutation-coordinator.js";
 import { MODULE_ID } from "../constants.js";
-import { GROUND_PILE_PRESET_ID } from "./builtin-storage-presets.js";
-import { readStorageState } from "./storage-service.js";
+import { GROUND_PILE_PRESET_ID } from "./builtin-storage-presets.js?v=1.5.48";
+import { readStorageState } from "./storage-service.js?v=1.5.75";
 import {
   buildStorageContainerRow,
   buildStorageContainerSnapshot,
   createPortableStorageContainerItemData,
   isStorageJournalRow,
   readPortableStorageContainerSnapshot
-} from "./storage-container-snapshot.js?v=1.4.317";
-import { resolveTopDownItemPresentation } from "./top-down-item-texture-resolver.js?v=1.4.322";
-import { pickLootgenNarrativeFields } from "./lootgen-narrative-catalog.js?v=1.4.317";
+} from "./storage-container-snapshot.js?v=1.4.396";
+import { resolveTopDownItemPresentation } from "./top-down-item-texture-resolver.js?v=1.5.91";
+import { pickLootgenNarrativeFields } from "./lootgen-narrative-catalog.js?v=1.4.396";
 import {
   buildGroundPileTokenLayout,
   deterministicStorageTokenRotation
@@ -90,14 +91,20 @@ function nativeStorageKind(item) {
 function canonicalItemIdentity(item) {
   const source = item?.flags?.[MODULE_ID];
   if (!source || typeof source !== "object" || Array.isArray(source)) return {};
-  return Object.fromEntries(["sourceType", "sourceId", "gearId", "materialId"]
+  return Object.fromEntries(["sourceType", "sourceId", "gearId", "materialId", "magicItemId"]
     .map((key) => [key, clean(source[key])])
     .filter(([, value]) => value));
 }
 
 function containerTopDownPresentation(snapshot) {
-  const identity = snapshot?.presentation?.itemIdentity;
+  const presentation = snapshot?.presentation;
+  const identity = presentation?.itemIdentity;
   if (!identity || typeof identity !== "object" || Array.isArray(identity)) return null;
+  if (clean(identity.sourceType).toLowerCase() === "magicitem" && !clean(identity.magicItemId)) {
+    const { itemData } = presentation;
+    if (clean(itemData?.flags?.[MODULE_ID]?.sourceType).toLowerCase() !== "magicitem") return null;
+    return resolveTopDownItemPresentation({ sourceType: identity.sourceType, sourceId: identity.sourceId, itemData });
+  }
   return resolveTopDownItemPresentation({
     itemData: { flags: { [MODULE_ID]: clone(identity) } }
   });
@@ -153,15 +160,15 @@ function captureCurrency(currency) {
   return result;
 }
 
-/** Capture only this host and installed upgrades; ordinary contents remain canonical snapshot rows. */
-function captureHostData(item, allItems, composition) {
+/** Capture this host and installed components; ordinary contents remain canonical snapshot rows. */
+function captureHostData(item, index, composition) {
   const data = plainItemData(item), flags = data.flags[MODULE_ID];
   delete flags.storageContainer; delete flags.runtimeItemGraph; delete flags.lootgenComposition;
   const installed = flags.itemUpgrades?.installed ?? [], seen = new Set(), nodes = [{...clone(data),_id:clean(item.id)}];
   if (installed.length && itemQuantity(item) !== 1) treeConflict("stacked-upgrade-host");
   const upgrades = [];
   for (const link of installed) {
-    const child = allItems.find(candidate=>candidate.id===link.itemId);
+    const child = index.byId.get(link.itemId);
     const binding = readFlag(child,"installedUpgrade");
     if (!child || seen.has(child.id) || child.system?.container !== item.id || binding?.hostItemId !== item.id
       || binding.slotIndex !== link.slotIndex || Number(child.system?.quantity) !== 1) treeConflict("installed-upgrade-link");
@@ -169,21 +176,39 @@ function captureHostData(item, allItems, composition) {
     const childData = plainItemData(child);
     delete childData.flags[MODULE_ID].runtimeItemGraph;
     if ((childData.flags[MODULE_ID].itemUpgrades?.installed ?? []).length
-      || allItems.some(candidate=>candidate.system?.container===child.id)) treeConflict("nested-upgrade-child");
+      || index.childrenByParent.get(clean(child.id))?.some(candidate=>candidate.system?.container===child.id)) treeConflict("nested-upgrade-child");
     nodes.push({...childData,_id:child.id});
     const sourceId = clean(readFlag(child,"gearId"));
     const previous = composition?.upgrades?.find(entry=>entry.sourceId===sourceId && entry.slotIndex===link.slotIndex);
     upgrades.push({instanceKey:previous?.instanceKey ?? `native-upgrade:${child.uuid ?? child.id}`,sourceId,
       slotIndex:link.slotIndex,choices:clone(readFlag(child,"upgradeChoices")) ?? {}});
   }
-  if (allItems.some(child=>readFlag(child,"installedUpgrade")?.hostItemId===item.id && !seen.has(child.id))) treeConflict("orphan-installed-upgrade");
-  if (item.type !== "container" && allItems.some(child=>child.system?.container===item.id && !seen.has(child.id))) treeConflict("ordinary-host-contents");
-  if (nodes.length > 1) flags.runtimeItemGraph = {version:1,rootId:clean(item.id),nodes};
+  if (index.upgradesByHost.get(item.id)?.some(child=>!seen.has(child.id))) treeConflict("orphan-installed-upgrade");
+  const weaponMods={version:1,attachments:[],modernizedParts:[]},sourceUuidsByItemId={};
+  for(const child of getRuntimeWeaponModChildren(item,null,index)){
+    const graph=captureRuntimeItemGraph(item.parent ?? item.actor,child,index);
+    for(const node of graph.nodes){
+      if(seen.has(node._id) || node._id===item.id || nodes.length>=200)treeConflict("nested-installed-component");
+      seen.add(node._id);
+      const childData=plainItemData(index.byId.get(node._id));delete childData.flags[MODULE_ID].runtimeItemGraph;
+      nodes.push({...childData,_id:node._id});
+    }
+    Object.assign(sourceUuidsByItemId,graph.sourceUuidsByItemId);
+    const binding=readFlag(child,"installedWeaponMod"),field=binding.kind==="weaponAttachment"?"attachments":"modernizedParts",sourceId=readFlag(child,"gearId");
+    const previous=composition?.weaponMods?.[field]?.find(entry=>entry.sourceId===sourceId);
+    weaponMods[field].push({instanceKey:previous?.instanceKey??`native-weapon-mod:${child.uuid??child.id}`,sourceId,
+      ...(field==="attachments"?{mountIds:clone(binding.mountIds)}:{})});
+  }
+  if (item.type !== "container" && index.childrenByParent.get(clean(item.id))?.some(child=>child.system?.container===item.id && !seen.has(child.id))) treeConflict("ordinary-host-contents");
+  if (nodes.length > 1) flags.runtimeItemGraph = {version:1,rootId:clean(item.id),nodes,...(Object.keys(sourceUuidsByItemId).length?{sourceUuidsByItemId}:{})};
   flags.storageCapturedHost = true;
   let metadata;
   if (composition) {
     // Custom installed Items remain physically transferable, but are not advertised as priced catalog compositions.
-    try { metadata = normalizeLootgenComposition({...composition,upgrades}); } catch { metadata = undefined; }
+    const equipmentSize=getEquipmentSize(data);
+    try { metadata = normalizeLootgenComposition({...composition,upgrades,
+      ...(equipmentSize!=="med" || composition.version===4 ? {version:4,equipmentSize,weaponMods}
+        : weaponModComponents({weaponMods}).length || composition.version===3 ? {version:3,weaponMods} : {})}); } catch { metadata = undefined; }
   }
   return {data,composition:metadata,installedIds:seen};
 }
@@ -309,12 +334,14 @@ export class StorageContainerItemService {
     buildItemData = null,
     getManifest = async () => [],
     createDocumentId = documentId,
+    prepareRows = async rows => rows,
     logger = console
   } = {}) {
     this.resolveScene = resolveScene;
     this.resolveActor = resolveActor;
     this.resolveFallbackActor = resolveFallbackActor;
     this.logger = logger;
+    this.prepareRows = prepareRows;
     Object.assign(this, {journal, coordinator, buildItemData, getManifest, createDocumentId});
   }
 
@@ -339,7 +366,7 @@ export class StorageContainerItemService {
     const appendHost = async (composition, quantity, fallback, parentId, member, narrativeFields = {}) => {
       let nodes;
       if (composition) {
-        for (const entry of [composition, ...composition.upgrades]) {
+        for (const entry of [composition, ...composition.upgrades, ...weaponModComponents(composition)]) {
           if (instances.has(entry.instanceKey)) treeConflict("duplicate-composition");
           instances.add(entry.instanceKey);
         }
@@ -463,9 +490,9 @@ export class StorageContainerItemService {
       if (partialRoot && typeof actor?.deleteEmbeddedDocuments === "function") {
         try {
           const ids = [];
-          const allItems = itemCollection(actor);
+          const childrenByParent = indexRuntimeItemParents(itemCollection(actor));
           const collect = (parentId) => {
-            for (const child of allItems.filter((item) => clean(item?.system?.container) === parentId)) {
+            for (const child of childrenByParent.get(parentId) ?? []) {
               ids.push(clean(child.id));
               collect(clean(child.id));
             }
@@ -489,7 +516,16 @@ export class StorageContainerItemService {
     const actor = item?.parent?.documentName === "Actor" || item?.parent?.type
       ? item.parent
       : item?.actor ?? null;
-    return this.#captureItemTree(item,itemCollection(actor));
+    const snapshot = await this.#captureItemTree(item,itemCollection(actor));
+    // A bare catalog/world container is an encounter source, not an already looted physical bag.
+    if (!actor && snapshot.state.state === "empty"
+      && !readPortableStorageContainerSnapshot(item) && !readFlag(item, "lootgenComposition")) {
+      return buildStorageContainerSnapshot({
+        ...snapshot,
+        state: { ...snapshot.state, state: "unopened", displayMode: "unopened" }
+      });
+    }
+    return snapshot;
   }
 
   /** Freeze a validated detached generation graph into the canonical portable snapshot. No native documents or catalog reads. */
@@ -502,23 +538,25 @@ export class StorageContainerItemService {
   }
 
   async #captureItemTree(item,allItems) {
+    const index = indexRuntimeItems(allItems);
     const visit = async (current, ancestors = new Set()) => {
       const base = readPortableStorageContainerSnapshot(current) ?? nativeContainerSnapshot(current);
       const storedState = base.state ?? {};
       const itemId = clean(current.id);
       if (ancestors.has(itemId)) throw new Error("Обнаружен цикл нативных dnd5e-контейнеров.");
       const nextAncestors = new Set(ancestors).add(itemId);
-      const capturedHost = captureHostData(current,allItems,readFlag(current,STORAGE_CONTAINER_MEMBER_FLAG)?.composition ?? storedState.lootgenComposition);
-      const children = allItems.filter((candidate) => clean(candidate?.system?.container) === itemId && !capturedHost.installedIds.has(candidate.id));
+      const capturedHost = captureHostData(current,index,readFlag(current,STORAGE_CONTAINER_MEMBER_FLAG)?.composition ?? storedState.lootgenComposition);
+      const children = index.childrenByParent.get(itemId) ?? [];
       const rows = [];
       for (const child of children) {
+        if (capturedHost.installedIds.has(child.id)) continue;
         if (clean(child?.type) === "container") {
           rows.push(buildStorageContainerRow(await visit(child, nextAncestors), {
             rowId: memberRowId(child)
           }));
           continue;
         }
-        const captured = captureHostData(child,allItems,readFlag(child,STORAGE_CONTAINER_MEMBER_FLAG)?.composition);
+        const captured = captureHostData(child,index,readFlag(child,STORAGE_CONTAINER_MEMBER_FLAG)?.composition);
         const data = captured.data;
         delete data.system.container;
         const quantity = itemQuantity(child);
@@ -592,10 +630,10 @@ export class StorageContainerItemService {
     // Prove the transport can be restored before deleting the source tree.
     await this.prepareItemGraph(snapshot,{actorId:actor.id ?? ""});
     const rootId = clean(item.id);
-    const allItems = itemCollection(actor);
+    const childrenByParent = indexRuntimeItemParents(itemCollection(actor));
     const descendants = [];
     const collect = (parentId) => {
-      for (const child of allItems.filter((candidate) => clean(candidate?.system?.container) === parentId)) {
+      for (const child of childrenByParent.get(parentId) ?? []) {
         collect(clean(child.id));
         descendants.push(clean(child.id));
       }
@@ -628,7 +666,7 @@ export class StorageContainerItemService {
   }
 
   async restoreSnapshotToScene(snapshot, { sceneId, x, y, mutationId, ownerUserId = "" } = {}) {
-    const normalized = buildStorageContainerSnapshot(snapshot);
+    let normalized = buildStorageContainerSnapshot(snapshot);
     const topDown = containerTopDownPresentation(normalized);
     const topDownSize = topDown
       ? (topDown.visualType === "Доспех" ? 1 : 0.5)
@@ -648,6 +686,9 @@ export class StorageContainerItemService {
       clean(readFlag(token, STORAGE_CONTAINER_MUTATION_FLAG)?.id) === stableMutationId
     )) ?? null;
     if (existing) return existing;
+
+    const [prepared] = await this.prepareRows([{ rowKind: "container", rowId: normalized.containerId, quantity: 1, container: normalized }]);
+    normalized = buildStorageContainerSnapshot(prepared.container);
 
     let actorId = clean(normalized.presentation?.actorId);
     let actor = actorId ? await this.resolveActor(actorId) : null;

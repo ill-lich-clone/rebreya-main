@@ -12,15 +12,17 @@ function smokeState(template) {
 
 function tokenCenter(token) {
   const source = token?.object ?? token;
-  const center = source?.center ?? source?.document?.center;
-  if (Number.isFinite(Number(center?.x)) && Number.isFinite(Number(center?.y))) {
-    return { x: Number(center.x), y: Number(center.y) };
-  }
   const document = source?.document ?? source;
-  return { x: Number(document?.x) || 0, y: Number(document?.y) || 0 };
+  const elevation = Number(document?.elevation) || 0;
+  const center = source?.center ?? document?.getCenterPoint?.() ?? document?.center;
+  if (Number.isFinite(Number(center?.x)) && Number.isFinite(Number(center?.y))) {
+    return { x: Number(center.x), y: Number(center.y), elevation };
+  }
+  return { x: Number(document?.x) || 0, y: Number(document?.y) || 0, elevation };
 }
 
 function templateContains(template, point) {
+  if (template.documentName === "Region") return template.testPoint(point);
   const shape = template?.object?.shape ?? template?.shape;
   const originX = Number(template?.x ?? template?.document?.x) || 0;
   const originY = Number(template?.y ?? template?.document?.y) || 0;
@@ -52,6 +54,7 @@ export class CraftsmanGadgetZoneService {
   }
 
   registerTemplate(template) {
+    if (this._sceneId && template?.parent?.id && template.parent.id !== this._sceneId) return null;
     const state = smokeState(template);
     const instanceId = cleanString(state?.instanceId);
     if (!instanceId) return null;
@@ -76,8 +79,10 @@ export class CraftsmanGadgetZoneService {
     return this._templates.delete(instanceId);
   }
 
-  clearTemplates() {
+  clearTemplates(scene = null) {
+    if (scene && this._sceneId && scene.id !== this._sceneId) return;
     this._templates.clear();
+    this._sceneId = null;
   }
 
   async poisonTemplate(instanceId, context = {}) {
@@ -110,6 +115,25 @@ export class CraftsmanGadgetZoneService {
     return template;
   }
 
+  async handleGroupedCombatPhase(combat, phase) {
+    if (!this.#isActiveGmClient()) return false;
+    if (phase.kind === "each-turn") {
+      const key = turnKey(combat);
+      for (const [id, template] of [...this._templates]) if (cleanString(smokeState(template)?.expiresAtTurnKey) === key) await this.#deleteTemplate(id, template);
+    }
+    if (phase.kind !== "turn-start") return true;
+    const members = Array.from(combat?.combatants?.contents ?? combat?.combatants ?? []);
+    for (const member of members.filter(c => phase.memberIds.includes(c.id))) {
+      const token = member.token?.object ?? member.token, actor = member.actor;
+      if (!token || !actor) continue;
+      for (const template of this._templates.values()) {
+        const state = smokeState(template);
+        if (state?.poisoned === true && isTokenInsideCraftsmanSmoke(template, token)) await this.#applyPoisonDamage(actor, Math.max(1, Math.floor(Number(state.craftsmanLevel) || 1)), template);
+      }
+    }
+    return true;
+  }
+
   async handleCombatTurn(combat) {
     if (!this.#isActiveGmClient()) return false;
     const currentTurnKey = turnKey(combat);
@@ -133,6 +157,11 @@ export class CraftsmanGadgetZoneService {
     const source = tokenCenter(sourceToken);
     const target = tokenCenter(targetToken);
     for (const template of this._templates.values()) {
+      if (template.documentName === "Region") {
+        if (template.testPoint(source) || template.testPoint(target)
+          || template.segmentizeMovementPath([source,target], [{x:0,y:0}]).length) return true;
+        continue;
+      }
       for (let step = 0; step <= 64; step += 1) {
         const ratio = step / 64;
         if (templateContains(template, {
@@ -153,10 +182,10 @@ export class CraftsmanGadgetZoneService {
   }
 
   registerSceneTemplates(scene = globalThis.canvas?.scene) {
-    const templates = scene?.templates?.contents
-      ?? (typeof scene?.templates?.values === "function" ? Array.from(scene.templates.values()) : [])
-      ?? [];
+    const collection = Number(globalThis.game?.release?.generation) >= 14 ? scene?.regions : scene?.templates;
+    const templates = collection?.contents ?? collection?.values?.() ?? [];
     this._templates.clear();
+    this._sceneId = scene?.id ?? null;
     for (const template of templates) this.registerTemplate(template);
     return this._templates.size;
   }

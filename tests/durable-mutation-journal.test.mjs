@@ -7,6 +7,24 @@ function clone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));
 }
 
+test("a terminal receipt stays available while its parent operation is pending", async () => {
+  const store = createStore();
+  let pending = true;
+  const journal = store.journal({limit:1,retainTerminal:record => pending && record.id === "expedition"});
+  const finish = async id => {
+    await journal.start({id,phase:"prepared"});
+    await journal.finish(id,{ok:true});
+  };
+  await finish("expedition");
+  await finish("regular-one");
+  await finish("regular-two");
+  assert.equal((await journal.find("expedition")).terminal,true);
+  assert.equal(await journal.find("regular-one"),null);
+  pending = false;
+  await finish("regular-three");
+  assert.equal(await journal.find("expedition"),null);
+});
+
 function createStore({ write } = {}) {
   let state = { version: 1, records: [] };
   let writes = 0;

@@ -1,3 +1,19 @@
+import { activeEffectChanges } from "../shared/active-effect-changes.js?v=1.6.3";
+import { MODULE_ID } from "../constants.js";
+
+function isPassiveDurationChange(effect, changed) {
+  if (!effect || !changed) return false;
+  let duration = false;
+  for (const key of Object.keys(changed)) {
+    if (key === "_id" || key === "_stats") continue;
+    if (key !== "duration" && !key.startsWith("duration.")) return false;
+    duration = true;
+  }
+  return duration && !effect.statuses?.size && !effect.statuses?.length
+    && !effect.flags?.core?.statusId && !effect.flags?.[MODULE_ID]?.runeKnight?.propheticState
+    && !activeEffectChanges(effect).length;
+}
+
 function collectionValues(collection) {
   if (Array.isArray(collection)) {
     return collection;
@@ -47,12 +63,13 @@ export class ReactionCapabilityIndex {
     this._keysByActor = new Map();
     this._keysByToken = new Map();
     this._tokensByActor = new Map();
+    this._actorUuidByToken = new Map();
     this._scene = null;
     this._sceneId = "";
     this._built = false;
   }
 
-  registerProvider(kind, resolver, { providerId = kind } = {}) {
+  registerProvider(kind, resolver, { providerId = kind, ownsActivity, ignoresPassiveDuration = false } = {}) {
     const normalizedKind = cleanString(kind);
     if (!normalizedKind || typeof resolver !== "function") {
       throw new TypeError("Reaction capability provider requires a kind and resolver");
@@ -60,7 +77,9 @@ export class ReactionCapabilityIndex {
 
     this._providers.set(normalizedKind, {
       providerId: cleanString(providerId) || normalizedKind,
-      resolver
+      ignoresPassiveDuration,
+      resolver,
+      ownsActivity
     });
     this._built = false;
     return this;
@@ -79,31 +98,50 @@ export class ReactionCapabilityIndex {
     }));
   }
 
+  ownsActivity(activity) {
+    this._ensureBuilt();
+    for (const provider of this._providers.values()) if (provider.ownsActivity?.(activity)) return true;
+    const activityId = String(activity?.id ?? activity?._id ?? "");
+    for (const key of this._keysByActor.get(activity?.actor?.uuid) ?? []) {
+      const separator = key.indexOf("\u0000");
+      const entry = this._entriesByKind.get(key.slice(0, separator))?.get(key.slice(separator + 1));
+      if (entry?.itemUuid && entry.itemUuid === activity?.item?.uuid && (!entry.activityId || entry.activityId === activityId)) return true;
+    }
+    return false;
+  }
+
   rebuildScene(scene = this._sceneProvider()) {
     this._entriesByKind.clear();
     this._keysByActor.clear();
     this._keysByToken.clear();
     this._tokensByActor.clear();
+    this._actorUuidByToken.clear();
     this._scene = scene ?? null;
     this._sceneId = cleanString(scene?.id ?? scene?._id);
 
+    const actorMemos = new Map();
     for (const token of collectionValues(scene?.tokens)) {
       const actor = token?.actor ?? token?.document?.actor ?? null;
       if (!actor) {
         continue;
       }
       const actorUuid = cleanString(actor.uuid ?? actor.id ?? actor._id);
+      const tokenUuid = cleanString(token.uuid ?? token.document?.uuid ?? token.id ?? token._id);
       const tokens = this._tokensByActor.get(actorUuid) ?? new Map();
-      tokens.set(cleanString(token.uuid ?? token.id ?? token._id), token);
+      tokens.set(tokenUuid, token);
       this._tokensByActor.set(actorUuid, tokens);
-      this._indexActorToken(actor, token, scene);
+      this._actorUuidByToken.set(tokenUuid, actorUuid);
+      if (!actorMemos.has(actor)) actorMemos.set(actor, new Map());
+      this._indexActorToken(actor, token, scene, actorMemos.get(actor));
     }
 
     this._built = true;
     return this;
   }
 
-  refreshActor(actor) {
+  refreshActor(actor, { effect, changed } = {}) {
+    if (isPassiveDurationChange(effect, changed)
+      && [...this._providers.values()].every(provider => provider.ignoresPassiveDuration)) return this;
     this._ensureBuilt();
     const actorUuid = cleanString(actor?.uuid ?? actor?.id ?? actor?._id);
     if (!actorUuid) {
@@ -111,8 +149,9 @@ export class ReactionCapabilityIndex {
     }
 
     this._removeActorEntries(actorUuid);
+    const memo = new Map();
     for (const token of this._tokensByActor.get(actorUuid)?.values() ?? []) {
-      this._indexActorToken(actor, token, this._scene);
+      this._indexActorToken(actor, token, this._scene, memo);
     }
     return this;
   }
@@ -136,12 +175,15 @@ export class ReactionCapabilityIndex {
     }
     this._keysByToken.delete(normalizedTokenUuid);
 
-    for (const [actorUuid, tokens] of this._tokensByActor) {
+    const actorUuid = this._actorUuidByToken.get(normalizedTokenUuid);
+    const tokens = this._tokensByActor.get(actorUuid);
+    if (tokens) {
       tokens.delete(normalizedTokenUuid);
       if (tokens.size === 0) {
         this._tokensByActor.delete(actorUuid);
       }
     }
+    this._actorUuidByToken.delete(normalizedTokenUuid);
     return this;
   }
 
@@ -160,6 +202,7 @@ export class ReactionCapabilityIndex {
     const tokens = this._tokensByActor.get(actorUuid) ?? new Map();
     tokens.set(tokenUuid, token);
     this._tokensByActor.set(actorUuid, tokens);
+    this._actorUuidByToken.set(tokenUuid, actorUuid);
     this._indexActorToken(actor, token, this._scene);
     return this;
   }
@@ -173,6 +216,7 @@ export class ReactionCapabilityIndex {
     this._removeActorEntries(actorUuid);
     for (const tokenUuid of this._tokensByActor.get(actorUuid)?.keys() ?? []) {
       this._keysByToken.delete(tokenUuid);
+      this._actorUuidByToken.delete(tokenUuid);
     }
     this._tokensByActor.delete(actorUuid);
     return this;
@@ -188,17 +232,18 @@ export class ReactionCapabilityIndex {
     this._keysByActor.clear();
     this._keysByToken.clear();
     this._tokensByActor.clear();
+    this._actorUuidByToken.clear();
     this._scene = null;
     this._sceneId = "";
     this._built = false;
     return this;
   }
 
-  _indexActorToken(actor, token, scene) {
+  _indexActorToken(actor, token, scene, memo = new Map()) {
     const actorUuid = cleanString(actor?.uuid ?? actor?.id ?? actor?._id);
     const actorKeys = this._keysByActor.get(actorUuid) ?? new Set();
     for (const [kind, provider] of this._providers) {
-      const resolved = collectionValues(provider.resolver({ actor, token, scene }));
+      const resolved = collectionValues(provider.resolver({ actor, token, scene, memo }));
       if (!resolved.length) {
         continue;
       }

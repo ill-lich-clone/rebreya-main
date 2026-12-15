@@ -1,5 +1,7 @@
+import { isInventoryMaterialItemData, readInventoryItemQuantity, withInventoryItemQuantity } from "./inventory-material-quantity.js?v=1.4.377";
 import { MODULE_ID } from "../constants.js";
-import { normalizeLootgenForm } from "./lootgen-generator.js?v=1.4.317";
+import { storageRowsCanStack } from "./storage-row-stacking.js?v=1.4.396";
+import { normalizeLootgenForm } from "./lootgen-generator.js?v=1.4.396";
 import {
   markDurabilityBroken,
   markDurabilityIntact
@@ -7,7 +9,7 @@ import {
 import {
   CORPSE_MATERIALIZATION_VERSION,
   isDeadNpcStorageTarget
-} from "./storage-corpse-target.js?v=1.4.195-storage-corpse-target";
+} from "./storage-corpse-target.js?v=1.5.19";
 import {
   buildStorageContainerSnapshot,
   collectStorageContainerIds,
@@ -15,11 +17,11 @@ import {
   isStorageJournalRow,
   resolveStorageContainerPath,
   updateStorageContainerPath
-} from "./storage-container-snapshot.js?v=1.4.317";
+} from "./storage-container-snapshot.js?v=1.4.396";
 import {
   normalizeStorageTriggerState,
   validateStorageTriggerDefinitions
-} from "./storage-trigger-service.js";
+} from "./storage-trigger-service.js?v=1.4.197-door-trigger-target";
 
 export const STORAGE_ACTOR_FLAG = "storage";
 export const STORAGE_TOKEN_FLAG = "storage";
@@ -136,6 +138,56 @@ export function migrateLegacyCoinRowsInState(state) {
       coinsClaimed: hasConvertedCoins ? false : state?.coinsClaimed
     },
     convertedRows
+  };
+}
+
+export function migrateSyntheticCoinPileRowsInState(state) {
+  if ((state?.bulkClaimMutations ?? []).some(entry => entry.status === "pending")) return null;
+  const claimed = new Set(state?.claimedRowIds ?? []);
+  const removed = new Set();
+  let coins = normalizeCoins({});
+  const keep = row => {
+    const snapshot = row?.container;
+    const nested = snapshot?.state;
+    const presentation = snapshot?.presentation ?? {};
+    const texture = String(presentation.tokenData?.texture?.src ?? "");
+    if (row?.sourceType !== "container" || snapshot?.storageKind !== "pile" || nested?.state !== "opened"
+      || presentation.itemIdentity || presentation.itemData || presentation.itemSystem
+      || row.composition || nested.lootgenComposition
+      || [...(nested.manualRows ?? []), ...(nested.generatedRows ?? [])].length
+      || (nested.bulkClaimMutations ?? []).some(entry => entry.status === "pending")
+      || Object.values(nested.triggers?.chainsByEvent ?? {}).some(chains => chains.length)
+      || Object.keys(nested.triggers?.variables ?? {}).length
+      || Object.values(nested.triggers?.executionState ?? {}).some(value => Object.keys(value ?? {}).length)
+      || !/^modules\/rebreya-main\/(?:assets\/top-down\/items\/coins\/(?:pp|gp|sp|cp)-(?:\d{2}|pile)\.webp|assets\/storage\/piles\/coins\.png)$/u.test(texture)) return true;
+    removed.add(cleanId(row.rowId));
+    if (!claimed.has(row.rowId) && nested.coinsClaimed !== true) {
+      for (const balance of [nested.manualCoins, nested.generatedCoins]) {
+        if (Object.values(balance ?? {}).some(amount => !Number.isSafeInteger(amount) || amount < 0)) {
+          throw new Error("Некорректный баланс монет вложенной кучи.");
+        }
+        coins = addManualCoinsChecked(coins, balance);
+      }
+    }
+    return false;
+  };
+  const manualRows = (state?.manualRows ?? []).filter(keep);
+  const generatedRows = (state?.generatedRows ?? []).filter(keep);
+  if (!removed.size) return null;
+  const credited = COIN_KEYS.some(key => coins[key] > 0);
+  const discardClaimed = credited && state.coinsClaimed === true;
+  const manualCoins = addManualCoinsChecked(discardClaimed ? {} : state.manualCoins, coins);
+  const generatedCoins = discardClaimed ? normalizeCoins({}) : clone(state.generatedCoins);
+  addManualCoinsChecked(manualCoins, generatedCoins);
+  return {
+    convertedRows: removed.size,
+    state: {
+      ...clone(state), manualRows: clone(manualRows), generatedRows: clone(generatedRows),
+      claimedRowIds: (state.claimedRowIds ?? []).filter(id => !removed.has(id)),
+      manualCoins,
+      generatedCoins,
+      coinsClaimed: credited ? false : state.coinsClaimed
+    }
   };
 }
 
@@ -260,7 +312,7 @@ function normalizeRowClaimMutations(value) {
     const mutationId = cleanId(entry?.mutationId);
     const rowId = cleanId(entry?.rowId);
     const quantity = Number(entry?.quantity);
-    if (!mutationId || !rowId || !Number.isSafeInteger(quantity) || quantity < 1) continue;
+    if (!mutationId || !rowId || !Number.isFinite(quantity) || quantity <= 0 || quantity > 1e9 || Number(quantity.toFixed(12)) !== quantity) continue;
     byMutationId.set(mutationId, { mutationId, rowId, quantity });
   }
   return Array.from(byMutationId.values());
@@ -347,9 +399,9 @@ function hasUnclaimedManualContent(state) {
   return hasRows || hasCoins;
 }
 
-function requirePositiveQuantity(value) {
+function requirePositiveQuantity(value, itemData = null) {
   const quantity = Number(value);
-  if (!Number.isSafeInteger(quantity) || quantity < 1) {
+  if (isInventoryMaterialItemData(itemData) ? !Number.isFinite(quantity) || quantity <= 0 || quantity > 1e9 || Number(quantity.toFixed(12)) !== quantity : !Number.isSafeInteger(quantity) || quantity < 1) {
     throw new Error("Количество должно быть целым числом не меньше 1.");
   }
   return quantity;
@@ -368,7 +420,7 @@ function setStorageRowQuantity(row, quantity) {
   next.quantity = quantity;
   next.itemData ??= {};
   next.itemData.system ??= {};
-  next.itemData.system.quantity = quantity;
+  next.itemData = withInventoryItemQuantity(next.itemData, quantity);
   return next;
 }
 
@@ -385,14 +437,15 @@ function mergeDepositIntoRows(rows, claimedRowIds, row, stackKey, quantity) {
     ? nextRows.findIndex((entry) => (
         !claimedRowIds.has(String(entry?.rowId ?? "").trim())
         && storageRowStackKey(entry) === stackKey
+        && storageRowsCanStack(entry, row)
       ))
     : -1;
   if (index < 0) return { rows: nextRows, merged: false, rowId: "" };
 
   const currentQuantity = requirePositiveQuantity(
-    nextRows[index]?.quantity ?? nextRows[index]?.itemData?.system?.quantity ?? 1
+    nextRows[index]?.quantity ?? readInventoryItemQuantity(nextRows[index]?.itemData), nextRows[index]?.itemData
   );
-  nextRows[index] = setStorageRowQuantity(nextRows[index], currentQuantity + quantity);
+  nextRows[index] = setStorageRowQuantity(nextRows[index], Number((currentQuantity + quantity).toFixed(12)));
   return {
     rows: nextRows,
     merged: true,
@@ -425,6 +478,7 @@ export function buildStorageTokenState(input = {}) {
     readJournalRowIds: normalizeReadJournalRowIds(source.readJournalRowIds, [...manualRows, ...generatedRows]),
     coinsClaimed: source.coinsClaimed === true,
     corpseMaterialization: normalizeCorpseMaterialization(source.corpseMaterialization),
+    ...(cleanId(source.corpseHarvestReceipt) ? { corpseHarvestReceipt: cleanId(source.corpseHarvestReceipt) } : {}),
     bulkClaimMutations: normalizeBulkClaimMutations(source.bulkClaimMutations),
     triggers: normalizeStorageTriggerState(source.triggers),
     state,
@@ -497,7 +551,10 @@ export class StorageService {
     generate = async () => ({ rows: [], coins: {} }),
     getOrBuildDurability = async () => null,
     materializeFirstOpen = async () => null,
+    repairCorpseRows = (_token, state) => state.generatedRows,
     onGeneratedOpen = async () => {},
+    prepareRows = async (rows) => rows,
+    random = Math.random,
     logger = console
   } = {}) {
     if (typeof generate !== "function") {
@@ -510,8 +567,11 @@ export class StorageService {
       throw new TypeError("StorageService requires a durability builder function.");
     }
     this.generate = generate;
+    this.prepareRows = prepareRows;
+    this.random = random;
     this.getOrBuildDurability = getOrBuildDurability;
     this.materializeFirstOpen = materializeFirstOpen;
+    this.repairCorpseRows = repairCorpseRows;
     this.onGeneratedOpen = typeof onGeneratedOpen === "function" ? onGeneratedOpen : async () => {};
     this.logger = logger;
     this.openTasks = new Map();
@@ -565,8 +625,17 @@ export class StorageService {
     };
   }
 
+  async #prepareNarrativeRows(state) {
+    const options = { claimedRowIds: state.claimedRowIds ?? [] };
+    return { ...state,
+      manualRows: await this.prepareRows(state.manualRows ?? [], options),
+      generatedRows: await this.prepareRows(state.generatedRows ?? [], options)
+    };
+  }
+
   async #write(token, state) {
     state = migrateLegacyCoinRowsInState(state)?.state ?? state;
+    state = await this.#prepareNarrativeRows(state);
     const document = resolveDocument(token);
     if (typeof document?.update !== "function") {
       throw new TypeError("Storage token must support update.");
@@ -589,6 +658,16 @@ export class StorageService {
       globalThis.Hooks?.callAll?.(STORAGE_UPDATED_HOOK, document, clone(normalized));
     }
     return clone(normalized);
+  }
+
+  async writeCorpseHarvest(token, receipt, rows = []) {
+    if (!isDeadNpcStorageTarget(token)) throw new Error("Тело больше нельзя разделать.");
+    const current = readStorageState(token);
+    if (current.corpseHarvestReceipt === receipt) return current;
+    const state = rows.length ? "opened" : current.state;
+    return this.#write(token, { ...current, corpseHarvestReceipt: receipt,
+      generatedRows: [...current.generatedRows, ...rows], state,
+      displayMode: rows.length ? state : current.displayMode });
   }
 
   async configure(token, config = {}, { path = [] } = {}) {
@@ -764,8 +843,17 @@ export class StorageService {
 
   async #openOnce(token, context) {
     let current = readStorageState(token);
+    const prepared = await this.#prepareNarrativeRows(current);
+    if (JSON.stringify(prepared) !== JSON.stringify(current)) current = await this.#write(token, prepared);
+    const wrappers = migrateSyntheticCoinPileRowsInState(current);
+    if (wrappers) current = await this.#write(token, wrappers.state);
     const migrated = migrateLegacyCoinRowsInState(current);
     if (migrated) current = await this.#write(token, migrated.state);
+    const document = resolveDocument(token);
+    if (!document?.__storageRoot && current.corpseMaterialization?.status === "complete" && isDeadNpcStorageTarget(document)) {
+      const generatedRows = await this.repairCorpseRows(document, current);
+      if (generatedRows !== current.generatedRows) current = await this.#write(token, { ...current, generatedRows });
+    }
     if (current.corpseMaterialization?.status === "complete" || current.state !== "unopened") {
       return {
         generatedNow: false,
@@ -776,7 +864,6 @@ export class StorageService {
       };
     }
 
-    const document = resolveDocument(token);
     const materialized = document?.__storageRoot
       ? null
       : await this.materializeFirstOpen({
@@ -808,6 +895,12 @@ export class StorageService {
     }
     else if (hasUnclaimedManualContent(current) && current.mixGeneratedLoot !== true) {
       generated = { rows: [], coins: {} };
+    }
+    else if (!current.template) {
+      const sample = Math.max(0, Math.min(0.9999999999999999, Number(this.random()) || 0));
+      const value = 500 + Math.floor(sample * 1001);
+      generated = { rows: [], coins: { pp: 0, gp: Math.floor(value / 100), sp: Math.floor(value % 100 / 10), cp: value % 10 } };
+      generatedNow = true;
     }
     else {
       generated = await this.generate(current.template?.form ?? normalizeLootgenForm({}), {
@@ -849,6 +942,9 @@ export class StorageService {
 
     if (request?.kind === "coins") {
       assertStorageCoinTransferAvailable(current, cleanId(request.mutationId));
+      const wholeReceipt = request.mutationId && !request.denomination
+        ? current.bulkClaimMutations.find(entry => entry.mutationKey === `coin-debit:${request.mutationId}`) : null;
+      if (wholeReceipt) return { changed: true, coins: JSON.parse(wholeReceipt.fingerprint), state: clone(current) };
       const denomination = request.denomination;
       if (denomination !== undefined && !COIN_KEYS.includes(denomination)) {
         throw new Error("Некорректный номинал монет.");
@@ -888,6 +984,9 @@ export class StorageService {
         rowClaimMutations: mutationId && denomination
           ? [...current.rowClaimMutations, { mutationId, rowId, quantity: coins[denomination] }]
           : current.rowClaimMutations,
+        bulkClaimMutations: mutationId && !denomination
+          ? [...current.bulkClaimMutations, { mutationKey: `coin-debit:${mutationId}`, fingerprint: JSON.stringify(coins), status: "complete" }]
+          : current.bulkClaimMutations,
         coinsClaimed,
         state: nextState,
         displayMode: nextState === "empty" ? "empty" : current.displayMode
@@ -921,17 +1020,11 @@ export class StorageService {
     if (!row || current.claimedRowIds.includes(rowId)) {
       return { changed: false, row: null, state: clone(current) };
     }
-    if (isStorageJournalRow(row)) {
-      throw new Error("Ссылку на журнал нельзя забрать из хранилища.");
-    }
-
-    const available = Math.max(1, Math.trunc(Number(
-      row.quantity ?? row.itemData?.system?.quantity ?? 1
-    )) || 1);
+    const available = isInventoryMaterialItemData(row.itemData) ? Number(row.quantity ?? readInventoryItemQuantity(row.itemData)) : Math.max(1, Math.trunc(Number(row.quantity ?? row.itemData?.system?.quantity ?? 1)) || 1);
     const quantity = request?.quantity === undefined
       ? available
       : Number(request.quantity);
-    if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > available) {
+    if ((isInventoryMaterialItemData(row.itemData) ? !Number.isFinite(quantity) || quantity <= 0 || Number(quantity.toFixed(12)) !== quantity : !Number.isSafeInteger(quantity) || quantity < 1) || quantity > available) {
       throw new Error("Количество должно быть целым числом от 1 до доступного остатка.");
     }
 
@@ -939,16 +1032,16 @@ export class StorageService {
     claimedRow.quantity = quantity;
     claimedRow.itemData ??= {};
     claimedRow.itemData.system ??= {};
-    claimedRow.itemData.system.quantity = quantity;
+    claimedRow.itemData = withInventoryItemQuantity(claimedRow.itemData, quantity);
 
     if (quantity < available) {
-      const remaining = available - quantity;
+      const remaining = Number((available - quantity).toFixed(12));
       const updateRows = (sourceRows) => normalizeRows(sourceRows).map((entry) => {
         if (String(entry?.rowId ?? "").trim() !== rowId) return entry;
         entry.quantity = remaining;
         entry.itemData ??= {};
         entry.itemData.system ??= {};
-        entry.itemData.system.quantity = remaining;
+        entry.itemData = withInventoryItemQuantity(entry.itemData, remaining);
         return entry;
       });
       const state = await this.#write(token, {
@@ -976,6 +1069,36 @@ export class StorageService {
     return { changed: true, row: claimedRow, quantity, state };
   }
 
+  async depositCoins(token, coins, { path = [], presentation = "gameplay", mutationKey = "", fingerprint = "" } = {}) {
+    token = this.#scopedToken(token, path);
+    const current = readStorageState(token);
+    assertStorageCoinTransferAvailable(current, mutationKey.replace(/^coin-transfer:/u, ""));
+    if (!STORAGE_DEPOSIT_PRESENTATIONS.has(presentation)) throw new Error("Неизвестный режим добавления монет.");
+    if (!coins || Object.keys(coins).some(key => !COIN_KEYS.includes(key))
+      || Object.values(coins).some(amount => !Number.isSafeInteger(amount) || amount < 0)
+      || !Object.values(coins).some(amount => amount > 0)) throw new Error("Некорректное количество монет.");
+    const previous = mutationKey && current.bulkClaimMutations.find(entry => entry.mutationKey === mutationKey);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw bulkClaimMutationConflict("Coin deposit mutationId conflict.");
+      return { changed: true, coins: clone(coins), state: current };
+    }
+    const nextPresentation = current.state === "unopened" || (presentation === "administrative" && current.state !== "opened")
+      ? "unopened" : "opened";
+    const manualCoins = addManualCoinsChecked(current.coinsClaimed ? {} : current.manualCoins, coins);
+    const generatedCoins = current.coinsClaimed ? normalizeCoins({}) : current.generatedCoins;
+    addManualCoinsChecked(manualCoins, generatedCoins);
+    const state = await this.#write(token, {
+      ...current,
+      manualCoins,
+      generatedCoins,
+      coinsClaimed: false, state: nextPresentation, displayMode: nextPresentation,
+      bulkClaimMutations: mutationKey
+        ? [...current.bulkClaimMutations, { mutationKey, fingerprint, status: "pending" }]
+        : current.bulkClaimMutations
+    });
+    return { changed: true, coins: clone(coins), state };
+  }
+
   async depositRow(token, row, { quantity, path = [], presentation = "gameplay" } = {}) {
     token = this.#scopedToken(token, path);
     if (!row || typeof row !== "object" || Array.isArray(row)) {
@@ -985,7 +1108,7 @@ export class StorageService {
     if (!STORAGE_DEPOSIT_PRESENTATIONS.has(presentation)) {
       throw new Error("Неизвестный режим добавления предмета в хранилище.");
     }
-    const amount = requirePositiveQuantity(quantity ?? row.quantity ?? row.itemData?.system?.quantity);
+    const amount = requirePositiveQuantity(quantity ?? row.quantity ?? readInventoryItemQuantity(row.itemData), row.itemData);
     const journalRow = isStorageJournalRow(row);
     if (journalRow && amount !== 1) {
       throw new Error("Ссылку на журнал можно добавить только целиком в количестве 1.");
@@ -1048,7 +1171,8 @@ export class StorageService {
       manualRows.push(deposited);
     }
 
-    const nextPresentation = presentation === "administrative" && current.state !== "opened"
+    const nextPresentation = current.state === "unopened"
+      || (presentation === "administrative" && current.state !== "opened")
       ? "unopened"
       : "opened";
     const state = await this.#write(token, {
@@ -1086,15 +1210,15 @@ export class StorageService {
 
   async updateRowQuantity(token, rowId, quantity, { path = [] } = {}) {
     const amount = Number(quantity);
-    if (!Number.isSafeInteger(amount) || amount < 1) throw new Error("Количество должно быть целым числом не меньше 1.");
     return this.#mutateEditableRow(token, rowId, (row) => {
       if (isStorageJournalRow(row)) {
         throw new Error("Количество ссылки на журнал изменять нельзя.");
       }
+      requirePositiveQuantity(amount, row.itemData);
       row.quantity = amount;
       row.itemData ??= {};
       row.itemData.system ??= {};
-      row.itemData.system.quantity = amount;
+      row.itemData = withInventoryItemQuantity(row.itemData, amount);
       return row;
     }, { path });
   }

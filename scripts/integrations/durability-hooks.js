@@ -3,15 +3,16 @@ import {
   CHEST_OBJECT_DURABILITY,
   ensureStorageObjectDurability,
   readStorageObjectDurability
-} from "../data/native-object-durability-service.js?v=1.4.153-corpse-creature";
-import { isDurabilityEligible } from "../data/durability-rules.js";
+} from "../data/native-object-durability-service.js?v=1.5.48";
+import { isDurabilityEligible } from "../data/durability-rules.js?v=1.4.195-storage-row-broken";
 import {
   isMaterializedCorpseStorageState,
   storageObjectKind
-} from "../data/storage-object-kind.js?v=1.4.153-corpse-creature";
-import { readStorageState, STORAGE_UPDATED_HOOK } from "../data/storage-service.js";
+} from "../data/storage-object-kind.js?v=1.5.19";
+import { readStorageState, STORAGE_UPDATED_HOOK } from "../data/storage-service.js?v=1.5.75";
+import { isDeadNpcStorageTarget } from "../data/storage-corpse-target.js?v=1.5.19";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
-import { isNaturalWeapon } from "./held-items.js?v=1.4.96-npc-held-natural";
+import { isNaturalWeapon } from "./held-items.js?v=1.5.29";
 
 const EFFECT_SUPPRESSION_PATCH = Symbol.for(`${MODULE_ID}.durabilityEffectSuppression`);
 const REGISTERED_HOOK_TARGETS = new WeakSet();
@@ -99,9 +100,11 @@ function forceBrokenArmorUnequipped(item, update) {
 }
 
 export function isBrokenDurabilityItem(item) {
-  if (!item || typeof item !== "object" || isNaturalWeapon(item) || !isDurabilityEligible(item)) return false;
+  if (!item || typeof item !== "object") return false;
   const durability = durabilityOf(item);
-  return durability?.eligible !== false && ["broken", "destroyed"].includes(cleanText(durability?.state));
+  if (!durability || durability.eligible === false) return false;
+  const state = cleanText(durability.state);
+  return (state === "broken" || state === "destroyed") && !isNaturalWeapon(item) && isDurabilityEligible(item);
 }
 
 export function canUseDurabilityItem(item) {
@@ -241,7 +244,8 @@ async function restoreCorpseCreatureProjection(token) {
   const document = token?.document ?? token;
   if (!document || typeof document.update !== "function"
     || document?.actor?.type !== "npc"
-    || !isMaterializedCorpseStorageState(readStorageState(document))
+    || storageObjectKind(document) !== null
+    || (!isMaterializedCorpseStorageState(readStorageState(document)) && !isDeadNpcStorageTarget(document))
     || !readStorageObjectDurability(document)) {
     return false;
   }
@@ -404,11 +408,11 @@ export function registerDurabilityHooks(moduleApi, {
   });
 
   const refreshProjection = (token) => {
-    if (!storageObjectKind(token)) return;
-    reportTask(queueTargetTask(token, () => projectNativeToken(token, {
-      isActiveGm,
-      ensureDurability
-    })), "Native durability projection failed.");
+    if (!storageObjectKind(token) && !readStorageObjectDurability(token)) return;
+    reportTask(queueTargetTask(token, async () => {
+      if (!isActiveGm() || await restoreCorpseCreatureProjection(token)) return;
+      return projectNativeToken(token, { isActiveGm, ensureDurability });
+    }), "Native durability projection failed.");
   };
   Hooks.on(STORAGE_UPDATED_HOOK, refreshProjection);
   Hooks.on("updateToken", (token, changed = {}) => {

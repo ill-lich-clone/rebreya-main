@@ -1,4 +1,4 @@
-import { normalizeLootgenForm } from "./lootgen-generator.js?v=1.4.317";
+import { normalizeLootgenForm } from "./lootgen-generator.js?v=1.4.396";
 
 const CATALOG_VERSION = 2;
 

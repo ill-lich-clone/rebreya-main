@@ -1,3 +1,6 @@
+import { registerExtendedDamageDice } from "./dnd5e-damage-dice.js?v=1.5.46";
+import { formatMagicAttunement } from "../shared/magic-attunement.js?v=1.5.21";
+import { registerMagicItemSpellbookHook } from "./magic-item-spellbook.js?v=1.6.50";
 import {
   DOWNTIME_COMPENDIUM_NAME,
   FEATS_COMPENDIUM_NAME,
@@ -12,13 +15,16 @@ import {
   TEYVANKAL_STATE_LANGUAGES
 } from "../constants.js";
 import { registerCraftsmanGadgetItemType } from "./craftsman-gadget-item-type.js?v=1.4.327";
+import { EQUIPMENT_SIZES, EQUIPMENT_SIZE_LABELS, getEquipmentSize } from "../data/equipment-size-rules.js?v=1.4.393";
+import { isEquipmentSizeItem } from "./equipment-size.js?v=1.4.393";
+import { bindHeroDollPresetControls } from "../ui/hero-doll-presets-ui.js?v=1.4.364-hero-presets";
 import { bringAppToFront } from "../ui.js";
-import { bindAnchoredTooltips } from "../ui/anchored-overlay.js?v=1.4.247-anchored-overlays";
+import { bindAnchoredTooltips } from "../ui/anchored-overlay.js?v=1.4.392";
 import { createStableGearDocumentId } from "../data/gear-document-ids.js";
-import { buildRebreyaArtisanToolConfig } from "../data/rebreya-tool-proficiencies.js";
+import { bindSiteSyncPanel } from "./site-sync-panel.js";
+import { buildRebreyaArtisanToolConfig } from "../data/rebreya-tool-proficiencies.js?v=1.6.29";
 import { isJournalRecordItem } from "../data/journal-record-item.js?v=1.4.217-journal-record-items";
 import { REBREYA_AMMUNITION_SUBTYPES } from "../data/ammunition-types.js";
-import { openStorageJournalViewer } from "../ui/storage-journal-viewer.js?v=1.4.221-journal-readonly-dialog";
 import {
   WEAPON_PROPERTY_GLOSSARY,
   getWeaponPropertyGlossaryEntry
@@ -30,11 +36,11 @@ import {
   mapSlotGroupToHeroDollSlots,
   normalizeHeroDollSlotGroup,
   normalizeHeroDollSlots
-} from "../data/item-classification.js?v=1.4.338-hero-doll-menu";
+} from "../data/item-classification.js?v=1.6.29";
 import {
   bindUniversalBeltSheet,
   registerUniversalBeltItemContextHook
-} from "./universal-belt.js?v=1.4.335-reagent-tracker";
+} from "./universal-belt.js?v=1.5.72";
 import {
   bindItemUpgradeInventoryRows,
   bindItemUpgradeSheet,
@@ -42,7 +48,7 @@ import {
   hideInstalledUpgradeInventoryRows,
   isItemUpgradeHostItem,
   registerItemUpgradeFilterHook
-} from "./item-upgrade-sheet.js?v=1.4.292";
+} from "./item-upgrade-sheet.js?v=1.6.9";
 import {
   buildHeldItemEquipMenuActions,
   buildHeldItemReleaseHandUpdate,
@@ -50,11 +56,11 @@ import {
   getHeldItemDamageFormulaPresentation,
   getHeldItemEquipPresentation,
   isHeldItemEligible
-} from "./held-items.js?v=1.4.96-npc-held-natural";
+} from "./held-items.js?v=1.5.29";
 import { getDnd5eSheetStatusPresentation } from "./dnd5e-sheet-status-references.js?v=1.4.317";
 import { registerCraftsmanSubclassAdvancements } from "./craftsman-subclass-advancements.js";
 import { registerCraftsmanMultiSubclassIntegration } from "./craftsman-multi-subclass.js";
-import { registerGiantTribeAdvancement } from "./giant-tribe-advancement.js?v=1.4.110-giant-tribe-cache-fixes-2";
+import { registerGiantTribeAdvancement } from "./giant-tribe-advancement.js?v=1.5.70";
 import {
   enhanceCraftsmanStandardClassCard,
   registerCraftsmanClassCardIntegration,
@@ -64,6 +70,7 @@ import {
 const HERO_DOLL_TAB_ID = "heroDoll";
 const HERO_DOLL_TAB_LABEL = "Кукла героя";
 const HERO_DOLL_TAB_ICON = "fa-solid fa-person";
+// Foundry loads templates through a filesystem socket path, which cannot include URL query parameters.
 const HERO_DOLL_TEMPLATE = `modules/${MODULE_ID}/templates/hero-doll-tab.hbs`;
 const MODIFICATION_TAB_ID = "modification";
 const MODIFICATION_TAB_LABEL = "Модифицирование";
@@ -2325,7 +2332,7 @@ function buildItemModsTabState(app) {
   };
 }
 
-function ensureHeroDollTabDefinition(CharacterActorSheet) {
+function ensureHeroDollTabDefinition(CharacterActorSheet, { characterTabs = true } = {}) {
   if (!Array.isArray(CharacterActorSheet.TABS)) {
     CharacterActorSheet.TABS = [];
   }
@@ -2337,7 +2344,7 @@ function ensureHeroDollTabDefinition(CharacterActorSheet) {
       label: HERO_DOLL_TAB_LABEL,
       icon: HERO_DOLL_TAB_ICON
     },
-    {
+    ...(characterTabs ? [{
       tab: MODIFICATION_TAB_ID,
       label: MODIFICATION_TAB_LABEL,
       icon: MODIFICATION_TAB_ICON
@@ -2346,7 +2353,7 @@ function ensureHeroDollTabDefinition(CharacterActorSheet) {
       tab: CHARACTER_DOWNTIME_TAB_ID,
       label: CHARACTER_DOWNTIME_TAB_LABEL,
       icon: CHARACTER_DOWNTIME_TAB_ICON
-    }
+    }] : [])
   ]) {
     if (nextTabs.some((tab) => tab?.tab === tabEntry.tab)) {
       continue;
@@ -2370,13 +2377,14 @@ function ensureHeroDollTabDefinition(CharacterActorSheet) {
       template: HERO_DOLL_TEMPLATE,
       scrollable: [""]
     },
-    [MODIFICATION_TAB_ID]: {
+    ...(characterTabs ? { [MODIFICATION_TAB_ID]: {
       classes: ["flexcol"],
       container: { classes: ["tab-body"], id: "tabs" },
       template: MODIFICATION_TEMPLATE,
       templates: [
         "systems/dnd5e/templates/inventory/inventory.hbs",
-        "systems/dnd5e/templates/inventory/activity.hbs"
+        "systems/dnd5e/templates/inventory/activity.hbs",
+        "systems/dnd5e/templates/inventory/columns/controls.hbs"
       ],
       scrollable: [""]
     },
@@ -2385,7 +2393,7 @@ function ensureHeroDollTabDefinition(CharacterActorSheet) {
       container: { classes: ["tab-body"], id: "tabs" },
       template: CHARACTER_DOWNTIME_TEMPLATE,
       scrollable: [""]
-    }
+    }} : {})
   };
 }
 
@@ -2457,15 +2465,17 @@ function patchItemModsPartContext(ItemSheet5e) {
   });
 }
 
-function patchHeroDollPartContext(CharacterActorSheet, moduleApi) {
+function patchHeroDollPartContext(CharacterActorSheet, moduleApi, { characterTabs = true } = {}) {
   if (CharacterActorSheet.prototype[HERO_DOLL_PATCH_FLAG]) {
     return;
   }
 
   const originalPreparePartContext = CharacterActorSheet.prototype._preparePartContext;
   CharacterActorSheet.prototype._preparePartContext = async function (partId, context, options) {
-    const preparedPartId = partId === MODIFICATION_TAB_ID ? "inventory" : partId;
-    const prepared = await originalPreparePartContext.call(this, preparedPartId, context, options);
+    if (!characterTabs && partId !== HERO_DOLL_TAB_ID) {
+      return originalPreparePartContext.call(this, partId, context, options);
+    }
+    const prepared = await originalPreparePartContext.call(this, partId, context, options);
     const preparedWithFeatGroups = partId === "features"
       ? await splitRebreyaFeatSectionsInContext(prepared)
       : prepared;
@@ -2480,19 +2490,42 @@ function patchHeroDollPartContext(CharacterActorSheet, moduleApi) {
     if (partId === MODIFICATION_TAB_ID) {
       const tab = buildModificationTabState(this);
       const modification = moduleApi.implantService.getActorSnapshot(this.actor);
-      const implantIds = new Set(modification.entries.map((entry) => entry.itemId));
-      const sections = (preparedWithFeatGroups.sections ?? [])
-        .map((section) => ({
-          ...section,
-          items: (section.items ?? []).filter((item) => implantIds.has(item?.id))
-        }))
-        .filter((section) => section.items.length > 0);
+      const Inventory = customElements.get(prepared.elements.inventory);
+      const columns = Inventory.mapColumns(["controls"]);
+      const entriesById = new Map(modification.entries.map((entry) => [entry.itemId, entry]));
+      const sections = [
+        ["Установленные", "Нет установленных имплантов", modification.installedEntries],
+        ["В запасе", "Нет имплантов в запасе", modification.availableEntries]
+      ].map(([label, emptyLabel, entries]) => {
+        const items = entries.map(({ itemId }) => this.actor.items.get(itemId)).filter(Boolean);
+        return { label: items.length ? label : emptyLabel, items, columns };
+      });
+      const itemContext = {};
+      for (const { items } of sections) {
+        for (const item of items) {
+          const native = prepared.itemContext?.[item.id];
+          const entry = entriesById.get(item.id);
+          const reason = entry?.unavailableReason
+            || (entry?.compatibility.requiresUnion && !entry.united ? entry.compatibility.label : "");
+          const subtitle = [entry?.copyLabel, reason].filter(Boolean).join(" · ");
+          const isExpanded = this.expandedSections?.get(`items.${item.id}`) === true;
+          itemContext[item.id] = {
+            ...native,
+            clickAction: "view",
+            columns: null,
+            subtitle: subtitle ? escapeHtml(subtitle) : null,
+            isExpanded,
+            expanded: isExpanded ? native?.expanded ?? await item.getChatData({ secrets: item.isOwner }) : undefined
+          };
+        }
+      }
       return {
         ...preparedWithFeatGroups,
         tab,
         modificationTab: tab,
         modification,
         sections,
+        itemContext,
         showCurrency: false,
         listControls: null
       };
@@ -2656,7 +2689,7 @@ function getHeroicRollButtonLabels() {
   };
 }
 
-function applyHeroicD20RollModifiers(roll, D20Roll) {
+export function applyHeroicD20RollModifiers(roll) {
   const heroicMode = String(roll?.options?.rebreyaHeroicMode ?? "").trim().toLowerCase();
   if (!roll?.validD20Roll || !["advantage", "disadvantage"].includes(heroicMode)) {
     return;
@@ -2667,9 +2700,9 @@ function applyHeroicD20RollModifiers(roll, D20Roll) {
     return;
   }
 
-  const existingModifierIndex = modifiers.findIndex((modifier) => ["kh", "kl"].includes(modifier));
-  if (existingModifierIndex >= 0) {
-    modifiers.splice(existingModifierIndex, 1);
+  for (let index = modifiers.length - 1; index >= 0; index--) {
+    // dnd5e 6 expands adv/dis before evaluating the die. Heroic rolls already have three dice.
+    if (/^(?:adv|dis|kh|kl)\d*$/iu.test(modifiers[index])) modifiers.splice(index, 1);
   }
 
   roll.d20.number = 3;
@@ -2690,7 +2723,7 @@ function registerHeroicD20RollConfigureModifiersPatch(D20Roll) {
         "CONFIG.Dice.D20Roll.prototype.configureModifiers",
         function configureRebreyaHeroicD20Roll(wrapped, ...args) {
           const result = wrapped(...args);
-          applyHeroicD20RollModifiers(this, D20Roll);
+          applyHeroicD20RollModifiers(this);
           return result;
         },
         "WRAPPER"
@@ -2713,7 +2746,7 @@ function registerHeroicD20RollConfigureModifiersPatch(D20Roll) {
 
   D20Roll.prototype.configureModifiers = function (...args) {
     const result = originalConfigureModifiers.call(this, ...args);
-    applyHeroicD20RollModifiers(this, D20Roll);
+    applyHeroicD20RollModifiers(this);
     return result;
   };
 
@@ -3489,6 +3522,10 @@ function bindHeroDollSlotListeners(panel, app, moduleApi, listenerOptions = unde
           disabled: true
         }];
 
+      if (slotSnapshot?.ghost) {
+        actions.unshift({id:"hero-doll-clear-ghost",label:"Убрать силуэт",icon:"fa-solid fa-xmark",
+          callback:async()=>{await moduleApi.heroDollService.clearGhost(actor,slotId);await rerenderActorSheet(app,moduleApi);}});
+      }
       openHeldItemContextMenu({
         x: Number(event.clientX ?? 0),
         y: Number(event.clientY ?? 0),
@@ -3850,6 +3887,9 @@ function bindHeroDollPanel(root, app, moduleApi) {
   const panelListenerOptions = { signal: panelAbortController.signal };
   bindHeroDollSlotListeners(panel, app, moduleApi, panelListenerOptions);
   bindHeroDollInventoryListeners(panel, app, panelListenerOptions);
+  const actor = getActorFromSheetApp(app);
+  if (actor) bindHeroDollPresetControls(panel,{actor,service:moduleApi.heroDollService,
+    rerender:()=>rerenderActorSheet(app,moduleApi),signal:panelAbortController.signal,openMenu:openHeldItemContextMenu});
 
   heroDollRootAbortControllers.get(root)?.abort();
   const rootAbortController = new AbortController();
@@ -6024,6 +6064,28 @@ function insertGroupIntoDetails(root, group, { key = "" } = {}) {
   return group;
 }
 
+export function upsertEquipmentSizeField(root, app, moduleApi) {
+  const item = getItemFromSheetApp(app);
+  if (!item || !isEquipmentSizeItem(item) || !getItemDetailsContainer(root)) return;
+  const editable = isSheetEditable(app, root);
+  const { group, fields } = createFormGroup(item.type === "weapon" ? "Размер оружия" : "Размер снаряжения");
+  const select = document.createElement("select");
+  select.disabled = !editable;
+  select.setAttribute("aria-label", item.type === "weapon" ? "Размер оружия" : "Размер снаряжения");
+  for (const size of EQUIPMENT_SIZES) {
+    const option = document.createElement("option");
+    option.value = size; option.textContent = EQUIPMENT_SIZE_LABELS[size];
+    option.selected = size === getEquipmentSize(item); select.append(option);
+  }
+  select.addEventListener("change", async event => {
+    if (!editable) return;
+    try { await moduleApi?.equipmentSizeService?.setItemSize(item, event.currentTarget.value); }
+    catch (error) { globalThis.ui?.notifications?.error?.(error.message); }
+  });
+  fields.append(select);
+  insertGroupIntoDetails(root, group, { key: "equipment-size" });
+}
+
 function upsertItemRankField(root, app) {
   const details = getItemDetailsContainer(root);
   if (!details) {
@@ -6349,6 +6411,50 @@ function upsertFirearmWeaponPropertiesField(root, app) {
   }
 }
 
+export function upsertOwnedMagicAttunement(root, item) {
+  const section = root.querySelector(".tab[data-tab='description']");
+  if (!section) return;
+  section.querySelectorAll("[data-rebreya-catalog-attunement='true']").forEach((node) => node.remove());
+  const detail = formatMagicAttunement(item?.flags?.[MODULE_ID]?.catalogAttunement);
+  if (item?.parent?.documentName !== "Actor" || !detail || (item?.system?.identified === false && !game.user?.isGM)
+    || section.textContent?.includes(`Настройка: ${detail}`)) return;
+  const line = document.createElement("p");
+  line.dataset.rebreyaCatalogAttunement = "true";
+  line.textContent = `Настройка: ${detail}`;
+  section.prepend(line);
+}
+
+export function bindAlchemyCraftingAction(root, item, moduleApi) {
+  if (item?.type !== "tool" || !moduleApi?.openAlchemyCraftingApp || root.querySelector("[data-alchemy-crafting]")) return;
+  const canOpen = () => {
+    const actor = item.actor;
+    if (actor?.type !== "character" || !actor.isOwner || !actor.id || resolveAlchemyToolRank(item) == null) return false;
+    try {
+      return moduleApi.groupContextService.resolveReferenceForCurrentUser().members.some(member => member.id === actor.id);
+    } catch {
+      return false;
+    }
+  };
+  if (!canOpen()) return;
+  const button = root.ownerDocument.createElement("button");
+  button.type = "button";
+  button.dataset.alchemyCrafting = "true";
+  button.className = "rm-alchemy-extraction-action";
+  button.textContent = "Алхимия";
+  button.addEventListener("click", async () => {
+    if (button.disabled) return;
+    if (!canOpen()) {
+      globalThis.ui?.notifications?.warn?.("Проверьте инструменты и состав текущей группы.");
+      return;
+    }
+    button.disabled = true;
+    try { await moduleApi.openAlchemyCraftingApp({ actorId: item.actor.id }); }
+    catch (error) { globalThis.ui?.notifications?.warn?.(error.message); }
+    finally { button.disabled = false; }
+  });
+  (root.querySelector(".sheet-header") ?? root).prepend(button);
+}
+
 function bindItemSheetEnhancements(root, app, moduleApi = null) {
   const item = getItemFromSheetApp(app);
   if (!item) {
@@ -6359,12 +6465,18 @@ function bindItemSheetEnhancements(root, app, moduleApi = null) {
   ensureEquipmentTypeOptions(root, item);
   upsertToolBaseItemOptions(root, app);
   upsertItemRankBadge(root, item);
+  upsertOwnedMagicAttunement(root, item);
   upsertItemRankField(root, app);
+  upsertEquipmentSizeField(root, app, moduleApi);
   upsertItemSlotField(root, app);
   upsertFirearmWeaponPropertiesField(root, app);
   upsertWeaponAttackTraitsField(root, app);
   bindWeaponPropertyGlossary(root);
-  bindItemUpgradeSheet(root, app, moduleApi);
+  bindItemUpgradeSheet(root, app, moduleApi, {openContextMenu:openHeldItemContextMenu});
+  bindAlchemyCraftingAction(root, item, moduleApi);
+  void bindAlchemyExtractionAction(root, item, moduleApi).catch((error) => {
+    console.error(`${MODULE_ID} | Failed to bind plant extraction action.`, error);
+  });
 }
 
 function resolveActorItem(actor, itemId) {
@@ -6389,7 +6501,7 @@ function resolveActorItem(actor, itemId) {
 export function bindJournalRecordInventoryLinks(root, {
   actor,
   moduleApi,
-  openViewer = openStorageJournalViewer
+  openViewer
 } = {}) {
   if (!root?.querySelectorAll || !actor || typeof moduleApi?.readJournalRecord !== "function") {
     return;
@@ -6411,7 +6523,8 @@ export function bindJournalRecordInventoryLinks(root, {
       event.stopImmediatePropagation();
       try {
         const snapshot = await moduleApi.readJournalRecord(item.uuid);
-        await openViewer(snapshot);
+        const view = openViewer ?? (await import("../ui/storage-journal-viewer.js?v=1.4.221-journal-readonly-dialog")).openStorageJournalViewer;
+        await view(snapshot);
       }
       catch (error) {
         console.error(`${MODULE_ID} | Failed to open journal record item.`, error);
@@ -6902,9 +7015,11 @@ function isShieldEquipmentItem(item) {
   return item?.type === "equipment" && cleanConfigString(item?.system?.type?.value).toLowerCase() === "shield";
 }
 
+const heldItemMenuCleanups = new WeakMap();
 function closeHeldItemContextMenu() {
   const existing = document.querySelector?.("[data-rebreya-held-item-context-menu='true']");
-  existing?.remove?.();
+  if (existing && heldItemMenuCleanups.has(existing)) heldItemMenuCleanups.get(existing)();
+  else existing?.remove?.();
 }
 
 function parseZIndex(value) {
@@ -6935,9 +7050,9 @@ function getTopFoundryWindowZIndex() {
     }, 110);
 }
 
-function openHeldItemContextMenu({ x = 0, y = 0, title = "", actions = [] } = {}) {
+function openHeldItemContextMenu({ x = 0, y = 0, title = "", actions = [], signal } = {}) {
   closeHeldItemContextMenu();
-  if (!Array.isArray(actions) || !actions.length || !document?.body) {
+  if (signal?.aborted || !Array.isArray(actions) || !actions.length || !document?.body) {
     return null;
   }
 
@@ -7038,6 +7153,15 @@ function openHeldItemContextMenu({ x = 0, y = 0, title = "", actions = [] } = {}
     }
   };
 
+  const cleanup = () => {
+    document.removeEventListener?.("pointerdown", closeOnPointerDown, true);
+    document.removeEventListener?.("keydown", closeOnKeyDown, true);
+    signal?.removeEventListener("abort", cleanup);
+    heldItemMenuCleanups.delete(menuRoot);
+    menuRoot.remove();
+  };
+  heldItemMenuCleanups.set(menuRoot, cleanup);
+  signal?.addEventListener("abort", cleanup, {once:true});
   document.addEventListener?.("pointerdown", closeOnPointerDown, true);
   document.addEventListener?.("keydown", closeOnKeyDown, true);
   return menuRoot;
@@ -7257,6 +7381,7 @@ export function extendDnd5eItemTypes() {
     return false;
   }
 
+  registerExtendedDamageDice(CONFIG.DND5E);
   registerRebreyaWeaponBaseItemsFromGearPack().catch((error) => {
     console.warn(`${MODULE_ID} | Failed to register Rebreya weapon base items from gear pack.`, error);
   });
@@ -7373,6 +7498,8 @@ export function registerDnd5eSheetExtensions(moduleApi) {
     return;
   }
 
+  registerMagicItemSpellbookHook();
+
   const multiSubclassRegistered = registerCraftsmanMultiSubclassIntegration();
   if (!multiSubclassRegistered && (
     globalThis.CONFIG?.Item?.documentClass
@@ -7392,6 +7519,12 @@ export function registerDnd5eSheetExtensions(moduleApi) {
     registerCraftsmanClassCardIntegration(CharacterActorSheet);
     patchHeroDollPartContext(CharacterActorSheet, moduleApi);
     patchHeroDollSidebarChangeTab(CharacterActorSheet);
+  }
+  const NPCActorSheet = game.dnd5e?.applications?.actor?.NPCActorSheet;
+  if (NPCActorSheet) {
+    ensureHeroDollTabDefinition(NPCActorSheet, { characterTabs: false });
+    patchHeroDollPartContext(NPCActorSheet, moduleApi, { characterTabs: false });
+    patchHeroDollSidebarChangeTab(NPCActorSheet);
   }
   registerCraftsmanTidyContent();
   const ItemSheet5e = game.dnd5e?.applications?.item?.ItemSheet5e
@@ -7436,6 +7569,10 @@ export function registerDnd5eSheetExtensions(moduleApi) {
       console.error(`${MODULE_ID} | Failed to bind Sorcerer cooldown badges.`, error);
     }
 
+    if (actor.type === "npc") {
+      syncHeroDollSidebarOnRender(app);
+      bindHeroDollPanel(root, app, moduleApi);
+    }
     if (actor.type === "character") {
       try {
         enhanceCraftsmanStandardClassCard(root, actor);
@@ -7482,6 +7619,12 @@ export function registerDnd5eSheetExtensions(moduleApi) {
       }
       catch (error) {
         console.error(`${MODULE_ID} | Failed to bind character sheet combat statuses.`, error);
+      }
+      try {
+        bindSiteSyncPanel(root, app, moduleApi);
+      }
+      catch (error) {
+        console.error(`${MODULE_ID} | Failed to bind Rebreya site sync panel.`, error);
       }
     }
 
@@ -7560,6 +7703,10 @@ export function registerDnd5eSheetExtensions(moduleApi) {
     }
 
     const actor = getActorFromSheetApp(app);
+    if (actor?.type === "npc" && isActorSheetRenderApp(app)) {
+      syncHeroDollSidebarOnRender(app);
+      bindHeroDollPanel(root, app, moduleApi);
+    }
     if (actor?.type === "character" && isActorSheetRenderApp(app)) {
       try {
         enhanceCraftsmanStandardClassCard(root, actor);
@@ -7607,6 +7754,12 @@ export function registerDnd5eSheetExtensions(moduleApi) {
       catch (error) {
         console.error(`${MODULE_ID} | Failed to bind character sheet combat statuses on ApplicationV2 render.`, error);
       }
+      try {
+        bindSiteSyncPanel(root, app, moduleApi);
+      }
+      catch (error) {
+        console.error(`${MODULE_ID} | Failed to bind Rebreya site sync panel on ApplicationV2 render.`, error);
+      }
     }
 
     if (actor) {
@@ -7643,3 +7796,5 @@ export function registerDnd5eSheetExtensions(moduleApi) {
     }
   });
 }
+import { resolveAlchemyToolRank } from "../data/alchemy-crafting-rules.js?v=1.5.72";
+import { bindAlchemyExtractionAction } from "../ui/alchemy-extraction-dialog.js";

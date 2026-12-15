@@ -1,7 +1,6 @@
+import { comparableEffectChanges, nativeEffectUpdate } from "../shared/active-effect-changes.js?v=1.6.3";
 import { MODULE_ID } from "../constants.js";
-import { getActiveGm } from "../infrastructure/foundry/active-gm.js";
-
-const EFFECT_MODE_ADD = globalThis.CONST?.ACTIVE_EFFECT_MODES?.ADD ?? 2;
+import { canManageActor as defaultCanManageActor } from "../infrastructure/foundry/actor-authority.js?v=1.6.52";
 
 const CHARACTER_SIZE_RULES = Object.freeze({
   tiny: Object.freeze({
@@ -67,40 +66,6 @@ function collectionContents(collection) {
   return [];
 }
 
-function gameUsers(users) {
-  if (Array.isArray(users?.contents)) return users.contents;
-  if (Array.isArray(users)) return users;
-  if (typeof users?.values === "function") return Array.from(users.values());
-  if (users && typeof users[Symbol.iterator] === "function") return Array.from(users);
-  return [];
-}
-
-function defaultCanManageActor(actor) {
-  const game = globalThis.game;
-  const currentUser = game?.user;
-  if (!currentUser?.active) return false;
-
-  const activeGm = getActiveGm(game);
-  if (activeGm) return String(activeGm.id) === String(currentUser.id);
-
-  const activeOwners = gameUsers(game?.users)
-    .filter((user) => (
-      user?.active
-      && !user.isGM
-      && actor?.testUserPermission?.(user, "OWNER") === true
-    ))
-    .sort((left, right) => {
-      const leftId = String(left.id);
-      const rightId = String(right.id);
-      if (leftId < rightId) return -1;
-      if (leftId > rightId) return 1;
-      return 0;
-    });
-  if (activeOwners.length > 0) {
-    return String(activeOwners[0].id) === String(currentUser.id);
-  }
-  return actor?.isOwner === true;
-}
 
 function isMissingActiveEffectError(error) {
   const message = String(error?.message ?? error ?? "");
@@ -128,12 +93,7 @@ function comparableEffectData(effect) {
     img: String(effect?.img ?? ""),
     disabled: effect?.disabled === true,
     transfer: effect?.transfer === true,
-    changes: collectionContents(effect?.changes).map((change) => ({
-      key: String(change?.key ?? ""),
-      mode: Number(change?.mode ?? 0),
-      value: String(change?.value ?? ""),
-      priority: Number(change?.priority ?? 0)
-    })),
+    changes: comparableEffectChanges(effect),
     sizeAutomation: {
       managed: effect?.flags?.[MODULE_ID]?.sizeAutomation?.managed === true,
       size: String(effect?.flags?.[MODULE_ID]?.sizeAutomation?.size ?? "")
@@ -161,26 +121,13 @@ export function buildCharacterSizeEffectData(size) {
     img: "icons/svg/upgrade.svg",
     disabled: false,
     transfer: false,
-    changes: [
-      {
-        key: "system.attributes.ac.bonus",
-        mode: EFFECT_MODE_ADD,
-        value: String(rule.ac),
-        priority: 20
-      },
-      {
-        key: "system.abilities.str.bonuses.check",
-        mode: EFFECT_MODE_ADD,
-        value: String(rule.strengthChecks),
-        priority: 20
-      },
-      {
-        key: "system.abilities.dex.bonuses.check",
-        mode: EFFECT_MODE_ADD,
-        value: String(rule.dexterityChecks),
-        priority: 20
-      }
-    ],
+    system: {
+      changes: [
+        { key: "system.attributes.ac.bonus", type: "add", value: rule.ac, priority: 20 },
+        { key: "system.abilities.str.bonuses.check", type: "add", value: rule.strengthChecks, priority: 20 },
+        { key: "system.abilities.dex.bonuses.check", type: "add", value: rule.dexterityChecks, priority: 20 }
+      ]
+    },
     flags: {
       [MODULE_ID]: {
         sizeAutomation: {
@@ -256,13 +203,13 @@ export class SizeAutomationService {
     const [primary, ...duplicates] = managed;
     let changed = false;
     if (!primary) {
-      await actor.createEmbeddedDocuments("ActiveEffect", [desired], mutationOptions);
+      await actor.createEmbeddedDocuments("ActiveEffect", [nativeEffectUpdate(desired)], mutationOptions);
       changed = true;
     }
     else if (!effectDataMatches(primary, desired)) {
       await actor.updateEmbeddedDocuments("ActiveEffect", [{
         _id: primary.id ?? primary._id,
-        ...desired
+        ...nativeEffectUpdate(desired, primary)
       }], mutationOptions);
       changed = true;
     }

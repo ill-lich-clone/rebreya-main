@@ -1,4 +1,5 @@
 import test from "node:test";
+import { withInventoryItemQuantity, readInventoryItemQuantity } from "../scripts/data/inventory-material-quantity.js";
 import { buildActorInventoryWeightSnapshot, buildInventoryStorageProfile } from "../scripts/data/inventory-weight.js";
 
 test("warehouse profile preserves physical load and accounts for nested, metric and unknown containers", () => {
@@ -38,7 +39,7 @@ test("warehouse profile preserves physical load and accounts for nested, metric 
 import assert from "node:assert/strict";
 
 import { DOWNTIME_ITEM_TYPE, MODULE_ID } from "../scripts/constants.js";
-import { GROUP_CONTEXT_ERRORS } from "../scripts/data/group-context-service.js";
+import { GROUP_CONTEXT_ERRORS, GroupContextService } from "../scripts/data/group-context-service.js";
 import { WorldMutationCoordinator } from "../scripts/application/world-mutation-coordinator.js";
 import {
   INVENTORY_CURRENCY_CONVERT_COMMAND,
@@ -325,6 +326,128 @@ function installInventoryFixture({
   };
 }
 
+function installSupplyCoverageFixture() {
+  const actors = [];
+  const groupsById = {};
+  const groups = ["a", "b"].map((id) => {
+    const member = createActor({ id: `member-${id}`, type: "character", abilities: { con: { mod: 0 } } });
+    const items = ["food", "water"].map((resourceKey) => createItem({
+      id: `${resourceKey}-${id}`, quantity: 10,
+      flags: { [MODULE_ID]: { resourceKey } }
+    }));
+    const group = createActor({ id, type: "group", isOwner: true, items,
+      members: [{ actor: member }], flags: { [MODULE_ID]: { managedPartyGroup: true } } });
+    actors.push(group, member);
+    groupsById[id] = {
+      supplyCoverage: { coverFoodExpenses: id === "a", coverWaterExpenses: id === "b" },
+      memberStateByActorId: { [member.id]: { foodPerDay: 2, waterGalPerDay: 3, energyCurrent: 3 } }
+    };
+    return group;
+  });
+  const fixture = installInventoryFixture({ actors,
+    partyState: { defaultCapMod: 7, coverFoodExpenses: false, coverWaterExpenses: false, members: {} },
+    groupState: { activeGroupActorId: "b", groupsById }
+  });
+  const coordinator = new WorldMutationCoordinator();
+  const gateway = { commit: (key, operation) => coordinator.run(key, () => operation({ assertActiveGm() {} })) };
+  const groupContextService = new GroupContextService({ mutationGateway: gateway });
+  const moduleApi = { groupContextService, getModel: async () => ({
+    materials: [], materialById: new Map(), materialByGoodId: new Map(), gear: [], gearById: new Map()
+  }) };
+  return { ...fixture, fixture, groups, gateway, moduleApi, groupContextService, service: new InventoryService(moduleApi) };
+}
+
+test("native groups persist independent food and water coverage without world coverage writes", async () => {
+  const fixture = installSupplyCoverageFixture();
+  try {
+    const a = await fixture.service.getPartySnapshot({ actor: fixture.groups[0] });
+    const b = await fixture.service.getPartySnapshot({ actor: fixture.groups[1] });
+    assert.equal((await fixture.service.getPartySnapshot({ groupActorId: "a" })).coverFoodExpenses, true);
+    assert.equal((await fixture.service.getInventorySnapshot({ groupActorId: "a" })).actor.type, "group");
+    assert.deepEqual([a.coverFoodExpenses, a.coverWaterExpenses, b.coverFoodExpenses, b.coverWaterExpenses],
+      [true, false, false, true]);
+    await fixture.service.updatePartyDefaults({ coverFoodExpenses: false }, { groupActorId: "a" });
+    await fixture.service.updatePartyDefaults({ coverWaterExpenses: false, defaultCapMod: "8.5" }, { groupActorId: "b" });
+    const reloaded = new InventoryService(fixture.moduleApi);
+    assert.equal((await reloaded.getPartySnapshot({ actor: fixture.groups[0] })).coverFoodExpenses, false);
+    assert.equal((await reloaded.getPartySnapshot({ actor: fixture.groups[1] })).coverWaterExpenses, false);
+    assert.deepEqual(fixture.fixture.groupState.groupsById.a.supplyCoverage,
+      { coverFoodExpenses: false, coverWaterExpenses: false });
+    assert.equal(fixture.fixture.state.coverFoodExpenses, false);
+    assert.equal(fixture.fixture.state.coverWaterExpenses, false);
+    assert.equal(fixture.fixture.state.defaultCapMod, 8.5);
+  }
+  finally { fixture.restore(); }
+});
+
+test("captured groups spend only their uncovered supplies over multiple days", async () => {
+  const fixture = installSupplyCoverageFixture();
+  try {
+    await fixture.service.consumeSuppliesDays(2, { groupId: "a", applyEnergy: false });
+    await fixture.service.consumeSuppliesDays(2, { groupId: "b", applyEnergy: false });
+    assert.deepEqual(fixture.groups.map((group) => group.items.contents.map((item) => item.system.quantity)),
+      [[10, 4], [6, 10]]);
+  }
+  finally { fixture.restore(); }
+});
+
+test("covered food preserves quantities while uncovered water shortage still costs energy", async () => {
+  const fixture = installSupplyCoverageFixture();
+  try {
+    fixture.groups[0].items.contents[1].system.quantity = 1;
+    const result = await fixture.service.consumeSuppliesDays(2, { groupId: "a" });
+    assert.equal(result.supplies[0].energyUpdates[0].hungry, true);
+    assert.equal(result.supplies[1].energyUpdates[0].energyCurrent, 1);
+    assert.equal(fixture.groups[0].items.contents[0].system.quantity, 10);
+    assert.equal(fixture.groups[0].items.get("water-a"), null);
+    assert.equal(fixture.fixture.groupState.groupsById.a.memberStateByActorId["member-a"].energyCurrent, 1);
+    assert.equal(fixture.fixture.groupState.groupsById.b.memberStateByActorId["member-b"].energyCurrent, 3);
+  }
+  finally { fixture.restore(); }
+});
+
+test("party defaults capture their group before waiting and reject unknown explicit groups", async () => {
+  const fixture = installSupplyCoverageFixture();
+  try {
+    fixture.fixture.groupState.activeGroupActorId = "a";
+    let release;
+    const pending = new Promise((resolve) => { release = resolve; });
+    const commit = fixture.gateway.commit;
+    fixture.gateway.commit = async (...args) => { await pending; return commit(...args); };
+    const update = fixture.service.updatePartyDefaults({ coverWaterExpenses: true });
+    fixture.fixture.groupState.activeGroupActorId = "b";
+    release();
+    await update;
+    assert.equal(fixture.fixture.groupState.groupsById.a.supplyCoverage.coverWaterExpenses, true);
+    assert.equal(fixture.fixture.state.coverWaterExpenses, false);
+    await assert.rejects(fixture.service.updatePartyDefaults({ coverFoodExpenses: true }, { groupActorId: "missing" }));
+    assert.equal(fixture.fixture.state.coverFoodExpenses, false);
+  }
+  finally { fixture.restore(); }
+});
+
+test("explicit unregistered group defaults never fall back to world capacity writes", async () => {
+  const fixture = installSupplyCoverageFixture();
+  try {
+    delete fixture.fixture.groupState.groupsById.a;
+    await assert.rejects(fixture.service.updatePartyDefaults({ defaultCapMod: 9 }, { groupActorId: "a" }));
+    assert.equal(fixture.fixture.state.defaultCapMod, 7);
+  }
+  finally { fixture.restore(); }
+});
+
+test("legacy party defaults keep the original world coverage and capacity behavior", async () => {
+  const fixture = installInventoryFixture();
+  try {
+    const service = new InventoryService({});
+    await service.updatePartyDefaults({ coverFoodExpenses: true, coverWaterExpenses: false, defaultCapMod: "4.5" });
+    assert.equal(fixture.state.coverFoodExpenses, true);
+    assert.equal(fixture.state.coverWaterExpenses, false);
+    assert.equal(fixture.state.defaultCapMod, 4.5);
+  }
+  finally { fixture.restore(); }
+});
+
 function ingressRule({
   id = "broken-weapons",
   name = "Сломанное оружие",
@@ -450,6 +573,132 @@ test("getInventorySnapshot classifies Rebreya downtime items as downtime templat
   }
 });
 
+test("getInventorySnapshot filters saved implants and notes by their flags", async () => {
+  const gear = { sourceType: "gear" };
+  const makeItem = (id, flags) => createItem({ id, name: id, flags: { [MODULE_ID]: flags } });
+  const groupActor = createActor({
+    id: "group-1", name: "Party", type: "group", isOwner: true,
+    items: [
+      makeItem("gear", gear),
+      makeItem("implant", { ...gear, implant: {} }),
+      makeItem("note", { journalRecord: { version: 1, sourceUuid: "JournalEntry.notes", documentName: "JournalEntry" } })
+    ]
+  });
+  const fixture = installInventoryFixture({ actors: [groupActor] });
+  const service = new InventoryService({
+    groupContextService: { resolveForCurrentUser: () => ({ groupActor }) },
+    getModel: async () => ({})
+  });
+  try {
+    const all = await service.getInventorySnapshot();
+    assert.equal(all.items.length, 3);
+    assert.equal(all.items.find((item) => item.itemId === "implant").sourceType, "gear");
+    for (const [typeFilter, expected] of [["gear", ["gear"]], ["implant", ["implant"]], ["journal", ["note"]], ["custom", []]]) {
+      const { items } = await service.getInventorySnapshot({ typeFilter });
+      assert.deepEqual(items.map((item) => item.itemId), expected);
+    }
+  }
+  finally {
+    fixture.restore();
+  }
+});
+
+test("inventory and party snapshots reuse catalog name lookups until the catalog changes", async () => {
+  const groupActor = createActor({
+    id: "group-1", type: "group", isOwner: true,
+    items: ["Набор", "Молоток", "Верёвка"].map((name, index) => createItem({ id: String(index), name }))
+  });
+  const fixture = installInventoryFixture({ actors: [groupActor] });
+  let nameReads = 0;
+  const row = (id, name) => ({ id, get name() { nameReads++; return name; } });
+  const model = {
+    materials: [row("wood", "Дерево"), row("steel", "Сталь")],
+    gear: [row("spade", "Лопата"), row("saw", "Пила"), row("brush", "Щётка")]
+  };
+  const service = new InventoryService({
+    groupContextService: { resolveForCurrentUser: () => ({ groupActor }) },
+    getModel: async () => model
+  });
+
+  try {
+    const snapshots = await Promise.all([
+      service.getInventorySnapshot(),
+      service.getPartySnapshot({ actor: groupActor }),
+      service.getInventorySnapshot()
+    ]);
+    assert.deepEqual(snapshots[0].items.map((item) => item.sourceType), ["custom", "custom", "custom"]);
+    assert.deepEqual(snapshots[2].items, snapshots[0].items);
+    assert.ok(nameReads <= 5, `Read ${nameReads} names for five catalog entries`);
+
+    model.gear = [{ id: "kit", name: "Набор", equipmentType: "Инструмент" }];
+    const refreshed = await service.getInventorySnapshot();
+    const kit = refreshed.items.find((item) => item.itemId === "0");
+    assert.equal(kit.sourceType, "gear");
+    assert.equal(kit.sourceId, "kit");
+    assert.equal(kit.itemTypeLabel, "Инструмент");
+  }
+  finally {
+    fixture.restore();
+  }
+});
+
+test("inventory catalog matches preserve explicit identities and require unique normalized names", async () => {
+  const cloth = { id: "cloth", name: "  «ЛЬНЯНАЯ   ткань»  ", type: "Материал" };
+  const wood = { id: "wood", name: "Дерево", type: "Древесина" };
+  const tools = { id: "tools", name: "Инструменты", equipmentType: "Комплект" };
+  const model = {
+    materials: [cloth, wood, { id: "linen", name: "Лён" }],
+    gear: [
+      tools,
+      { id: "ambiguous-1", name: "КОШЕЛЬ" },
+      { id: "ambiguous-2", name: "«Кошель»" },
+      { id: "ambiguous-3", name: " Кошель " },
+      { id: "linen-gear", name: "Лён", equipmentType: "Снаряжение" },
+      { id: "saw", name: "Пила", equipmentType: "Инструмент" }
+    ],
+    materialById: new Map([[wood.id, wood]]),
+    materialByGoodId: new Map([["wood-good", wood]]),
+    gearById: new Map([[tools.id, tools]])
+  };
+  const makeItem = (id, name, flags = {}) => createItem({ id, name, flags: { [MODULE_ID]: flags } });
+  const groupActor = createActor({
+    id: "group-1", type: "group", isOwner: true,
+    items: [
+      makeItem("normalized", "Льняная ткань"),
+      makeItem("ambiguous", "Кошель"),
+      makeItem("material-id", "Льняная ткань", { materialId: "wood" }),
+      makeItem("linked-good", "Льняная ткань", { linkedGoodId: "wood-good" }),
+      makeItem("gear-id", "Пила", { gearId: "tools", sourceType: "gear" }),
+      makeItem("both", "Лён"),
+      makeItem("manual", "Инструменты", { sourceType: "manual", sourceId: "authored" })
+    ]
+  });
+  const fixture = installInventoryFixture({ actors: [groupActor] });
+  const service = new InventoryService({
+    groupContextService: { resolveForCurrentUser: () => ({ groupActor }) },
+    getModel: async () => model
+  });
+
+  try {
+    const { items } = await service.getInventorySnapshot();
+    const sources = Object.fromEntries(items.map(({ itemId, sourceType, sourceId }) => [itemId, [sourceType, sourceId]]));
+    assert.deepEqual(sources, {
+      normalized: ["material", "cloth"],
+      ambiguous: ["custom", "ambiguous"],
+      "material-id": ["material", "wood"],
+      "linked-good": ["material", "wood"],
+      "gear-id": ["gear", "tools"],
+      both: ["material", "linen"],
+      manual: ["manual", "authored"]
+    });
+    assert.equal(items.find((item) => item.itemId === "gear-id").itemTypeLabel, "Комплект");
+    assert.equal(items.find((item) => item.itemId === "manual").itemTypeLabel, "loot");
+  }
+  finally {
+    fixture.restore();
+  }
+});
+
 test("manual inventory item data preserves unit economics and never falls back to a same-name catalog entry", async () => {
   const fixture = installInventoryFixture();
   const service = new InventoryService({
@@ -493,10 +742,36 @@ test("manual inventory item data preserves unit economics and never falls back t
     assert.equal(snapshot.items[0].sourceId, "manual-entry-1");
     assert.equal(snapshot.items[0].itemTypeLabel, "Прочее");
     assert.equal(snapshot.items[0].materialLabel, "Ткань");
+    assert.equal(snapshot.items[0].canOpenEntry, true);
+    assert.equal(snapshot.items[0].quantity, 3);
+    assert.equal(snapshot.items[0].weightEach, 2.5);
+    assert.equal(snapshot.items[0].priceCopper, 400);
   }
   finally {
     fixture.restore();
   }
+});
+
+test("every real inventory Item has a source link regardless of economic type", async () => {
+  const fixture = installInventoryFixture();
+  const model = { materials: [], gear: [], materialById: new Map(), materialByGoodId: new Map(), gearById: new Map() };
+  const types = ["alchemyProduct", "manual", "custom", "futureProduct", "supply", "material", "gear", "magicItem", ""];
+  const items = types.map((sourceType, index) => createItem({ id: `source-${index}`, name: `Source ${index}`, type: "loot", flags: { [MODULE_ID]: { sourceType } }, extra: { system: { quantity: 2, weight: { value: 1, units: "lb" }, price: { value: 3, denomination: "gp" } } } }));
+  const groupActor = createActor({ id: "source-links", name: "Party", type: "group", isOwner: true, items });
+  const service = new InventoryService({ getModel: async () => model, groupContextService: { resolveForCurrentUser: () => ({ groupActor }) } });
+  try {
+    game.actors.contents.push(groupActor);
+    const snapshot = await service.getInventorySnapshot();
+    assert.equal(snapshot.items.length, types.length);
+    for (const row of snapshot.items) {
+      assert.equal(row.canOpenEntry, true, row.sourceType);
+      assert.equal(row.quantity, 2);
+      assert.equal(row.weightEach, 1);
+      assert.equal(row.priceCopper, 300);
+    }
+    assert.equal(snapshot.items.find(row => row.itemId === "source-1").sourceType, "manual");
+    assert.equal(snapshot.items.find(row => row.itemId === "source-2").sourceType, "custom");
+  } finally { fixture.restore(); }
 });
 
 test("inventory add catalog projects canonical model and managed-pack icons without creating documents", async () => {
@@ -608,6 +883,7 @@ test("getInventorySnapshot marks only exact Journal record Items as readable lin
 
 test("getInventorySnapshot projects normalized Actor folder state without writing it", async () => {
   const sword = createItem({ id: "sword", name: "Sword", type: "weapon", quantity: 2, weight: 3 });
+  sword.system.weight.units = "kg";
   const torch = createItem({ id: "torch", name: "Torch", quantity: 4, weight: 1 });
   const groupActor = createActor({
     id: "group-a",
@@ -664,6 +940,8 @@ test("getInventorySnapshot projects normalized Actor folder state without writin
     assert.equal(snapshot.folderStateVersion, 1);
     assert.equal(snapshot.allItems.find((row) => row.itemId === "sword").folderId, "weapons");
     assert.equal(snapshot.allItems.find((row) => row.itemId === "torch").folderId, null);
+    assert.equal(snapshot.allItems.find((row) => row.itemId === "sword").weightUnits, "kg");
+    assert.equal(snapshot.allItems.find((row) => row.itemId === "torch").weightUnits, "lb");
     assert.equal(groupActor.setFlagCalls.length, 0);
 
     const summaryBefore = clone(snapshot.summary);
@@ -2002,6 +2280,27 @@ test("mergeLegacyInventoryIntoGroup merges matching sourceType and sourceId quan
   }
 });
 
+test("legacy inventory merge preserves new material fragments and does not merge an authored weight variant", async () => {
+  for (const authoredWeight of [630, 700]) {
+    const base = { name: "Claw", type: "loot", flags: { [MODULE_ID]: { sourceType: "material", sourceId: "claw", materialId: "claw" } }, system: { quantity: 1, weight: { value: 630, units: "lb" }, price: { value: 10000, denomination: "gp" } } };
+    const targetData = withInventoryItemQuantity({ ...base, system: { ...base.system, weight: { value: authoredWeight, units: "lb" } } }, 1);
+    const sourceData = withInventoryItemQuantity(base, 0.000793650794);
+    const groupItem = createItem({ id: "group-claw", ...targetData, quantity: targetData.system.quantity, extra: { system: targetData.system } });
+    const legacyItem = createItem({ id: "legacy-claw", ...sourceData, quantity: sourceData.system.quantity, extra: { system: sourceData.system } });
+    let registryWrites = 0;
+    const { fixture, service, groupActor } = createLegacyMergeFixture({ groupItems: [groupItem], legacyItems: [legacyItem], onSetRegistry: async () => { if (++registryWrites === 2) throw new Error("registry write failed after material credit"); } });
+    try {
+      await assert.rejects(service.mergeLegacyInventoryIntoGroup(groupActor.id), /registry write failed after material credit/);
+      await service.mergeLegacyInventoryIntoGroup(groupActor.id);
+      assert.equal(groupActor.items.contents.length, authoredWeight === 630 ? 1 : 2);
+      const actualWeight = groupActor.items.contents.reduce((sum, item) => sum + item.system.quantity * item.system.weight.value, 0);
+      assert.ok(Math.abs(actualWeight - (authoredWeight + sourceData.system.weight.value)) < 1e-9);
+      assert.equal(groupActor.items.contents.reduce((sum, item) => sum + readInventoryItemQuantity(item.toObject()), 0), 1.000793650794);
+      for (const item of groupActor.items.contents) assert.ok(Number.isInteger(item.system.quantity));
+    } finally { fixture.restore(); }
+  }
+});
+
 test("mergeLegacyInventoryIntoGroup merges custom items by normalized name and type", async () => {
   const groupItem = createItem({ id: "group-gem", name: "  Blue   Gem ", type: "loot", quantity: 4 });
   const legacyItem = createItem({ id: "legacy-gem", name: "blue gem", type: "loot", quantity: 2 });
@@ -2692,6 +2991,7 @@ test("getPartySnapshot counts carried character inventory weight against party c
     isOwner: true,
     flags: { [MODULE_ID]: { managedPartyGroup: true } },
     members: [{ actor: memberActor }],
+    currency: { gp: 50 },
     items: [groupItem]
   });
   const fixture = installInventoryFixture({
@@ -2719,12 +3019,13 @@ test("getPartySnapshot counts carried character inventory weight against party c
   try {
     const snapshot = await service.getPartySnapshot();
 
-    assert.equal(snapshot.partyInventoryWeight, 10);
-    assert.equal(snapshot.memberInventoryWeight, 12);
-    assert.equal(snapshot.inventoryWeight, 22);
-    assert.equal(snapshot.freeCapacityLb, 128);
-    assert.equal(snapshot.members[0].inventoryWeight, 12);
+    assert.equal(snapshot.partyInventoryWeight, 11, "10 lb goods + 50 group coins /50");
+    assert.equal(snapshot.memberInventoryWeight, 12.28, "12 lb goods + 14 member coins /50");
+    assert.equal(snapshot.inventoryWeight, 23.28);
+    assert.equal(snapshot.freeCapacityLb, 126.72);
+    assert.equal(snapshot.members[0].inventoryWeight, 12.28);
     assert.equal(snapshot.members[0].currencyGp, 23.45);
+    assert.equal((await service.getInventorySnapshot()).summary.totalWeight, 11);
   }
   finally {
     fixture.restore();
@@ -3665,6 +3966,67 @@ test("getPartySnapshot uses native group system.members and ignores stale partyS
   finally {
     fixture.restore();
   }
+});
+
+test("mechanized clothing changes derived cargo from 15 to 16 and preserves manual overrides", async () => {
+  const coat = createItem({ id: "coat", flags: { [MODULE_ID]: { gearId: "mekhanizirovannaya-odezhda" } } });
+  const hero = createActor({ id: "hero", type: "character", abilities: { str: { value: 10 } }, items: [coat],
+    flags: { [MODULE_ID]: { heroDoll: { slots: { clothing: { itemId: "coat" } } } } } });
+  const group = createActor({ id: "party", type: "group", isOwner: true, members: [{ actor: hero }] });
+  const fx = installInventoryFixture({ actors: [group, hero] });
+  const memberState = {};
+  const service = new InventoryService({
+    getModel: async () => ({ gear: [], gearById: new Map(), materials: [], materialById: new Map(), materialByGoodId: new Map() }),
+    groupContextService: { resolveForCurrentUser: () => ({ groupActor: group, groupId: group.id, canManage: true,
+      groupState: { memberStateByActorId: { hero: memberState } } }) }
+  });
+  const read = async () => (await service.getPartySnapshot({ actor: group })).members[0];
+  try {
+    assert.equal((await read()).capacityLb, 160);
+    memberState.capModOverride = 20;
+    memberState.capBonusLb = 7;
+    assert.equal((await read()).capacityLb, 217);
+    assert.equal(memberState.capModOverride, 20);
+    memberState.strOverride = 12;
+    assert.equal((await read()).capacityLb, 259);
+    delete hero.flags[MODULE_ID].heroDoll.slots.clothing;
+    assert.equal((await read()).capacityLb, 247);
+  } finally { fx.restore(); }
+});
+
+test("cargo edits preserve the shown group and round-trip the screenshot capacities after reopening", async () => {
+  const gartar = createActor({ id: "gartar", type: "character", abilities: { str: { value: 18 } } });
+  const others = [30, 30, 30, 24, 10].map((str, i) => createActor({ id: `other-${i}`, type: "character", abilities: { str: { value: str } } }));
+  const a = createActor({ id: "group-a", type: "group", isOwner: true, members: [gartar, ...others].map(actor => ({ actor })) });
+  const b = createActor({ id: "group-b", type: "group", isOwner: true, members: [{ actor: gartar }] });
+  const legacy = createActor({ id: "legacy", type: "npc", isOwner: true });
+  const fixture = installInventoryFixture({ actors: [a, b, legacy, gartar, ...others], partyState: { members: { gartar: { capBonusLb: 0 } } } });
+  const states = { [a.id]: { memberStateByActorId: {} }, [b.id]: { memberStateByActorId: { gartar: { capBonusLb: 77 } } } };
+  const beforeB = clone(states[b.id]);
+  const context = group => ({ groupActor: group, groupId: group.id, groupState: states[group.id], canManage: true });
+  const api = { async getModel() { return { gear: [], gearById: new Map(), materials: [], materialById: new Map(), materialByGoodId: new Map() }; }, groupContextService: {
+    resolveForCurrentUser: () => context(b),
+    resolveForGroup: id => id === a.id ? context(a) : id === b.id ? context(b) : null,
+    async mutateGroupState(id, mutator) { return mutator(states[id]); }
+  } };
+  const service = new InventoryService(api);
+  const read = () => service.getPartySnapshot({ actor: a });
+  try {
+    assert.equal((await read()).totalCapacityLb, 2130);
+    await service.updatePartyMember(gartar.id, { capModOverride: "20" }, { groupActorId: a.id });
+    await service.updatePartyMember(gartar.id, { capBonusLb: "200" }, { groupActorId: a.id });
+    let current = await read();
+    assert.equal(current.members.find(m => m.actorId === gartar.id).capacityLb, 560);
+    assert.equal(current.totalCapacityLb, 2420);
+    assert.equal((await new InventoryService(api).getPartySnapshot({ actor: a })).totalCapacityLb, 2420);
+    await service.updatePartyMember(gartar.id, { strOverride: "20", capModOverride: "20.5", capBonusLb: "200.25" }, { groupActorId: a.id });
+    assert.equal((await read()).members.find(m => m.actorId === gartar.id).capacityLb, 610.25);
+    await service.updatePartyMember(gartar.id, { strOverride: "", capModOverride: "", capBonusLb: "" }, { groupActorId: a.id });
+    assert.equal((await read()).totalCapacityLb, 2130);
+    await service.updatePartyMember(gartar.id, { capBonusLb: "99" }, { inventoryActor: legacy });
+    assert.equal(fixture.state.members.gartar.capBonusLb, 99, "captured legacy inventory must not redirect into active native group");
+    assert.deepEqual(states[b.id], beforeB);
+  } finally { fixture.restore(); }
 });
 
 test("native group member edits persist in scoped group state", async () => {

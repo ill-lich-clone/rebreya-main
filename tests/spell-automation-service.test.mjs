@@ -974,7 +974,7 @@ test("combat hooks route dnd5e and MIDI pre-use events through spell automation"
 
   registerCombatHooks(moduleApi);
 
-  const dnd5eResult = handlers.get("dnd5e.preUseActivity")?.[0]({}, {}, {}, {});
+  const dnd5eResult = handlers.get("dnd5e.preUseActivity")?.find(callback => callback.name !== "canUseActivityFromLiveToken")({}, {}, {}, {});
   const midiResult = await handlers.get("midi-qol.preItemRoll")?.[0]({});
   assert.equal(dnd5eResult, false);
   assert.equal(midiResult, false);
@@ -1028,4 +1028,23 @@ test("module API composes the Counterspell runtime and managed spell pack", asyn
   finally {
     globalThis.Hooks = previousHooks;
   }
+});
+
+test("Counterspell checks use the native dnd5e ability roll and keep its bonuses", async () => {
+  const candidate = counterspellCandidate({ selectedLevel: 3 });
+  candidate.item.system.ability = "";
+  candidate.item.system.availableAbilities = new Set(["cha"]);
+  let checks = 0;
+  candidate.actor.rollAbilityCheck = async ({ability, target}, dialog) => {
+    checks++;
+    assert.equal(target, 15);
+    assert.equal(ability, "cha");
+    assert.equal(dialog.configure, false);
+    return [{total: 16}];
+  };
+  const service = makeService({ candidates: [candidate] });
+  delete service._options.rollAbilityCheck;
+  const result = await service.resolveCast(rootCast({spellLevel: 5}));
+  assert.equal(checks, 1);
+  assert.equal(result.cancelled, true);
 });

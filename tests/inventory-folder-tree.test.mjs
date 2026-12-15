@@ -17,6 +17,7 @@ import {
   normalizePinnedFolderIds,
   normalizeInventoryFolderState,
   projectInventoryFolderRows,
+  resolveInventoryDropFolderId,
   renameInventoryFolder,
   selectInventoryFolderItemIds
 } from "../scripts/data/inventory-folder-tree.js";
@@ -357,6 +358,29 @@ test("projectInventoryFolderRows respects expansion and exposes folders before I
   assert.equal(projection.rootFolderMissing, false);
 });
 
+test("flat inventory projects all stacks in global order without changing their folders", () => {
+  const { tree, searchIndex } = buildProjectionFixture();
+  const options = {
+    tree,
+    searchIndex,
+    hideFolders: true,
+    compareItems: (left, right) => right.quantity - left.quantity
+  };
+  const projection = projectInventoryFolderRows(options);
+  assert.deepEqual(projection.rows.map(({ key, depth, folderId }) => [key, depth, folderId]), [
+    ["item:sword", 0, "melee"], ["item:torch", 0, null], ["item:armor", 0, "b"]
+  ]);
+  assert.equal(projection.visibleItemCount, 3);
+  assert.equal(resolveInventoryDropFolderId({
+    target: { kind: "item", id: projection.rows[0].itemId }, state: tree.state, itemIds: tree.itemsById
+  }), "melee");
+  assert.deepEqual(projectInventoryFolderRows({ ...options, search: "меч", typeFilter: "weapon" }).rows.map(row => row.key), ["item:sword"]);
+  assert.deepEqual(projectInventoryFolderRows({ ...options, search: "меч", typeFilter: "equipment" }).rows, []);
+  assert.deepEqual(projectInventoryFolderRows({ ...options, search: "арсенал" }).rows, []);
+  assert.deepEqual(projectInventoryFolderRows({ ...options, rootFolderId: "a" }).rows.map(row => row.key), ["item:sword"]);
+  assert.equal(projectInventoryFolderRows({ ...options, rootFolderId: "gone" }).rootFolderMissing, true);
+});
+
 test("search reveals only matching paths and never mutates stored expansion", () => {
   const { tree, searchIndex } = buildProjectionFixture();
   const expandedFolderIds = [];
@@ -376,6 +400,24 @@ test("type filtering keeps only folders leading to visible Items", () => {
   const projection = projectInventoryFolderRows({ tree, searchIndex, typeFilter: "equipment" });
   assert.deepEqual(projection.rows.map((row) => row.key), ["folder:b", "item:armor"]);
   assert.equal(projection.visibleItemCount, 1);
+});
+
+test("implant and journal filters separate special items from their original source types", () => {
+  const tree = buildInventoryFolderTree({
+    state: makeState([{ id: "bag", name: "Сумка", parentId: null }], { implant: "bag", note: "bag" }),
+    items: [
+      { itemId: "sword", sourceType: "gear" },
+      { itemId: "implant", sourceType: "gear", isImplant: true },
+      { itemId: "note", sourceType: "custom", isJournalRecord: true },
+      { itemId: "misc", sourceType: "custom" }
+    ]
+  });
+  for (const [typeFilter, itemId] of [["gear", "sword"], ["implant", "implant"], ["journal", "note"], ["custom", "misc"]]) {
+    for (const hideFolders of [false, true]) {
+      const { rows } = projectInventoryFolderRows({ tree, typeFilter, hideFolders });
+      assert.deepEqual(rows.map((row) => row.key).filter((key) => key.startsWith("item:")), [`item:${itemId}`]);
+    }
+  }
 });
 
 test("popout projection stays inside its subtree and handles a missing root", () => {

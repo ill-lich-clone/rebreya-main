@@ -1,3 +1,4 @@
+import { Crosshairs as CardCrosshairs } from "../integrations/world-card-automations/selected/lib/crosshairs.js?v=1.5.59";
 import {
   grapplePlacementDistanceFeet,
   grappleReachOriginRect,
@@ -24,7 +25,7 @@ function cprResolution(width, height) {
   return maximum % 2 === 0 ? -1 : 1;
 }
 
-function defaultOverlayFactory({ sourceToken, reachFeet, grid, markerRadiusPixels }) {
+export function createReachBoundaryOverlay({ sourceToken, reachFeet, grid, markerRadiusPixels = 0 }) {
   const Graphics = globalThis.PIXI?.Graphics;
   if (typeof Graphics !== "function") return { update() {}, destroy() {} };
   const origin = grappleReachOriginRect(sourceToken, grid);
@@ -100,8 +101,8 @@ export class GrapplePlacementPreview {
   #wait;
 
   constructor({
-    crosshairsProvider = () => globalThis.chrisPremades?.Crosshairs,
-    overlayFactory = defaultOverlayFactory,
+    crosshairsProvider = () => CardCrosshairs,
+    overlayFactory = createReachBoundaryOverlay,
     gridProvider = defaultGrid,
     sceneRectProvider = defaultSceneRect,
     checkCollision = defaultCollision,
@@ -118,7 +119,7 @@ export class GrapplePlacementPreview {
   async choose({ sourceToken, targetToken, reachFeet, checkCollision = true } = {}) {
     const Crosshairs = this.#crosshairsProvider();
     if (typeof Crosshairs?.showCrosshairs !== "function") {
-      throw codedError("crosshairs-unavailable", "CPR Crosshairs is unavailable");
+      throw codedError("crosshairs-unavailable", "Crosshairs unavailable");
     }
     const grid = this.#gridProvider();
     const target = tokenFootprint(targetToken);
@@ -160,6 +161,7 @@ export class GrapplePlacementPreview {
         x: target.x + ((target.width * Number(grid?.size)) / 2),
         y: target.y + ((target.height * Number(grid?.size)) / 2),
         size: (Number(grid?.distance) * Math.max(target.width, target.height)) / 2,
+        actor: sourceToken.actor ?? sourceToken.object?.actor,
         icon: targetTexture(targetToken),
         drawIcon: true,
         drawOutline: true,

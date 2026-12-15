@@ -106,6 +106,29 @@ test("transport catalog loader validates the checked-in row count", async () => 
   );
 });
 
+test("world transport repair uses the catalog even when the pack is not read", async () => {
+  const source = catalog.find((row) => row.name === "Автомобиль «Кипятильник»");
+  const patches = [];
+  const actor = {
+    type: "vehicle",
+    img: "world/custom.webp",
+    system: { attributes: { movement: { walk: 0 } } },
+    flags: { [MODULE_ID]: { transport: { instance: true, sourceId: source.sourceId } } },
+    async update(patch) { patches.push(patch); }
+  };
+  const service = new TransportCompendiumService({
+    gameProvider: () => ({
+      system: { id: "dnd5e" }, actors: [actor],
+      packs: { get() { assert.fail("world repair must not load the pack"); } }
+    }),
+    isActiveGmClient: () => true,
+    catalogProvider: async () => catalog
+  });
+  assert.deepEqual(await service.syncWorldActors(), { inspected: 1, updated: 1 });
+  assert.equal(patches[0]["system.attributes.movement.walk"], 100);
+  assert.equal(patches[0].img, undefined);
+});
+
 test("transport compendium sync creates one managed vehicle per catalog row and is idempotent", async () => {
   const harness = createTransportPackHarness();
   const service = new TransportCompendiumService({
@@ -465,4 +488,17 @@ test("transport speed repair merges malformed primary values without replacing v
     [`flags.${MODULE_ID}.transport.combatSpeed.primaryFt`]: 100,
     [`flags.${MODULE_ID}.transport.travelSpeed.value`]: 10
   }]);
+});
+
+test("transport repair writes the v6 speed field and preserves a custom vehicle speed", async () => {
+  const row = catalog.find(entry => entry.name === "Автомобиль «Кипятильник»");
+  const source = buildTransportActorData(row);
+  const writes = [];
+  const makeActor = walk => ({
+    type:"vehicle", img:source.img, flags:{[MODULE_ID]:{transport:{...source.flags[MODULE_ID].transport,sourceId:row.sourceId,instance:true}}},
+    system:{attributes:{movement:{speeds:{walk}}, travel:source.system.attributes.travel}},
+    update: async patch=>writes.push(patch)
+  });
+  await repairTransportInstanceSpeeds([makeActor(""),makeActor("120")],new Map([[row.sourceId,source]]));
+  assert.deepEqual(writes,[{"system.attributes.movement.speeds.walk":100}]);
 });

@@ -1,6 +1,6 @@
-﻿import { MODULE_ID, SETTINGS_KEYS } from "../constants.js";
+import { MODULE_ID, SETTINGS_KEYS } from "../constants.js";
 import { buildDetailedCitySnapshot, buildEconomyModel, buildReachableImportRoutesForCity } from "../engine/economy-engine.js";
-import { loadEconomyDataset } from "./importer.js?v=1.4.347";
+import { loadEconomyDataset } from "./importer.js?v=1.6.47";
 
 import {
   mergeCityPresentation,
@@ -120,6 +120,7 @@ function buildTradeRouteSnapshotCache(model, citySnapshots) {
 export class EconomyRepository {
   #dataset = null;
   #model = null;
+  #loading = null;
   #modelRevision = 0;
   #routePlanCache = new Map();
   #citySnapshotCache = new Map();
@@ -159,12 +160,14 @@ export class EconomyRepository {
       dataset: baseModelForEvents
     }) ?? null;
 
-    this.#model = buildEconomyModel(this.#dataset, {
-      connectionStates,
-      tradeRouteOverrides,
-      statePolicies,
-      globalEventModifiers
-    });
+    this.#model = !globalEventModifiers || globalEventModifiers.enabled === false
+      ? baseModelForEvents
+      : buildEconomyModel(this.#dataset, {
+        connectionStates,
+        tradeRouteOverrides,
+        statePolicies,
+        globalEventModifiers
+      });
     this.#modelRevision += 1;
     this.#routePlanCache = new Map();
     this.#citySnapshotCache = new Map();
@@ -255,9 +258,23 @@ export class EconomyRepository {
     if (this.#model && !force) {
       return this.#model;
     }
+    if (this.#loading && !force) return this.#loading.promise;
 
-    this.#dataset = await loadEconomyDataset();
-    return this.#buildModel();
+    const load = Promise.withResolvers();
+    this.#loading?.resolve(load.promise);
+    this.#loading = load;
+    loadEconomyDataset().then(dataset => {
+      if (this.#loading !== load) return;
+      this.#dataset = dataset;
+      const model = this.#buildModel();
+      this.#loading = null;
+      load.resolve(model);
+    }).catch(error => {
+      if (this.#loading !== load) return;
+      this.#loading = null;
+      load.reject(error);
+    });
+    return load.promise;
   }
 
   async reload() {

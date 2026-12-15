@@ -7,12 +7,12 @@ import {
   COMMAND_RESULT_TYPE,
   SOCKET_CHANNEL,
   SocketCommandBus
-} from "../scripts/infrastructure/foundry/socket-command-bus.js";
+} from "../scripts/infrastructure/foundry/socket-command-bus.js?v=1.5.3";
 import {
   QUERY_SCHEDULING,
   resolveSocketScheduling
-} from "../scripts/application/socket-command-scheduling.js";
-import { PrivilegedMutationGateway } from "../scripts/application/privileged-mutation-gateway.js";
+} from "../scripts/application/socket-command-scheduling.js?v=1.5.3";
+import { PrivilegedMutationGateway } from "../scripts/application/privileged-mutation-gateway.js?v=1.5.3";
 import { normalizeTravelState } from "../scripts/data/travel-service.js";
 import { normalizeGroupTransportState } from "../scripts/data/group-context-service.js";
 import { requestSettingsUpdate } from "../scripts/legacy/settings-socket-relay.js";
@@ -129,6 +129,7 @@ function installFixture({ currentUserId = "gm-a", includeGroupB = false } = {}) 
   globalThis.foundry = {
     utils: {
       deepClone: clone,
+      escapeHTML: value => String(value),
       mergeObject: (base, update) => ({ ...clone(base), ...clone(update) })
     }
   };
@@ -315,6 +316,208 @@ function commandRequest(command, senderId, payload, requestId = `${command}-requ
   };
 }
 
+test("party member command validates exact scope and only recognized serializable fields", () => {
+  const validate = groupRegistryMutationCommands.isValidGroupPartyMemberUpdatePayload;
+  assert.equal(typeof validate, "function");
+  const payload = { groupActorId: "group-a", actorId: "character-a", patch: { strOverride: "", capModOverride: "20", capBonusLb: 200 } };
+  assert.equal(validate(payload), true);
+  assert.equal(validate({ ...payload, patch: { tools: { smith: { owned: true, prof: false, mod: "2", rank: 1 } } } }), true);
+  for (const bad of [
+    { ...payload, extra: true }, { ...payload, groupActorId: " group-a" }, { ...payload, actorId: "" },
+    { ...payload, patch: { arbitrary: 3 } }, { ...payload, patch: { capModOverride: Infinity } },
+    { ...payload, patch: { capBonusLb: {} } }, { ...payload, patch: JSON.parse('{"__proto__":{}}') },
+    { ...payload, patch: { tools: { smith: { arbitrary: true } } } }
+  ]) assert.equal(validate(bad), false);
+});
+
+test("party member typed route persists the requested group's controls and rejects another owner", async () => {
+  const fixture = installFixture({ includeGroupB: true });
+  try {
+    const api = new RebreyaMainModule();
+    fixture.store[SETTINGS_KEYS.GROUP_STATE] = api.getGroupRegistry();
+    const beforeA = clone(fixture.store[SETTINGS_KEYS.GROUP_STATE].groupsById[fixture.groupA.id]);
+    const payload = { groupActorId: fixture.groupB.id, actorId: fixture.memberB.id, patch: { capModOverride: "20", capBonusLb: "200" } };
+    await api.handleSocketMessage(commandRequest("group.party.member.update", fixture.users.playerB.id, payload, "member-b-update"));
+    await flushCommands();
+    assert.equal(resultFor(fixture, "member-b-update")?.ok, true);
+    const member = fixture.store[SETTINGS_KEYS.GROUP_STATE].groupsById[fixture.groupB.id].memberStateByActorId[fixture.memberB.id];
+    assert.equal(member.capModOverride, 20); assert.equal(member.capBonusLb, 200);
+    assert.deepEqual(fixture.store[SETTINGS_KEYS.GROUP_STATE].groupsById[fixture.groupA.id], beforeA);
+    const writes = fixture.writes.length;
+    await api.handleSocketMessage(commandRequest("group.party.member.update", fixture.users.playerA.id, payload, "member-forged"));
+    await flushCommands();
+    assert.equal(resultFor(fixture, "member-forged")?.ok, false);
+    assert.equal(fixture.writes.length, writes);
+  } finally { fixture.restore(); }
+});
+
+test("inactive client sends member edits with captured group and never writes settings locally", async () => {
+  for (const currentUserId of ["gm-b", "player-a"]) {
+  const fixture = installFixture({ currentUserId, includeGroupB: true });
+  try {
+    const api = new RebreyaMainModule(), calls = [];
+    const group = currentUserId === "gm-b" ? fixture.groupB : fixture.groupA;
+    const member = currentUserId === "gm-b" ? fixture.memberB : fixture.memberA;
+    api.socketCommandBus.request = async (command, payload) => { calls.push({ command, payload }); return { capBonusLb: 200 }; };
+    await api.updatePartyMember(member.id, { capModOverride: "20", capBonusLb: "200" }, { groupActorId: group.id });
+    assert.deepEqual(calls, [{ command: "group.party.member.update", payload: { groupActorId: group.id, actorId: member.id, patch: { capModOverride: "20", capBonusLb: "200" } } }]);
+    assert.equal(fixture.writes.length, 0);
+  } finally { fixture.restore(); }
+  }
+});
+
+test("changing the active group while a member edit is queued retains the initially captured group", async () => {
+  const fixture = installFixture({ includeGroupB: true });
+  const api = new RebreyaMainModule(), gate = createDeferred(), entered = createDeferred();
+  fixture.groupB.system.members.push({ actor: fixture.memberA });
+  const blocker = api.worldMutationCoordinator.run("setting:groupState", async () => { entered.resolve(); await gate.promise; });
+  try {
+    await entered.promise;
+    const editing = api.updatePartyMember(fixture.memberA.id, { capBonusLb: 200 });
+    await flushCommands();
+    fixture.store[SETTINGS_KEYS.GROUP_STATE].activeGroupActorId = fixture.groupB.id;
+    gate.resolve(); await blocker; await editing;
+    const groups = fixture.store[SETTINGS_KEYS.GROUP_STATE].groupsById;
+    assert.equal(groups[fixture.groupA.id].memberStateByActorId[fixture.memberA.id].capBonusLb, 200);
+    assert.equal(groups[fixture.groupB.id].memberStateByActorId[fixture.memberA.id], undefined);
+  } finally { gate.resolve(); await blocker; fixture.restore(); }
+});
+
+test("queued member edit rechecks current group membership and active-GM authority before writing", async () => {
+  for (const change of ["removed", "replaced", "authority"]) {
+    const fixture = installFixture();
+    const api = new RebreyaMainModule(), gate = createDeferred(), entered = createDeferred();
+    const blocker = api.worldMutationCoordinator.run("setting:groupState", async () => { entered.resolve(); await gate.promise; });
+    try {
+      await entered.promise;
+      const editing = api.updatePartyMember(fixture.memberA.id, { capBonusLb: 200 }, { groupActorId: fixture.groupA.id });
+      await flushCommands();
+      if (change === "removed") fixture.groupA.system.members = [];
+      else if (change === "replaced") {
+        const index = game.actors.contents.indexOf(fixture.groupA);
+        game.actors.contents[index] = createGroup(fixture.groupA.id);
+      }
+      else game.users.activeGM = fixture.users.gmB;
+      gate.resolve(); await blocker;
+      await assert.rejects(editing);
+      assert.equal(fixture.writes.length, 0);
+    } finally { gate.resolve(); await blocker; fixture.restore(); }
+  }
+});
+
+test("queued member edit rechecks the remote sender's group access before the repository write", async () => {
+  const fixture = installFixture({ includeGroupB: true });
+  const api = new RebreyaMainModule(), gate = createDeferred(), entered = createDeferred();
+  fixture.groupA.system.members.push({ actor: fixture.memberB });
+  const blocker = api.worldMutationCoordinator.run("setting:groupState", async () => { entered.resolve(); await gate.promise; });
+  try {
+    await entered.promise;
+    const handling = api.handleSocketMessage(commandRequest("group.party.member.update", fixture.users.playerA.id,
+      { groupActorId: fixture.groupA.id, actorId: fixture.memberB.id, patch: { capBonusLb: 200 } }, "access-lost"));
+    await flushCommands();
+    fixture.groupA.system.members = [{ actor: fixture.memberB }];
+    gate.resolve(); await blocker; await handling; await flushCommands();
+    assert.equal(resultFor(fixture, "access-lost")?.ok, false);
+    assert.equal(fixture.writes.length, 0);
+  } finally { gate.resolve(); await blocker; fixture.restore(); }
+});
+
+test("explicit missing group cannot redirect member edits to the active group", async () => {
+  const fixture = installFixture();
+  try {
+    const api = new RebreyaMainModule();
+    for (const groupActorId of ["missing", fixture.memberA.id]) {
+      await assert.rejects(api.updatePartyMember(fixture.memberA.id, { capBonusLb: 200 }, { groupActorId }));
+    }
+    assert.equal(fixture.writes.length, 0);
+  } finally { fixture.restore(); }
+});
+
+test("committed member cargo edit refreshes the real group view and member sheet without touching another group", async () => {
+  const fixture = installFixture({ includeGroupB: true });
+  try {
+    const api = new RebreyaMainModule(), refreshed = [];
+    api.inventoryApp = { rendered: true, inventoryActorId: fixture.groupA.id, async refreshInventorySnapshot() { refreshed.push("group-a"); } };
+    api.inventoryFolderApps.set("unrelated", { rendered: true, inventoryActorId: fixture.groupB.id, async refreshInventorySnapshot() { refreshed.push("group-b"); } });
+    ui.windows = { member: { rendered: true, actor: { id: fixture.memberA.id, type: "character" }, async render() { refreshed.push("member-a"); } } };
+    await api.updatePartyMember(fixture.memberA.id, { capModOverride: "20", capBonusLb: "200" }, { groupActorId: fixture.groupA.id });
+    await api.refreshInventoryViews({ actorIds: [fixture.memberA.id] });
+    assert.deepEqual([...new Set(refreshed)].sort(), ["group-a", "member-a"]);
+    assert.equal(fixture.store[SETTINGS_KEYS.GROUP_STATE].groupsById[fixture.groupA.id].memberStateByActorId[fixture.memberA.id].capBonusLb, 200);
+  } finally { fixture.restore(); }
+});
+
+test("native item updates refresh the custom inventory without repeating character sheet renders", async () => {
+  const fixture = installFixture();
+  try {
+    const api = new RebreyaMainModule();
+    const calls = [];
+    api.inventoryApp = { rendered: true, inventoryActorId: fixture.groupA.id,
+      async refreshInventorySnapshot() { calls.push("inventory"); } };
+    ui.windows = { hero: { rendered: true, actor: fixture.memberA,
+      async render() { calls.push("sheet"); } } };
+    await api.refreshInventoryViews({ actorIds: [fixture.memberA.id], sheetActorIds: [] });
+    assert.deepEqual(calls, ["inventory"]);
+
+    calls.length = 0;
+    await Promise.all([
+      api.refreshInventoryViews({ actorIds: [fixture.memberA.id], sheetActorIds: [] }),
+      api.refreshInventoryViews({ actorIds: [fixture.memberA.id] })
+    ]);
+    assert.deepEqual(calls.sort(), ["inventory", "sheet"]);
+  } finally { fixture.restore(); }
+});
+
+test("group party defaults command validates exact scope and boolean coverage", () => {
+  const validate = groupRegistryMutationCommands.isValidGroupPartyDefaultsUpdatePayload;
+  assert.equal(typeof validate, "function");
+  assert.equal(validate({ groupActorId: "group-a", patch: { coverFoodExpenses: false } }), true);
+  for (const payload of [
+    { groupActorId: " group-a", patch: {} },
+    { groupActorId: "group-a", patch: { coverWaterExpenses: "true" } },
+    { groupActorId: "group-a", patch: { members: {} } },
+    { groupActorId: "group-a", patch: {}, extra: true }
+  ]) assert.equal(validate(payload), false);
+});
+
+test("group party defaults command updates the authorized group and rejects other owners", async () => {
+  const fixture = installFixture({ includeGroupB: true });
+  try {
+    const api = new RebreyaMainModule();
+    await api.handleSocketMessage(commandRequest("group.party.defaults.update", fixture.users.playerB.id,
+      { groupActorId: "group-b", patch: { coverFoodExpenses: true, coverWaterExpenses: false } }, "coverage-b"));
+    await flushCommands();
+    assert.deepEqual(fixture.store[SETTINGS_KEYS.GROUP_STATE].groupsById["group-b"].supplyCoverage,
+      { coverFoodExpenses: true, coverWaterExpenses: false });
+    const writes = fixture.writes.length;
+    await api.handleSocketMessage(commandRequest("group.party.defaults.update", fixture.users.playerA.id,
+      { groupActorId: "group-b", patch: { coverFoodExpenses: false } }, "forged-coverage"));
+    await flushCommands();
+    assert.equal(fixture.writes.length, writes);
+    assert.equal(fixture.emitted.find(({ message }) => message.requestId === "forged-coverage"
+      && message.type === COMMAND_RESULT_TYPE).message.ok, false);
+    assert.equal(fixture.writes.some(({ key }) => key === SETTINGS_KEYS.PARTY_STATE), false);
+  }
+  finally { fixture.restore(); }
+});
+
+test("inactive GM party defaults API captures and sends the explicit group through gateway", async () => {
+  const fixture = installFixture({ currentUserId: "gm-b", includeGroupB: true });
+  try {
+    const api = new RebreyaMainModule();
+    const calls = [];
+    api.socketCommandBus.request = async (command, payload) => {
+      calls.push({ command, payload });
+      return { coverFoodExpenses: true };
+    };
+    await api.updatePartyDefaults({ coverFoodExpenses: true }, { groupActorId: "group-b" });
+    assert.deepEqual(calls, [{ command: "group.party.defaults.update",
+      payload: { groupActorId: "group-b", patch: { coverFoodExpenses: true } } }]);
+    assert.equal(fixture.writes.length, 0);
+  }
+  finally { fixture.restore(); }
+});
+
 async function flushCommands() {
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
@@ -378,23 +581,29 @@ test("inventory and storage socket commands declare scoped scheduling policies",
       payload,
       {}
     );
+    assert.deepEqual(resolve("group.party.defaults.update", {
+      groupActorId: "group-a", patch: { coverFoodExpenses: true }
+    }).keys, ["actor:group-a", "group:group-a"]);
+    assert.deepEqual(resolve("group.party.defaults.update", {
+      groupActorId: "group-a", patch: { defaultCapMod: "4.5" }
+    }).keys, ["actor:group-a", "group:group-a", "setting:partyState"]);
     assert.deepEqual(resolve("inventory.take", {
       inventoryActorId: "group-a",
       targetActorId: "character-a"
-    }).keys, ["actor:character-a", "group:group-a"]);
+    }).keys, ["actor:character-a", "actor:group-a", "group:group-a"]);
     assert.deepEqual(resolve("inventory.import", {
       inventoryActorId: "group-a",
       itemUuid: "Compendium.rebreya.items.Item.sword"
-    }).keys, ["document:Compendium.rebreya.items.Item.sword", "group:group-a"]);
+    }).keys, ["actor:group-a", "document:Compendium.rebreya.items.Item.sword", "group:group-a"]);
     assert.deepEqual(resolve("inventory.ingress.direct", {
       groupActorId: "group-a",
       sourceOrigin: "manual-entry"
-    }).keys, ["group:group-a", "inventory-ingress:manual-entry"]);
+    }).keys, ["actor:group-a", "group:group-a", "inventory-ingress:manual-entry"]);
     assert.deepEqual(resolve("storage.claim-row", {
       destination: "party",
       target: { groupActorId: "group-a" },
       tokenUuid: "Scene.scene.Token.chest"
-    }).keys, ["group:group-a", "storage:Scene.scene.Token.chest"]);
+    }).keys, ["actor:group-a", "group:group-a", "storage:Scene.scene.Token.chest"]);
     assert.deepEqual(resolve("storage.triggers.save", {
       tokenUuid: "Scene.scene.Token.chest"
     }).keys, ["storage:Scene.scene.Token.chest"]);
@@ -427,11 +636,11 @@ test("composition explicitly classifies every typed socket command", () => {
       payload,
       {}
     );
-    assert.deepEqual(resolve("group.calendar.patch", { groupActorId: "group-a" }).keys, ["group:group-a"]);
+    assert.deepEqual(resolve("group.calendar.patch", { groupActorId: "group-a" }).keys, ["actor:group-a", "group:group-a"]);
     assert.deepEqual(resolve("downtime.request.create", {
       groupId: "group-a",
       actorId: "character-a"
-    }).keys, ["actor:character-a", "group:group-a"]);
+    }).keys, ["actor:character-a", "actor:group-a", "group:group-a"]);
     assert.deepEqual(resolve("trader.sell", {
       actorId: "character-a",
       cityId: "city-a",
@@ -445,7 +654,7 @@ test("composition explicitly classifies every typed socket command", () => {
     assert.deepEqual(resolve("summon-lifecycle-mutation", {
       actorUuid: "Actor.character-a",
       sceneUuid: "Scene.scene-a"
-    }).keys, ["actor:Actor.character-a", "scene:Scene.scene-a"]);
+    }).keys, ["actor:character-a", "scene:Scene.scene-a"]);
     assert.equal(resolve("economy.world-data.reset", {}).mode, "exclusive-mutation");
   }
   finally {
@@ -1003,7 +1212,8 @@ test("an inactive GM routes economy writes through the typed command without a l
   try {
     const moduleApi = new RebreyaMainModule();
     let refreshCount = 0;
-    moduleApi.refreshOpenApps = async () => {
+    moduleApi.refreshScopedViews = async options => {
+      assert.deepEqual(options, { scope: "economy" });
       refreshCount += 1;
     };
 
@@ -1053,6 +1263,8 @@ test("combat.status.set lets a character owner apply environment statuses throug
     });
     fixture.actors.push(sourceActor, enemyActor);
     const moduleApi = new RebreyaMainModule();
+    const refreshScopes = [];
+    moduleApi.refreshScopedViews = async options => { refreshScopes.push(options); };
     const request = commandRequest(
       "combat.status.set",
       fixture.users.playerA.id,
@@ -1075,6 +1287,7 @@ test("combat.status.set lets a character owner apply environment statuses throug
     await moduleApi.handleSocketMessage(request);
     await flushCommands();
 
+    assert.deepEqual(refreshScopes, [{ scope: "combat", actorIds: [enemyActor.id] }]);
     const effect = enemyActor.effects.contents[0];
     assert.equal(effect.flags["rebreya-main"].statusId, "rebreya-surrounded");
     assert.deepEqual(resultFor(fixture, request.requestId), {
@@ -1543,6 +1756,27 @@ test("typed inventory dismantle preserves explicit ownership of the exact group 
   finally {
     fixture.restore();
   }
+});
+
+test("completed selected import replay authenticates the recorded source owner after source deletion", async () => {
+  const fixture = installFixture(), previousFromUuid = globalThis.fromUuid;
+  try {
+    const api = new RebreyaMainModule(), calls = [];
+    const itemUuid = "Actor.character-a.Item.depleted";
+    const ingressPlan = buildLootgenIngressPlan(fixture.groupA.id, ["item"]);
+    const payload = { inventoryActorId: fixture.groupA.id, itemUuid, mutationId: "selected-replay", folderId: null, ingressPlan, quantity: 1, expectedSourceQuantity: 1 };
+    globalThis.fromUuid = async uuid => uuid === "Actor.character-a" ? fixture.memberA : null;
+    api.inventoryService.mutationJournal.find = async () => ({ terminal: true, fingerprint: JSON.stringify({ groupActorId: fixture.groupA.id, sourceOrigin: "import", serializedPlan: ingressPlan, sourceExpectation: { itemUuid, quantity: 1, expectedSourceQuantity: 1, sourceActorUuid: "Actor.character-a" } }) });
+    api.inventoryService.executeImportMutation = async request => { calls.push(request); return { replayed: true }; };
+    await api.handleSocketMessage(commandRequest("inventory.import", fixture.users.playerA.id, payload, "replay-owner"), fixture.users.playerA.id);
+    await api.handleSocketMessage(commandRequest("inventory.import", fixture.users.playerB.id, payload, "replay-foreign"), fixture.users.playerB.id);
+    await api.handleSocketMessage(commandRequest("inventory.import", fixture.users.playerA.id, { ...payload, itemUuid: "Actor.character-a.Item.other" }, "replay-wrong-item"), fixture.users.playerA.id);
+    await flushCommands();
+    assert.equal(resultFor(fixture, "replay-owner")?.ok, true);
+    assert.equal(resultFor(fixture, "replay-foreign")?.error.code, "unauthorized");
+    assert.equal(resultFor(fixture, "replay-wrong-item")?.error.code, "unauthorized");
+    assert.deepEqual(calls, [payload]);
+  } finally { globalThis.fromUuid = previousFromUuid; fixture.restore(); }
 });
 
 test("typed inventory import lets group members copy compendium items into the party inventory", async () => {
@@ -2212,6 +2446,66 @@ test("typed Lootgen ingress validates and authorizes the exact group batch", asy
   }
 });
 
+test("automatic Lootgen item claim clears stale links and keeps active and explicit claims distinct", async () => {
+  const fixture = installFixture();
+  const globals = installCombatStatusGlobals();
+  const claim = { lootId: "loot", rowId: "row" };
+  const removed = [];
+  const deleted = [];
+  const item = {
+    parent: new globals.Actor(),
+    getFlag: () => claim,
+    unsetFlag: async (...args) => removed.push(args)
+  };
+  item.parent.getFlag = () => false;
+  const api = new RebreyaMainModule();
+  api.inventoryService.deleteLootgenChatItem = async (uuid) => deleted.push(uuid);
+  const state = { ...claim, createdBy: fixture.users.gmA.id, rows: [{ ...claim, itemUuid: "Item.temporary" }] };
+  try {
+    assert.equal(await api.handleLootgenChatItemCreated(item), false);
+    assert.deepEqual(removed, [[MODULE_ID, "lootgenChat"]]);
+    assert.deepEqual(deleted, []);
+    await assert.rejects(api.claimLootgenChatRow(claim.lootId, claim.rowId), /Сообщение с лутом не найдено/u);
+    game.user = fixture.users.playerA;
+    await api.handleLootgenChatItemCreated(item);
+    const { message: request } = fixture.emitted.at(-1);
+    assert.deepEqual(request.payload, { ...claim, ignoreMissing: true });
+    game.user = fixture.users.gmA;
+    await api.handleSocketMessage(request, fixture.users.playerA.id);
+    game.messages.contents.push({
+      author: fixture.users.gmA,
+      getFlag: () => state,
+      async update(patch) { Object.assign(state, patch[`flags.${MODULE_ID}.lootgenChat`]); }
+    });
+    assert.equal(await api.handleLootgenChatItemCreated(item), true);
+    assert.equal(state.rows[0].claimed, true);
+    assert.deepEqual(deleted, ["Item.temporary"]);
+    assert.equal(removed.length, 3);
+  } finally {
+    globals.restore();
+    fixture.restore();
+  }
+});
+
+test("Lootgen publishes a legacy chat result without a global randomID", async () => {
+  const fixture = installFixture();
+  const previousChat = globalThis.ChatMessage;
+  let sequence = 0;
+  foundry.utils.randomID = () => `id-${++sequence}`;
+  globalThis.ChatMessage = { getSpeaker: () => ({}), create: async () => ({ id: "message" }) };
+  try {
+    const api = new RebreyaMainModule();
+    api.inventoryService.buildLootgenChatItemData = async row => ({ name: row.name, type: "loot" });
+    const result = await api.createLootgenChatMessage({ rows: [{ name: "Loot" }] });
+    assert.equal(result.lootId, "id-1");
+    assert.equal(result.rows[0].rowId, "id-2");
+  } finally {
+    if (previousChat === undefined) delete globalThis.ChatMessage;
+    else globalThis.ChatMessage = previousChat;
+    fixture.restore();
+  }
+});
+
 test("Lootgen cancel dispatches nothing and stale retry rebuilds a fresh preview", async () => {
   const fixture = installFixture({ currentUserId: "player-a" });
   const state = {
@@ -2365,6 +2659,11 @@ test("Lootgen composition grant delegates Item rows once and handles coins outsi
 
 test("module API carries the exact party folder target through storage and direct Item import", async () => {
   const fixture = installFixture();
+  const previousFromUuid = globalThis.fromUuid;
+  globalThis.fromUuid = async uuid => {
+    assert.equal(uuid, "Compendium.world.items.Item.torch");
+    return { documentName: "Item", uuid, parent: null };
+  };
   try {
     const moduleApi = new RebreyaMainModule();
     const storageCalls = [];
@@ -2465,6 +2764,7 @@ test("module API carries the exact party folder target through storage and direc
     });
   }
   finally {
+    globalThis.fromUuid = previousFromUuid;
     fixture.restore();
   }
 });
@@ -2537,7 +2837,8 @@ test("player setCombatStatus routes environment status changes for unowned actor
     fixture.actors.push(sourceActor, enemyActor);
     const moduleApi = new RebreyaMainModule();
     let refreshCount = 0;
-    moduleApi.refreshOpenApps = async () => {
+    moduleApi.refreshScopedViews = async options => {
+      assert.deepEqual(options, { scope: "combat", actorIds: [enemyActor.id] });
       refreshCount += 1;
     };
 
@@ -3303,6 +3604,17 @@ test("scene activity ready bootstrap restores projections before Foundry sets ga
     await api.refreshSceneActivityApps();assert.equal(refreshed,0);
     await api.refreshSceneActivityApps({duringReady:true});assert.equal(refreshed,1);
   }finally{fixture.restore();}
+});
+
+test("scene activity authorizes registered groups without reading the full registry", async () => {
+  const fixture = installFixture({ includeGroupB: true });
+  try {
+    const api = new RebreyaMainModule();
+    api.groupContextService.getRegistry = () => { throw new Error("full registry read"); };
+    assert.deepEqual(api.listSceneActivityGroups().map(group => group.id).sort(), ["group-a", "group-b"]);
+    assert.equal((await api.getSceneActivitySnapshot({ groupActorId: "group-a" })).groupActorId, "group-a");
+    await assert.rejects(api.getSceneActivitySnapshot({ groupActorId: "unknown" }), { code: "unauthorized" });
+  } finally { fixture.restore(); }
 });
 
 test("scene activity gateway authenticates participants, persists choices and never touches actor resources",async()=>{

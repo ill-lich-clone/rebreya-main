@@ -1,31 +1,34 @@
-import { buildStorageCoinRow, storageCoinRowDenomination, pendingStorageCoinTransfer, assertStorageCoinTransferAvailable } from "./storage-service.js";
-import { runDisarmDrop } from "../application/disarm-drop-workflow.js?v=1.4.252";
+import { isInventoryMaterialItemData, readInventoryItemQuantity, withInventoryItemQuantity } from "./inventory-material-quantity.js?v=1.4.377";
+import { buildStorageCoinRow, storageCoinRowDenomination, pendingStorageCoinTransfer, assertStorageCoinTransferAvailable } from "./storage-service.js?v=1.5.75";
+import { runDisarmDrop } from "../application/disarm-drop-workflow.js?v=1.4.392";
 import {
   isStorageActor,
   readStorageCoinDenomination,
   readStorageState,
   readStorageStateAtPath
-} from "./storage-service.js?v=1.4.270";
-import { resolveStorageDepositSource } from "./storage-deposit-source.js?v=1.4.322";
-import { isStorageContainerRow, isStorageJournalRow } from "./storage-container-snapshot.js?v=1.4.317";
+} from "./storage-service.js?v=1.5.75";
+import { resolveStorageDepositSource } from "./storage-deposit-source.js?v=1.5.91";
+import { isStorageContainerRow, isStorageJournalRow } from "./storage-container-snapshot.js?v=1.4.396";
 import { MODULE_ID } from "../constants.js";
 import { escapeFoundryHtml } from "../shared/foundry-values.js";
+import { harvestReplyTotal } from "../integrations/creature-harvesting-chat.js?v=1.5.77";
+import { DEFAULT_HARVEST_CHECK, harvestAvailability, harvestChecks, harvestDc, harvestHasBlood, harvestItem, harvestRewards, matchHarvestMonster } from "./creature-harvesting.js?v=1.6.22";
 import {
   isCorpseStorageTarget,
   isMaterializedCorpseStorageState
-} from "./storage-corpse-target.js?v=1.4.195-storage-corpse-target";
+} from "./storage-corpse-target.js?v=1.5.19";
 import {
   MAX_STORAGE_DISTANCE_FEET,
   STORAGE_ACCESS_DISTANCE_ERROR_CODE,
   STORAGE_ACCESS_DISTANCE_ERROR_MESSAGE
 } from "./storage-access.js?v=1.4.197-door-trigger-target";
-import { isValidSerializedInventoryIngressPlan } from "../application/inventory-ingress-planner.js?v=1.4.257";
+import { isValidSerializedInventoryIngressPlan } from "../application/inventory-ingress-planner.js?v=1.4.396";
 import { STORAGE_TRIGGER_EVENTS } from "./storage-trigger-service.js?v=1.4.197-door-trigger-target";
 import {
   TriggerTargetCoordinator,
   createTriggerTargetRef
 } from "../application/trigger-target-coordinator.js?v=1.4.197-door-trigger-target";
-import { StorageTriggerTargetAdapter } from "./storage-trigger-target-adapter.js?v=1.4.197-door-trigger-target";
+import { StorageTriggerTargetAdapter } from "./storage-trigger-target-adapter.js?v=1.5.48";
 import { isGroundPileCardinalRotation } from "./storage-ground-pile-layout.js?v=1.4.215-container-rotation";
 import {
   buildJournalRecordItemData,
@@ -59,8 +62,12 @@ function isTrimmedString(value, { required = false, max = 512 } = {}) {
     && (!required || value.length > 0);
 }
 
+function isValidItemQuantity(value) {
+  return Number.isFinite(value) && value > 0 && value <= 1e9 && Number(value.toFixed(12)) === value;
+}
+
 function isOptionalQuantity(value) {
-  return value === null || (Number.isSafeInteger(value) && value >= 1);
+  return value === null || isValidItemQuantity(value);
 }
 
 function isValidStoragePath(value) {
@@ -146,8 +153,7 @@ function isValidStorageDepositSource(source) {
     && isTrimmedString(source.tokenUuid, { required: true })
     && isTrimmedString(source.rowId, { required: true, max: 160 })
     && (source.path === undefined || isValidStoragePath(source.path))
-    && Number.isSafeInteger(source.quantity)
-    && source.quantity >= 1;
+    && isValidItemQuantity(source.quantity);
 }
 
 function isValidStorageTarget(destination, target) {
@@ -196,6 +202,34 @@ export function isValidStorageOpenPayload(payload) {
     && isTrimmedString(payload.tokenUuid, { required: true })
     && isTrimmedString(payload.characterTokenUuid)
     && isTrimmedString(payload.mutationId, { required: true, max: 160 });
+}
+
+const HARVEST_REASONS = {
+  humanoid: "Разделывать гуманоидов нельзя.", type: "Мастер должен подтвердить тип тела.",
+  monster: "Такого чудовища нет в энциклопедии.", ambiguous: "Выберите запись чудовища.",
+  dc: "Мастер должен задать Сл для 10-го ранга.", character: "Выберите персонажа для проверки.",
+  rolling: "Мастер должен восстановить результат проверки.", unopened: "Сначала откройте добычу с трупа."
+};
+const harvestText = value => isTrimmedString(value, { required: true, max: 240 });
+const harvestConfigValidators = {
+  type: value => value === null || harvestText(value),
+  dc: value => value === null || (Number.isSafeInteger(value) && value > 0)
+};
+
+export function isValidStorageHarvestPayload(payload) {
+  if (!payload || !harvestText(payload.tokenUuid) || !isTrimmedString(payload.characterTokenUuid)) return false;
+  const base = ["tokenUuid", "characterTokenUuid", "action"];
+  const shape = {
+    read: ["name", "monsterId"], begin: ["name", "monsterId", "check", "blood"], configure: ["config"], resolve: ["total"]
+  };
+  if (!Object.hasOwn(shape, payload.action) || !Object.keys(payload).every(key => base.includes(key) || shape[payload.action].includes(key))) return false;
+  if (payload.action === "configure") return payload.config && typeof payload.config === "object" && !Array.isArray(payload.config)
+    && Object.entries(payload.config).every(([key, value]) => Object.hasOwn(harvestConfigValidators, key) && harvestConfigValidators[key](value));
+  if (payload.action === "resolve") return payload.total === null || Number.isFinite(payload.total);
+  if (payload.action === "begin" && (!harvestText(payload.monsterId)
+    || (payload.check !== undefined && !harvestChecks().includes(payload.check))
+    || (payload.blood !== undefined && typeof payload.blood !== "boolean"))) return false;
+  return (payload.name === undefined || harvestText(payload.name)) && (payload.monsterId === undefined || harvestText(payload.monsterId));
 }
 
 export function isValidStorageConfigurePayload(payload) {
@@ -330,8 +364,7 @@ export function isValidStorageDepositPayload(payload) {
     && isTrimmedString(payload.tokenUuid, { required: true })
     && isTrimmedString(payload.characterTokenUuid)
     && isValidStorageDepositSource(payload.source)
-    && Number.isSafeInteger(payload.quantity)
-    && payload.quantity >= 1
+    && isValidItemQuantity(payload.quantity)
     && (payload.administrative === undefined || typeof payload.administrative === "boolean")
     && isTrimmedString(payload.mutationId, { required: true, max: 160 });
 }
@@ -360,8 +393,7 @@ export function isValidStorageDropItemPayload(payload) {
     && isTrimmedString(payload.sceneId, { required: true, max: 160 })
     && Number.isFinite(payload.x)
     && Number.isFinite(payload.y)
-    && Number.isSafeInteger(payload.quantity)
-    && payload.quantity >= 1
+    && isValidItemQuantity(payload.quantity)
     && (payload.rotation === undefined || isGroundPileCardinalRotation(payload.rotation))
     && isTrimmedString(payload.mutationId, { required: true, max: 160 });
 }
@@ -478,6 +510,12 @@ export class StorageCommandService {
     resolveDocument = (...args) => globalThis.fromUuid?.(...args),
     resolveDepositSource = resolveStorageDepositSource,
     createChatMessage = (data) => globalThis.ChatMessage?.create?.(data),
+    getHarvestCatalog = () => [],
+    getHarvestMaterials = () => [],
+    getHarvestIcons = () => new Map(),
+    harvestRecords = null,
+    assertHarvestAuthority = () => {},
+    notifyHarvest = async () => {},
     logger = console
   } = {}) {
     if (!storageService || !inventoryService) {
@@ -496,6 +534,7 @@ export class StorageCommandService {
       throw new TypeError("StorageCommandService lootgenTemplateItems requires buildSnapshot().");
     }
     this.storageService = storageService;
+    Object.assign(this, { getHarvestCatalog, getHarvestMaterials, getHarvestIcons, notifyHarvest, harvestRecords, assertHarvestAuthority });
     this.inventoryService = inventoryService;
     this.resolveToken = resolveToken;
     this.measureDistance = measureDistance;
@@ -656,9 +695,7 @@ export class StorageCommandService {
         for (const row of rows) {
           const liveRow = liveById.get(row.sourceKey);
           if (!liveRow) throw new Error(`Предмет хранилища '${row.sourceKey}' больше недоступен.`);
-          const available = Math.max(1, Math.trunc(Number(
-            liveRow.quantity ?? liveRow.itemData?.system?.quantity ?? 1
-          )) || 1);
+          const available = (isInventoryMaterialItemData(liveRow.itemData) ? Number(liveRow.quantity ?? readInventoryItemQuantity(liveRow.itemData)) : Math.max(1, Math.trunc(Number(liveRow.quantity ?? liveRow.itemData?.system?.quantity ?? 1)) || 1));
           if (!recovering && (liveState.claimedRowIds.includes(row.sourceKey) || available < row.quantity)) {
             throw new Error(`Предмет хранилища '${row.sourceKey}' больше недоступен.`);
           }
@@ -751,7 +788,7 @@ export class StorageCommandService {
     let subject = "";
     if (row) {
       const amount = Number(quantity);
-      const safeQuantity = Number.isSafeInteger(amount) && amount > 0 ? amount : 1;
+      const safeQuantity = Number.isFinite(amount) && amount > 0 ? amount : 1;
       const rowName = escapeFoundryHtml(clean(row?.name ?? row?.itemData?.name) || "Предмет");
       subject = `${safeQuantity} × ${rowName}`;
     }
@@ -1160,6 +1197,132 @@ export class StorageCommandService {
     });
   }
 
+  async harvest(payload, { sender } = {}) {
+    if (!sender || !isValidStorageHarvestPayload(payload)) throw new Error("Некорректный запрос разделки.");
+    if (!this.harvestRecords) throw new Error("Разделка недоступна.");
+    return this.#enqueue([storageQueueKey(payload.tokenUuid)], async () => {
+      const { storageToken, characterToken, character } = await this.#resolveAccess(payload, sender);
+      if (!isCorpseStorageTarget(storageToken)) throw new Error("Разделка доступна только на трупе.");
+      const storage = readStorageState(storageToken);
+      const current = await this.harvestRecords.read(storageToken.uuid) ?? {};
+      const config = current.config ?? {};
+      const attempt = current.attempt;
+      const details = storageToken.actor.system?.details?.type;
+      const type = typeof details === "string" ? details : details?.value;
+      const custom = type === "custom" ? details?.custom : null;
+      const availability = harvestAvailability({ type, custom, overrideType: config.type });
+      const admin = payload.action === "configure" || payload.action === "resolve";
+      if (admin && sender.isGM !== true) throw new Error("Только Мастер может настроить разделку.");
+      if (availability === "humanoid" && payload.action !== "read") throw new Error(HARVEST_REASONS.humanoid);
+      if (payload.action === "configure") {
+        if (attempt) throw new Error("Попытка уже началась.");
+        await this.harvestRecords.patch(storageToken.uuid, { config: { ...config, ...payload.config } });
+        return { configured: true };
+      }
+      if (attempt && payload.action === "read") {
+        const reason = availability === "humanoid" ? availability : attempt.status === "rolling" ? "rolling" : null;
+        return { reason, message: HARVEST_REASONS[reason] ?? null, dc: attempt.dc, check: attempt.check,
+          attempt: attempt.status, attemptMonsterId: attempt.monster.id, choices: [],
+          canRequest: attempt.requesterId === sender.id || sender.isGM === true,
+          result: attempt.status === "complete" ? attempt.result : null, ...(sender.isGM ? { config } : {}) };
+      }
+      if (attempt?.status === "complete") return attempt.result;
+      if (attempt?.status === "resolved") return this.#grantHarvest(storageToken, current);
+      if (payload.action === "resolve") {
+        if (!["rolling", "requested"].includes(attempt?.status)) throw new Error("Нет попытки для восстановления.");
+        return this.#resolveHarvest(storageToken, current, payload.total);
+      }
+      if (attempt?.status === "rolling") throw new Error(HARVEST_REASONS.rolling);
+      if (attempt?.status === "requested") {
+        if (attempt.requesterId !== sender.id && sender.isGM !== true) throw new Error("Запрос адресован другому игроку.");
+        const messages = globalThis.game?.messages;
+        const oldRequest = messages?.get(attempt.receipt);
+        const reply = messages?.find(message => message.flags?.[MODULE_ID]?.harvestRoll?.receipt === attempt.receipt
+          && harvestReplyTotal(message, attempt) !== null) ?? oldRequest?.system?.targets?.[0]?.result;
+        const total = reply ? harvestReplyTotal(reply, attempt) : null;
+        if (total !== null) return this.#resolveHarvest(storageToken, current, total, reply.id);
+        return this.#harvestRollOptions(attempt);
+      }
+      const catalog = await this.getHarvestCatalog();
+      const actual = matchHarvestMonster(catalog, [storage.baseName || storageToken.name, storageToken.actor.name]);
+      const candidates = actual.length ? actual : matchHarvestMonster(catalog, [payload.name]);
+      const matches = payload.monsterId ? matchHarvestMonster(candidates, [], payload.monsterId) : candidates;
+      if (payload.action === "begin" && !matches.length) throw new Error("Выберите подходящую запись чудовища.");
+      const monster = matches.length === 1 ? matches[0] : null;
+      const dc = harvestDc(monster?.rank, config.dc);
+      const check = payload.check ?? DEFAULT_HARVEST_CHECK;
+      const effectiveType = (type === "custom" ? custom : type) || config.type;
+      const reason = availability ?? (matches.length === 0 ? "monster" : matches.length > 1 ? "ambiguous" : dc === null ? "dc"
+          : storage.state === "unopened" ? "unopened" : character?.type !== "character" ? "character" : null);
+      if (payload.action === "read") return {
+        reason, message: HARVEST_REASONS[reason] ?? null, dc, check, hasBlood: harvestHasBlood(monster, effectiveType), attempt: null,
+        choices: matches.map(({ id, name, type: creatureType, rank }) => ({ id, name, type: creatureType, rank })),
+        ...(sender.isGM ? { config } : {})
+      };
+      if (reason) throw new Error(HARVEST_REASONS[reason]);
+      const harvester = { tokenUuid: characterToken.uuid, name: characterToken.name || character.name || "Персонаж" };
+      const next = { attempt: { status: "requested", receipt: globalThis.foundry?.utils?.randomID?.() ?? `harvest-${Date.now()}`,
+        monster, dc, check, harvester, requesterId: sender.id, actorUuid: character.uuid,
+        tokenUuid: storageToken.uuid, corpseName: storage.baseName || monster.name,
+        type: effectiveType, blood: payload.blood ?? null } };
+      await this.harvestRecords.patch(storageToken.uuid, next);
+      return this.#harvestRollOptions(next.attempt);
+    });
+  }
+
+  #harvestRollOptions({ actorUuid, tokenUuid, receipt, check, dc, corpseName }) {
+    return { roll: { actorUuid, tokenUuid, receipt, check, dc, corpseName } };
+  }
+
+  async acceptHarvestReply(message, request) {
+    const native = message?.flags?.[MODULE_ID]?.harvestRoll;
+    const legacy = request?.flags?.[MODULE_ID]?.harvestRequest;
+    const ref = native ?? (request?.author?.isGM && request.id === legacy?.receipt ? legacy : null);
+    if (!ref?.tokenUuid || !ref.receipt) return;
+    return this.#enqueue([storageQueueKey(ref.tokenUuid)], async () => {
+      this.assertHarvestAuthority();
+      const current = await this.harvestRecords.read(ref.tokenUuid);
+      const attempt = current?.attempt;
+      if (!attempt || attempt.receipt !== ref.receipt || attempt.status !== "requested") return;
+      const total = harvestReplyTotal(message, attempt);
+      if (total === null) return;
+      const token = tokenDocument(await this.resolveToken(ref.tokenUuid));
+      if (!isCorpseStorageTarget(token)) return;
+      return this.#resolveHarvest(token, current, total, message.id);
+    });
+  }
+
+  async #resolveHarvest(token, current, total, replyId = null) {
+    const { monster, dc, type, blood } = current.attempt;
+    const rewards = total === null ? { outcome: "closed", loot: [] }
+      : harvestRewards(monster, { total, dc, type, bloodOverride: blood });
+    const result = { total, dc, ...rewards };
+    const next = { attempt: { ...current.attempt, status: "resolved", result, replyId } };
+    await this.harvestRecords.patch(token.uuid, next);
+    return this.#grantHarvest(token, next);
+  }
+
+  async #grantHarvest(token, current) {
+    const { result, monster, harvester, receipt } = current.attempt;
+    const materials = result.loot.length ? await this.getHarvestMaterials() : [];
+    const icons = materials.length ? await this.getHarvestIcons() : null;
+    const rows = result.loot.map((reward, index) => {
+      const itemData = harvestItem(reward, materials, monster, icons);
+      return { rowId: `harvest:${receipt}:${index}`, name: itemData.name, img: itemData.img, quantity: 1, itemData,
+        sourceType: itemData.flags[MODULE_ID].materialId ? "material" : "manual",
+        sourceId: itemData.flags[MODULE_ID].materialId ?? "", typeLabel: "Материал" };
+    });
+    this.assertHarvestAuthority();
+    await this.storageService.writeCorpseHarvest(token, receipt, rows);
+    await this.harvestRecords.patch(token.uuid, { attempt: { ...current.attempt, status: "complete" } });
+    try {
+      await this.notifyHarvest({ token, monster, harvester, result, attempt: current.attempt, rows });
+    } catch (error) {
+      this.logger?.warn?.(`${MODULE_ID} | Harvest notification failed.`, error);
+    }
+    return result;
+  }
+
   async readJournal(payload = {}, { sender } = {}) {
     const tokenUuid = clean(payload.tokenUuid);
     const path = storagePath(payload.path);
@@ -1198,13 +1361,16 @@ export class StorageCommandService {
     return this.#enqueue([storageQueueKey(tokenUuid)], async () => {
       const access = await this.#resolveAccess(payload, sender);
       let targetActor = access.character;
-      if (sender?.isGM === true) {
+      if (sender?.isGM === true || clean(payload.groupActorId)) {
         const groupActorId = clean(payload.groupActorId);
         targetActor = groupActorId
           ? await this.inventoryService.getInventoryActor({ create: false, groupActorId })
           : null;
         if (targetActor?.type !== "group" || clean(targetActor.id) !== groupActorId) {
           throw new Error("Не удалось определить активную группу.");
+        }
+        if (sender?.isGM !== true && targetActor.testUserPermission?.(sender, "OWNER") !== true) {
+          throw Object.assign(new Error("Недостаточно прав владельца на инвентарь группы."), { code: "unauthorized" });
         }
       }
       else if (targetActor?.type !== "character") {
@@ -1234,7 +1400,6 @@ export class StorageCommandService {
 
   async recordJournalDrop(payload = {}, { sender } = {}) {
     requireMutationId(payload.mutationId);
-    if (sender?.isGM !== true) throw new Error("Переносить запись в группу может только мастер.");
     const sourceUuid = clean(payload.sourceUuid);
     const documentName = clean(payload.documentName);
     const groupActorId = clean(payload.groupActorId);
@@ -1244,10 +1409,17 @@ export class StorageCommandService {
       if (targetActor?.type !== "group" || clean(targetActor.id) !== groupActorId) {
         throw new Error("Не удалось определить группу назначения.");
       }
+      if (sender?.isGM !== true && targetActor.testUserPermission?.(sender, "OWNER") !== true) {
+        throw Object.assign(new Error("Недостаточно прав владельца на инвентарь группы."), { code: "unauthorized" });
+      }
       const journal = await this.resolveDocument(sourceUuid);
       if (journal?.documentName !== documentName
         || !["JournalEntry", "JournalEntryPage"].includes(documentName)) {
         throw new Error("Запись журнала недоступна.");
+      }
+      if (sender?.isGM !== true && (journal.testUserPermission?.(sender, "OBSERVER")
+        ?? journal.parent?.testUserPermission?.(sender, "OBSERVER")) !== true) {
+        throw Object.assign(new Error("Нет прав на чтение исходной записи журнала."), { code: "unauthorized" });
       }
       return this.#storeJournalRecord(targetActor, {
         rowKind: "journal",
@@ -1406,18 +1578,13 @@ export class StorageCommandService {
         const refresh = await this.#refreshSource(access.storageToken, readStorageState(access.storageToken));
         return { changed: false, row: null, state, sourceDeleted: refresh.deleted === true };
       }
-      if (isStorageJournalRow(row)) {
-        throw new Error("Ссылку на журнал нельзя забрать из хранилища.");
-      }
-      const available = Math.max(1, Math.trunc(Number(
-        row.quantity ?? row.itemData?.system?.quantity ?? 1
-      )) || 1);
+      const available = isInventoryMaterialItemData(row.itemData) ? Number(row.quantity ?? readInventoryItemQuantity(row.itemData)) : Math.max(1, Math.trunc(Number(row.quantity ?? row.itemData?.system?.quantity ?? 1)) || 1);
       const quantity = coinReservation ? coinReservation.quantity : claimedForRecovery
         ? Number(plannedRow.quantity)
         : payload.quantity === null || payload.quantity === undefined
           ? available
           : Number(payload.quantity);
-      if (!Number.isSafeInteger(quantity) || quantity < 1 || (!claimedForRecovery && quantity > available)) {
+      if (!(isInventoryMaterialItemData(row.itemData) ? isValidItemQuantity(quantity) : Number.isSafeInteger(quantity) && quantity >= 1) || (!claimedForRecovery && quantity > available)) {
         throw new Error("Количество должно быть целым числом от 1 до доступного остатка.");
       }
       let partyActor = null;
@@ -1427,9 +1594,10 @@ export class StorageCommandService {
       }
       const transferRow = clone(row);
       transferRow.quantity = quantity;
+      if (isStorageJournalRow(row)) transferRow.itemData = buildJournalRecordItemData(row);
       transferRow.itemData ??= {};
       transferRow.itemData.system ??= {};
-      transferRow.itemData.system.quantity = quantity;
+      transferRow.itemData = withInventoryItemQuantity(transferRow.itemData, quantity);
       const preparedTransferRow = coinDenomination ? transferRow : await this.#prepareGroundRow(transferRow);
       const containerTransfer = isStorageContainerRow(preparedTransferRow);
       const containerFingerprint = containerBinding?.fingerprint ?? JSON.stringify({ request: containerIntent, grantId });
@@ -1696,14 +1864,12 @@ export class StorageCommandService {
         if (isStorageJournalRow(row)) continue;
         const quantity = destination === "party" && plannedById.has(rowId)
           ? Number(plannedById.get(rowId)?.quantity)
-          : Math.max(1, Math.trunc(Number(
-            row.quantity ?? row.itemData?.system?.quantity ?? 1
-          )) || 1);
+          : (isInventoryMaterialItemData(row.itemData) ? Number(row.quantity ?? readInventoryItemQuantity(row.itemData)) : Math.max(1, Math.trunc(Number(row.quantity ?? row.itemData?.system?.quantity ?? 1)) || 1));
         const transferRow = clone(row);
         transferRow.quantity = quantity;
         transferRow.itemData ??= {};
         transferRow.itemData.system ??= {};
-        transferRow.itemData.system.quantity = quantity;
+        transferRow.itemData = withInventoryItemQuantity(transferRow.itemData, quantity);
         const preparedTransferRow = await this.#prepareGroundRow(transferRow);
         preparedRows.push({ rowId, quantity, transferRow, preparedTransferRow });
       }
@@ -1856,7 +2022,7 @@ export class StorageCommandService {
       throw new Error("Неподдерживаемый источник предмета для хранилища.");
     }
     const quantity = Number(payload.quantity);
-    if (!Number.isSafeInteger(quantity) || quantity < 1) {
+    if (!isValidItemQuantity(quantity)) {
       throw new Error("Количество должно быть целым числом не меньше 1.");
     }
     if (payload.administrative !== undefined && typeof payload.administrative !== "boolean") {
@@ -1903,7 +2069,22 @@ export class StorageCommandService {
     return this.#runMutation(queueKeys, mutationKey, async () => {
       const access = await this.#resolveAccess(payload, sender);
       storageContainerTransferBinding(access.storageToken);
-      const source = await this.resolveDepositSource(sourceRef, {
+      const beforeTarget = readStorageStateAtPath(access.storageToken, path);
+      const currencyKey = `coin-transfer:${mutationKey}`;
+      const currencyBinding = beforeTarget.bulkClaimMutations.find(entry => entry.mutationKey === currencyKey);
+      const currencySourceToken = sourceRef.kind === "storage-token" ? tokenDocument(await this.resolveToken(sourceRef.tokenUuid)) : null;
+      const sourceCurrencyBinding = currencySourceToken && readStorageState(currencySourceToken).bulkClaimMutations.find(entry => entry.mutationKey === currencyKey);
+      const recoveryBinding = currencyBinding ?? sourceCurrencyBinding;
+      const currencyRequest = mutationRequestFingerprint(payload, sender);
+      const reservation = recoveryBinding ? JSON.parse(recoveryBinding.fingerprint) : null;
+      if (reservation && reservation.request !== currencyRequest) throw new Error("Coin deposit mutationId conflict.");
+      const source = reservation ? {
+        kind: "storage-token", mode: "move", coins: reservation.coins,
+        denomination: reservation.denomination, available: quantity,
+        storageToken: tokenDocument(await this.resolveToken(sourceRef.tokenUuid)),
+        consume() {}, restore() {},
+        canUserMove(user) { return user?.isGM === true || this.storageToken?.testUserPermission?.(user, "OWNER") === true || this.storageToken?.actor?.testUserPermission?.(user, "OWNER") === true; }
+      } : await this.resolveDepositSource(sourceRef, {
         fromUuid: this.resolveDocument,
         resolveToken: this.resolveToken,
         storageService: this.storageService,
@@ -1915,7 +2096,7 @@ export class StorageCommandService {
       if (source.kind === "coin-template") {
         throw new Error("Managed Item монет можно переносить только в физическую кучу монет на сцене.");
       }
-      if (quantity > Number(source.available)) {
+      if (!(isInventoryMaterialItemData(source.row?.itemData) ? isValidItemQuantity(quantity) : Number.isSafeInteger(quantity) && quantity >= 1) || quantity > Number(source.available)) {
         throw new Error(`Количество должно быть целым числом от 1 до ${source.available}.`);
       }
       if (source.mode === "move" && source.canUserMove?.(sender) !== true) {
@@ -1929,7 +2110,35 @@ export class StorageCommandService {
         storageContainerTransferBinding(sourceAccess.storageToken);
       }
 
-      const beforeTarget = readStorageStateAtPath(access.storageToken, path);
+      if (source.coins) {
+        if (currencyBinding?.status === "complete") return { changed: true, coins: reservation.coins, state: beforeTarget, sourceMode: "move" };
+        const coins = reservation?.coins ?? (source.denomination ? { [source.denomination]: quantity } : source.coins);
+        const fingerprint = recoveryBinding?.fingerprint ?? JSON.stringify({ request: currencyRequest, coins, denomination: source.denomination, quantity });
+        const beforeSource = readStorageState(source.storageToken);
+        let credited = false;
+        try {
+          await this.storageService.bindBulkClaimMutation(source.storageToken, currencyKey, fingerprint);
+          await this.storageService.depositCoins(access.storageToken, coins, { path, presentation: administrative ? "administrative" : "gameplay", mutationKey: currencyKey, fingerprint });
+          credited = true;
+          await this.storageService.claim(source.storageToken, {
+            kind: "coins", mutationId: mutationKey,
+            ...(source.denomination ? { denomination: source.denomination, quantity } : {})
+          });
+          await this.storageService.completeBulkClaimMutation(source.storageToken, currencyKey, fingerprint);
+          await this.storageService.completeBulkClaimMutation(access.storageToken, currencyKey, fingerprint, { path });
+        }
+        catch (error) {
+          const sourceState = readStorageState(source.storageToken);
+          const debited = sourceState.rowClaimMutations.some(entry => entry.mutationId === mutationKey)
+            || sourceState.bulkClaimMutations.some(entry => entry.mutationKey === `coin-debit:${mutationKey}`);
+          if (credited && !debited && !currencyBinding) await this.storageService.configure(access.storageToken, beforeTarget, { path });
+          if (!debited && !currencyBinding) await this.storageService.configure(source.storageToken, beforeSource);
+          throw error;
+        }
+        await this.#refreshSource(source.storageToken, readStorageState(source.storageToken));
+        await this.#refreshSource(access.storageToken, readStorageState(access.storageToken));
+        return { changed: true, coins, state: readStorageStateAtPath(access.storageToken, path), sourceMode: "move" };
+      }
       let deposited = null;
       let sourceReceipt = null;
       try {
@@ -1986,6 +2195,30 @@ export class StorageCommandService {
     const tokenUuid = clean(payload.tokenUuid);
     const actorUuid = clean(payload.actorUuid);
     const mutationId = requireMutationId(payload.mutationId);
+    const currencyToken = tokenDocument(await this.resolveToken(tokenUuid));
+    const currencyState = currencyToken ? readStorageState(currencyToken) : null;
+    const currencyFlag = currencyToken?.getFlag?.(MODULE_ID, "groundPile") ?? currencyToken?.flags?.[MODULE_ID]?.groundPile;
+    if (currencyFlag?.enabled === true && currencyFlag?.coinPile === true
+      && currencyState?.state !== "unopened"
+      && [...currencyState.manualRows, ...currencyState.generatedRows].every(row => currencyState.claimedRowIds.includes(row.rowId))) {
+      await this.#resolveCharacterTarget({ actorUuid }, sender);
+      if (sender?.isGM !== true && currencyToken.testUserPermission?.(sender, "OWNER") !== true
+        && currencyToken.actor?.testUserPermission?.(sender, "OWNER") !== true) throw new Error("У вас нет прав владельца на перемещение этого хранилища.");
+      const coins = { pp: 0, gp: 0, sp: 0, cp: 0 };
+      const pending = pendingStorageCoinTransfer(currencyState);
+      const pendingRequest = pending ? JSON.parse(JSON.parse(pending.fingerprint).request).request : null;
+      const pendingDenomination = storageCoinRowDenomination(pendingRequest?.rowId);
+      const denominations = Object.keys(coins).sort((a, b) => Number(b === pendingDenomination) - Number(a === pendingDenomination));
+      for (const denomination of denominations) {
+        const result = await this.claimRow({
+          tokenUuid, characterTokenUuid: payload.characterTokenUuid, rowId: `__coins:${denomination}`,
+          quantity: null, destination: "character", target: { actorUuid }, ingressPlan: null,
+          mutationId: `${mutationId}:${denomination}`
+        }, { sender });
+        coins[denomination] = result.coins?.[denomination] ?? (result.changed ? result.quantity ?? 0 : 0);
+      }
+      return { changed: Object.values(coins).some(amount => amount > 0), coins, actorUuid, itemUuid: "" };
+    }
     const mutationKey = storageMutationId({
       tokenUuid,
       kind: "token-character",
@@ -2081,7 +2314,7 @@ export class StorageCommandService {
         throw new Error("Managed Item монет нельзя выгружать как обычную строку наземной кучи.");
       }
       const quantity = Number(payload.quantity);
-      if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > Number(source.available)) {
+      if (!(isInventoryMaterialItemData(source.row?.itemData) ? isValidItemQuantity(quantity) : Number.isSafeInteger(quantity) && quantity >= 1) || quantity > Number(source.available)) {
         throw new Error(`Количество должно быть целым числом от 1 до ${source.available}.`);
       }
       if (source.mode === "move" && source.canUserMove?.(sender) !== true) {
@@ -2107,7 +2340,7 @@ export class StorageCommandService {
         groundRow.quantity = quantity;
         groundRow.itemData ??= {};
         groundRow.itemData.system ??= {};
-        groundRow.itemData.system.quantity = quantity;
+        groundRow.itemData = withInventoryItemQuantity(groundRow.itemData, quantity);
       }
       const preparedGroundRow = await this.#prepareGroundRow(groundRow, {
         sourceItem: source.item,

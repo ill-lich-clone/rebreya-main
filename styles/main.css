@@ -1,3 +1,71 @@
+@import url("./combat-turn-title.css?v=1.5.83");
+@import url("./spell-storing-ring.css?v=1.6.53");
+@import url("./curse-eater.css?v=1.6.53");
+@import url("./alchemy-crafting.css?v=1.6.54");
+@import url("./inventory-workspace.css?v=1.6.54");
+@import url("./gm-workspace.css?v=1.6.54");
+@import url("./personal-actions.css?v=1.6.54");
+
+.rm-sand-placement {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  pointer-events: none;
+}
+
+.rm-sand-placement-bar {
+  position: absolute;
+  top: 3rem;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.25rem 0.4rem 0.25rem 0.8rem;
+  border: 1px solid #a98b52;
+  border-radius: 6px;
+  background: #292116;
+  color: #fff1cf;
+  box-shadow: 0 2px 12px #000a;
+  pointer-events: auto;
+}
+
+.rm-sand-placement-bar > button {
+  min-width: 1.65rem;
+  height: 1.65rem;
+  color: inherit;
+}
+
+.rm-sand-placement > .rm-sand-cell {
+  position: absolute;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  pointer-events: auto;
+  background: transparent;
+}
+
+.rm-sand-cell::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 2px solid #ffd580;
+  border-radius: 5px;
+  background: #de9b2c28;
+  box-shadow: 0 0 0 1px #362509bb;
+}
+
+.rm-sand-cell.rm-sand-under-token::after {
+  border-style: dashed;
+}
+
+.rm-sand-cell:is(:hover, :focus-visible)::after {
+  background: #efb44558;
+  border-color: #fff1bc;
+}
+
 :root {
   --rm-color-ink: #0f1116;
   --rm-color-ink-rgb: 15 17 22;
@@ -337,15 +405,18 @@
   pointer-events: none;
 }
 
+.dnd5e2.sheet.actor.npc:not(.sidebar-collapsed):has(.rm-hero-doll-tab.active) .main-content,
 .dnd5e2.sheet.actor.character:not(.sidebar-collapsed):has(.rm-hero-doll-tab.active) .main-content {
   grid-template-columns: 0 1fr;
   padding-left: 0;
 }
 
+.dnd5e2.sheet.actor.npc:not(.sidebar-collapsed):has(.rm-hero-doll-tab.active) .main-content > .sidebar,
 .dnd5e2.sheet.actor.character:not(.sidebar-collapsed):has(.rm-hero-doll-tab.active) .main-content > .sidebar {
   margin-left: calc(var(--dnd5e-sheet-sidebar-width) * -1);
 }
 
+.dnd5e2.sheet.actor.npc:has(.rm-hero-doll-tab.active) .sidebar-collapser,
 .dnd5e2.sheet.actor.character:has(.rm-hero-doll-tab.active) .sidebar-collapser {
   visibility: hidden;
 }
@@ -505,7 +576,40 @@
 .dnd5e2.sheet.actor .tab[data-tab="inventory"] .containers .rm-potion-tracker__button:hover .rm-potion-tracker__art,
 .dnd5e2.sheet.actor .tab[data-tab="inventory"] .containers .rm-potion-tracker__button:focus-visible .rm-potion-tracker__art {
   filter: drop-shadow(0 0 6px rgb(255 255 255 / 0.72));
-  transform: scale(1.06);
+  transform: scale(1.35);
+}
+
+.dnd5e2.sheet.actor .tab[data-tab="inventory"] .containers .rm-potion-tracker:hover,
+.dnd5e2.sheet.actor .tab[data-tab="inventory"] .containers .rm-potion-tracker:focus-within {
+  z-index: 5;
+}
+
+.rm-potion-popover {
+  box-sizing: border-box;
+  width: min(350px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border: 1px solid var(--rm-border-strong);
+  border-radius: 8px;
+  color: var(--rm-text);
+  background: var(--rm-surface-1);
+  box-shadow: var(--rm-shadow-panel);
+  font: 13px/1.4 var(--font-body, sans-serif);
+  overflow-wrap: anywhere;
+}
+
+.rm-potion-popover__heading,
+.rm-potion-popover__name,
+.rm-potion-popover__detail {
+  display: block;
+}
+
+.rm-potion-popover__heading { color: var(--rm-accent-strong); }
+.rm-potion-popover__row { padding: 7px 0; border-top: 1px solid var(--rm-border-subtle); }
+.rm-potion-popover__detail, .rm-potion-popover__note { color: var(--rm-text-secondary); }
+.rm-potion-popover__note, .rm-potion-popover__description, .rm-potion-popover__empty { margin: 5px 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dnd5e2.sheet.actor .tab[data-tab="inventory"] .containers .rm-potion-tracker__art { transition: none; }
 }
 
 .rm-potion-tracker-dialog__fields {
@@ -2505,11 +2609,29 @@ summary:focus-visible {
   margin: 0;
 }
 
-.dnd5e2.application.roll-configuration .dialog-buttons > button[data-action="heroic-advantage"],
-.dnd5e2.application.roll-configuration .dialog-buttons > button[data-action="heroic-disadvantage"],
-.dnd5e.application.roll-configuration .dialog-buttons > button[data-action="heroic-advantage"],
-.dnd5e.application.roll-configuration .dialog-buttons > button[data-action="heroic-disadvantage"] {
-  flex: 1 1 calc((100% - 6px) / 2);
+:is(.dnd5e2, .dnd5e).application.roll-configuration .dialog-buttons:has(> button[data-action="heroic-advantage"]) {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+:is(.dnd5e2, .dnd5e).application.roll-configuration .dialog-buttons:has(> button[data-action="heroic-advantage"]) > button {
+  grid-column: span 2;
+  grid-row: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:is(.dnd5e2, .dnd5e).application.roll-configuration .dialog-buttons:has(> button[data-action="heroic-advantage"]) > button:is([data-action="heroic-advantage"], [data-action="heroic-disadvantage"]) {
+  grid-column: span 3;
+  grid-row: 2;
+}
+
+.compendium-sidebar .compendium img.compendium-banner[src="modules/rebreya-main/assets/icon-badges/magic-items.png"],
+.compendium-directory .header-banner img[src="modules/rebreya-main/assets/icon-badges/magic-items.png"] {
+  object-fit: contain;
+  object-position: right;
+  padding: 6px;
+  background: linear-gradient(95deg, #192b36, #2c203b);
 }
 
 .rm-weapon-lich-values-grid {
@@ -4587,6 +4709,21 @@ summary:focus-visible {
   gap: 14px;
 }
 
+.rebreya-trader-dialog .rm-decaying-damage-dialog select,
+.rebreya-trader-dialog .rm-decaying-damage-dialog option,
+.rebreya-trader-dialog .rm-decaying-damage-dialog optgroup {
+  color: var(--rm-text-primary);
+  background-color: var(--rm-color-ink);
+  -webkit-text-fill-color: var(--rm-text-primary);
+  color-scheme: dark;
+}
+
+.rebreya-trader-dialog .rm-decaying-damage-dialog option:checked {
+  color: var(--rm-color-ink);
+  background-color: var(--rm-color-gold);
+  -webkit-text-fill-color: var(--rm-color-ink);
+}
+
 .rm-downtime-text-dialog textarea {
   width: 100%;
   min-height: 120px;
@@ -5585,6 +5722,12 @@ summary:focus-visible {
   font-weight: 600;
 }
 
+.rm-inventory-folder-view-toggle {
+  margin-inline-start: auto;
+  width: auto;
+  white-space: nowrap;
+}
+
 .rebreya-inventory-app .rm-inventory-book__tabs {
   position: absolute;
   z-index: -1;
@@ -6198,7 +6341,7 @@ summary:focus-visible {
 
 .rm-inventory-folder-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 32px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   min-height: 34px;
@@ -6218,8 +6361,13 @@ summary:focus-visible {
   padding-inline-start: var(--rm-inventory-tree-indent);
 }
 
+.rm-inventory-folder-row__actions {
+  display: flex;
+  gap: 4px;
+}
+
 .rm-inventory-folder-row__toggle,
-.rm-inventory-folder-row__menu {
+.rm-inventory-folder-row__actions .rm-icon-button {
   width: 26px;
   height: 26px;
   min-height: 26px;
@@ -9621,6 +9769,61 @@ summary:focus-visible {
   font-size: 18px;
 }
 
+.rm-reaction-chat {
+  --rm-reaction-accent: var(--rm-color-gold);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--rm-border-strong);
+  border-left: 3px solid var(--rm-reaction-accent);
+  border-radius: 6px;
+  background: linear-gradient(120deg, var(--rm-surface-2), var(--rm-surface-1));
+  color: var(--rm-text-primary);
+}
+
+.rm-reaction-chat--declined {
+  --rm-reaction-accent: var(--rm-text-secondary);
+  border-color: var(--rm-border-default);
+  border-left-color: var(--rm-reaction-accent);
+}
+
+.rm-reaction-chat .rm-reaction-chat__icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 34px;
+  height: 34px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  color: var(--rm-reaction-accent);
+  font-size: 16px;
+}
+
+.rm-reaction-chat__body {
+  min-width: 0;
+}
+
+.rm-reaction-chat .rm-reaction-chat__label {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--rm-reaction-accent);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.rm-reaction-chat .rm-reaction-chat__text {
+  margin: 0;
+  color: var(--rm-text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .rm-chat-loot {
   display: grid;
   gap: 10px;
@@ -9907,6 +10110,8 @@ summary:focus-visible {
   display: none;
   gap: 12px;
   container-type: inline-size;
+  min-width: 0;
+  overflow-x: auto;
 }
 
 .tab.rm-hero-doll-tab.active {
@@ -9935,13 +10140,11 @@ summary:focus-visible {
 }
 
 .rm-modification-tab__copy h2,
-.rm-modification-tab__copy p,
-.rm-modification-tab__empty p {
+.rm-modification-tab__copy p {
   margin: 0;
 }
 
-.rm-modification-tab__copy p,
-.rm-modification-tab__empty p {
+.rm-modification-tab__copy p {
   margin-top: 4px;
   color: var(--rm-muted);
   font-size: 12px;
@@ -9969,61 +10172,225 @@ summary:focus-visible {
   font-size: 20px;
 }
 
-.rm-modification-tab__empty {
+.application.rm-implant-dialog {
+  max-width: calc(100dvw - 24px);
+  max-height: calc(100dvh - 24px);
+  color: var(--rm-text);
+}
+
+.application.rm-implant-dialog::backdrop {
+  background: rgb(8 7 10 / 0.46);
+}
+
+.rm-implant-dialog .window-content {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.rm-implant-dialog .dialog-form {
   display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
   gap: 12px;
-  align-items: center;
-  padding: 18px;
 }
 
-.rm-modification-tab__empty > i {
-  color: var(--rm-accent);
-  font-size: 24px;
-}
-
-.rm-implant-dialog .rm-implant-dialog__item .item-row {
+.rm-implant-dialog .dialog-content {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 10px;
-  align-items: center;
+  grid-template-rows: auto minmax(0, 1fr);
+  flex: 1;
+  gap: 12px;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.rm-implant-dialog__install {
+.rm-implant-dialog .form-footer {
+  flex: none;
+  margin: 0;
+}
+
+.rm-implant-dialog__budget {
   display: grid;
-  grid-template-columns: auto 36px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--rm-border-default);
+  border-radius: 10px;
+  background: var(--rm-surface-subtle);
+}
+
+.rm-implant-dialog__budget-copy {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
   gap: 8px;
-  align-items: center;
-  min-width: 0;
-}
-
-.rm-implant-dialog__install .item-name {
-  display: grid;
-  min-width: 0;
-}
-
-.rm-implant-dialog__install small {
   color: var(--rm-muted);
 }
 
-.rm-implant-dialog__points,
-.rm-implant-dialog__union,
-.rm-implant-dialog__tool {
-  display: inline-flex;
-  gap: 6px;
+.rm-implant-dialog__budget strong {
+  color: var(--rm-accent-strong);
+  font-size: 1.2rem;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.rm-implant-dialog__budget progress {
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  height: 9px;
+}
+
+.rm-implant-dialog__budget progress::-webkit-progress-bar {
+  border: 1px solid var(--rm-border-default);
+  border-radius: 5px;
+  background: var(--rm-surface-subtle);
+}
+
+.rm-implant-dialog__budget progress::-webkit-progress-value {
+  border-radius: 5px;
+  background: var(--rm-accent-strong);
+}
+
+.rm-implant-dialog__budget small {
+  color: var(--rm-muted);
+}
+
+.rm-implant-dialog__budget .is-over-budget {
+  color: var(--rm-danger, #ef9a88);
+}
+
+.rm-implant-dialog__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 4px 0 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.rm-implant-dialog__item {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--rm-border-default);
+  border-radius: 8px;
+  background: var(--rm-surface-subtle);
+}
+
+.rm-implant-dialog__item:has(input[name="installed"]:checked) {
+  border-color: var(--rm-accent-strong);
+}
+
+.rm-implant-dialog__choice {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 36px minmax(0, 1fr) auto auto;
+  gap: 10px;
   align-items: center;
+  cursor: pointer;
 }
 
-.rm-implant-dialog__points input {
-  width: 54px;
+.rm-implant-dialog__choice:has(:disabled) {
+  cursor: default;
 }
 
-.rm-implant-dialog__tool {
+.rm-implant-dialog__choice img {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--rm-border-default);
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+.rm-implant-dialog__choice input[type="checkbox"] {
+  margin: 0;
+}
+
+.rm-implant-dialog__name {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rm-implant-dialog__name small,
+.rm-implant-dialog__status {
+  color: var(--rm-muted);
+}
+
+.rm-implant-dialog__price {
+  border-radius: 6px;
+  padding: 4px 6px;
+  background: var(--rm-surface-subtle);
+  color: var(--rm-accent-strong);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rm-implant-dialog__status {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.rm-implant-dialog__settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  align-items: end;
+  gap: 8px;
+}
+
+.rm-implant-dialog__settings[hidden] {
+  display: none;
+}
+
+.rm-implant-dialog__settings label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rm-implant-dialog__settings .rm-implant-dialog__union {
+  display: flex;
+  align-items: center;
+  align-self: center;
+}
+
+.rm-implant-dialog__settings .rm-implant-dialog__tool {
   grid-column: 1 / -1;
-  justify-content: flex-end;
 }
 
-.rm-implant-dialog__tool select {
-  min-width: min(260px, 100%);
+.rm-implant-dialog__details {
+  min-width: 0;
+  color: var(--rm-muted);
+  overflow-wrap: anywhere;
+}
+
+.rm-implant-dialog__details summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.rm-implant-dialog__details p {
+  margin: 6px 0 0;
+  white-space: pre-line;
+}
+
+@media (max-width: 420px) {
+  .rm-implant-dialog__choice {
+    grid-template-columns: 32px minmax(0, 1fr) auto auto;
+    gap: 6px;
+  }
+
+  .rm-implant-dialog__choice img {
+    width: 32px;
+    height: 32px;
+  }
 }
 
 @container (max-width: 700px) {
@@ -10034,36 +10401,14 @@ summary:focus-visible {
   .rm-modification-tab__points {
     justify-items: start;
   }
-
-  .rm-implant-dialog .rm-implant-dialog__item .item-row {
-    grid-template-columns: 1fr;
-    align-items: start;
-  }
-
-  .rm-implant-dialog__tool {
-    justify-content: stretch;
-    align-items: stretch;
-    flex-direction: column;
-  }
 }
 
 .rm-hero-doll-tab__layout {
   display: grid;
-  grid-template-columns: minmax(400px, 460px) minmax(0, 1fr);
+  grid-template-columns: minmax(420px, 460px) minmax(220px, 1fr);
+  min-width: 654px;
   gap: 14px;
   align-items: start;
-}
-
-@container (max-width: 1320px) {
-  .rm-hero-doll-tab__layout {
-    grid-template-columns: minmax(400px, 460px) minmax(0, 1fr);
-  }
-}
-
-@container (max-width: 780px) {
-  .rm-hero-doll-tab__layout {
-    grid-template-columns: 1fr;
-  }
 }
 
 .rm-hero-doll-board,
@@ -10247,6 +10592,31 @@ summary:focus-visible {
 .rm-hero-doll-slot__surface.is-occupied {
   border-style: solid;
   background: rgba(255, 255, 255, 0.08);
+}
+
+.rm-hero-doll-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 8px 14px;
+}
+
+.rm-hero-doll-presets select {
+  flex: 1 1 140px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.rm-hero-doll-presets__modified {
+  color: var(--rm-text-muted);
+  font-size: 11px;
+  font-style: italic;
+}
+
+.rm-hero-doll-slot__image--ghost {
+  opacity: 0.35;
+  filter: grayscale(1);
 }
 
 .rm-hero-doll-slot__surface.is-dragover {
@@ -14101,3 +14471,383 @@ summary:focus-visible {
   .rm-scene-activity__footer { flex-direction: column; align-items: stretch; }
   .rm-scene-activity__footer [role="status"] { max-width: none; }
 }
+
+/* Firearm blueprint controls in the existing Mods tab. */
+.rm-item-upgrades-tab [data-weapon-mod-view][hidden],.rm-item-upgrades-tab [data-weapon-mod-tabs][hidden]{display:none!important}
+.rm-item-upgrades-tab .rm-mod-subtabs{display:flex;gap:6px;margin:0 0 12px;padding:0 0 8px;border-bottom:1px solid var(--color-border-light-primary,#4b626b)}
+.rm-item-upgrades-tab .rm-mod-subtabs button{flex:1;height:32px;min-width:0;padding:4px 8px;font:inherit;font-size:12px;text-transform:none;letter-spacing:normal;border:1px solid transparent;border-radius:4px;background:transparent}
+.rm-item-upgrades-tab .rm-mod-subtabs button[aria-selected=true]{border-color:var(--color-border-highlight,#b79d69);background:#809dac18}
+.rm-wm{margin:0 0 12px;color:var(--color-text-primary,#dce8ec);min-width:0}
+.rm-wm button{font-family:inherit;font-size:12px;text-transform:none;letter-spacing:normal;line-height:1.2}
+.rm-wm fieldset.rm-wm__diagram{display:block;position:relative;box-sizing:border-box;min-width:0;width:100%;aspect-ratio:5/3;margin:12px 0 0;padding:0;overflow:visible;border:1px solid #467d8c;border-radius:8px;background:linear-gradient(#3b728c20 1px,transparent 1px),linear-gradient(90deg,#3b728c20 1px,transparent 1px),#102c3a;background-size:24px 24px}
+.rm-wm__diagram>legend{position:absolute;z-index:3;top:0;left:14px;transform:translateY(-50%);margin:0;padding:0 7px;width:auto;border:0;background:#102c3a;color:#dce8ec;font-family:inherit;font-size:12px;font-weight:600;line-height:1.3;text-transform:none;letter-spacing:normal}
+.rm-wm__arrows,.rm-wm__art,.rm-wm__connections{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.rm-wm__arrows line{stroke:#80c2d3;stroke-width:1.5;stroke-dasharray:5 4;opacity:.7;vector-effect:non-scaling-stroke}
+.rm-wm__connections path,.rm-wm__connections rect{fill:none;stroke:#d8b679;stroke-width:2;stroke-linejoin:round;vector-effect:non-scaling-stroke}.rm-wm__lock rect{fill:#102c3a}
+.rm-wm .rm-wm__mount{position:absolute;box-sizing:border-box;transform:translate(-50%,-50%);width:18.7%;min-width:0;max-width:none;min-height:0;max-height:none;height:auto;aspect-ratio:1;display:grid;place-items:center;padding:0;overflow:visible;border:1px solid #659dad;border-radius:5px;background:#102632ed;color:#e2f5fa;line-height:1.2;white-space:normal;font-size:11px;box-shadow:none}
+.rm-wm .rm-wm__mount>img{position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;object-fit:cover;aspect-ratio:1;border:0;border-radius:inherit}
+.rm-anchored-tooltip.rm-wm-tooltip{background:transparent;padding:0;border:0;border-radius:0;box-shadow:none;color:#e2f5fa;font-size:12px;text-shadow:0 1px 3px #000,0 0 2px #000}
+.rm-wm__mount.is-filled{border-color:#bb9e67}.rm-wm button:focus-visible{outline:2px solid #eec16b;outline-offset:2px}.rm-wm__empty{font-size:11px}
+.rm-wm .rm-wm__mount.is-compatible{border-color:#96efba;outline:2px solid #96efba;outline-offset:2px;background:#174b3bed}
+.rm-wm__extra-grid{display:flex;flex-wrap:wrap;gap:8px;width:100%;margin:12px auto 0}
+.rm-wm .rm-wm__extra-grid .rm-wm__mount{position:relative;transform:none;width:100%;flex:1 1 calc((100% - 16px)/3)}
+.rm-wm__extra-linked{position:absolute;z-index:1;bottom:0;left:0;right:0;background:#102632dc;color:#e2f5fa;font-size:10px}
+.rm-wm__activation{margin:7px 0 10px!important;font-size:11px;line-height:1.4;opacity:.8}
+.rm-wm__modern{padding:6px 0;border-bottom:1px solid var(--color-border-light-primary,#4b626b)}.rm-wm__modern header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}.rm-wm__modern header strong{font-size:12px}.rm-wm__modern header button{width:auto;height:auto;padding:7px 9px}.rm-wm__parts{display:flex;flex-wrap:wrap;gap:6px;font-size:12px}.rm-wm .rm-wm__part{width:auto;white-space:normal;height:auto;padding:4px 8px;font-size:12px}
+.rm-wm__catalog[hidden]{display:none}.rm-wm__catalog{padding:10px;margin-top:10px;border:1px solid var(--color-border-light-primary,#537c8b);border-radius:6px}.rm-wm__catalog header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}.rm-wm__catalog header button{width:28px;height:28px}.rm-wm__catalog-rows{max-height:320px;overflow-y:auto;display:grid;gap:5px}.rm-wm__catalog-rows [role=list]{display:grid;gap:4px}.rm-wm__catalog-rows h4{margin:3px 0;font-family:inherit;font-size:12px;font-weight:600}.rm-wm__catalog-rows p{margin:4px 0;font-size:12px}
+.rm-wm .rm-wm__choice{display:grid;grid-template-columns:minmax(0,1fr) auto 28px;gap:8px;text-align:left;min-height:42px;white-space:normal;padding:4px 5px;align-items:center;width:100%;border:1px solid #6f899529;border-radius:4px}
+.rm-wm .rm-wm__reference{display:flex;gap:8px;align-items:center;min-width:0;margin:0;padding:0;background:none;border:0;color:inherit;line-height:1.25}.rm-wm__reference img{width:32px;height:32px;object-fit:cover;border:0;border-radius:3px;flex-shrink:0}.rm-wm__reference span{min-width:0;font-size:12px;overflow-wrap:anywhere}.rm-wm__reference.content-link span{text-decoration:underline;text-underline-offset:2px}
+.rm-wm__choice small{font-size:11px;opacity:.8}.rm-wm__choice button{width:28px;height:28px;padding:2px}.rm-wm__choice button:disabled{opacity:.4;cursor:default}.rm-wm__choice.is-missing{opacity:.65}.rm-wm__choice.is-missing img{filter:grayscale(1)}
+.rm-wm__diagnostics,.rm-wm__status{font-size:12px;color:var(--color-text-warning,#d8af66)}.rm-wm[aria-busy=true] .rm-wm__catalog{opacity:.65;pointer-events:none}
+.rm-wm__catalog.rm-context-menu{position:relative;inset:auto;width:300px;max-width:calc(100vw - 32px);margin:0}
+
+/* Physical ammunition editor: all interactions edit a local draft. */
+.rebreya-firearm-chat-notes{margin:8px 0;align-items:flex-start;}
+.rebreya-firearm-chat-notes .rm-reaction-chat__text>span{display:block;white-space:pre-line;}
+.rebreya-firearm-chat-notes[hidden],.rebreya-firearm-chat-notes [hidden]{display:none!important;}
+.rebreya-firearm-chat-notes .rm-firearm-reload,.rebreya-firearm-chat-notes .rm-firearm-cancel-misfire{width:100%;height:auto;min-height:28px;margin-top:8px;padding:4px 8px;border:1px solid var(--rm-border-strong);border-radius:4px;background:var(--rm-surface-2);color:var(--rm-text-primary);font-size:12px;line-height:1.4;}
+.rebreya-firearm-chat-notes .rm-reaction-chat__icon{position:relative;}
+.rebreya-firearm-chat-notes .rm-firearm-reload-icon{position:absolute;right:-5px;bottom:-5px;display:grid;place-items:center;width:18px;height:18px;border:1px solid var(--rm-reaction-accent);border-radius:50%;background:var(--rm-surface-1);font-size:9px;}
+/* Compact ammunition editor: all rules remain window-scoped. */
+.rm-ammunition-magazine{--ammo-border:#77614b;--ammo-ink:#e5ded3;background:#191b1d url('../assets/ammunition/editor-texture.png') center/640px;border:1px solid #655744;max-width:calc(100vw - 16px);}
+.rm-ammunition-magazine .window-header{background:#1115;border-bottom:1px solid var(--ammo-border);color:var(--ammo-ink);}
+.rm-ammunition-magazine .window-title{font-family:inherit;font-size:17px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;}
+.rm-ammunition-magazine .window-content{padding:12px;background:transparent;overflow:auto;container-type:inline-size;}
+.rm-ammunition-magazine .rm-ammo-body{color:var(--ammo-ink);font-size:13px;line-height:1.35;}
+.rm-ammunition-magazine fieldset{border:0;padding:0;margin:0;min-width:0;}
+.rm-ammunition-magazine :where(.window-content) button,.rm-ammunition-magazine select,.rm-ammunition-magazine input{font-family:inherit;font-size:12px;color:var(--ammo-ink);border:1px solid #806c57;border-radius:4px;background:#18191cc9;box-shadow:none;height:30px;min-height:0;padding:3px 7px;line-height:1.25;}
+.rm-ammunition-magazine button:disabled{opacity:.4;cursor:default;}
+.rm-ammunition-magazine button:hover:not(:disabled){background:#9d806c22;border-color:#d2b08a;}
+.rm-ammunition-magazine button:focus-visible,.rm-ammunition-magazine select:focus-visible,.rm-ammunition-magazine input:focus-visible{outline:2px solid #8cc9e3;outline-offset:2px;}
+.rm-ammunition-magazine .rm-ammo-workbench{display:grid;grid-template-columns:minmax(150px,.8fr) minmax(0,1.2fr);gap:14px;}
+.rm-ammunition-magazine .rm-ammo-magazine{min-width:0;border-right:1px solid #77614b66;padding-right:12px;text-align:center;}
+.rm-ammunition-magazine .rm-ammo-stage{display:block;height:245px;position:relative;overflow:auto;}
+.rm-ammunition-magazine .rm-ammo-marker{cursor:pointer;outline:none;}
+.rm-ammunition-magazine .rm-ammo-marker circle{vector-effect:non-scaling-stroke;fill:#15181bf5;stroke:var(--ammo-tone,#bda582);stroke-width:1.4;}
+.rm-ammunition-magazine .rm-ammo-marker text{fill:#eee5d6;font-family:Arial,sans-serif;pointer-events:none;font-size:15px;}
+.rm-ammunition-magazine .rm-ammo-marker .rm-ammo-marker-icon{fill:var(--ammo-tone,#bda582);font-size:12px;paint-order:stroke;stroke:#111;stroke-width:2px;}
+.rm-ammunition-magazine .rm-ammo-marker .rm-ammo-partial{font-size:10px;paint-order:stroke;stroke:#111;stroke-width:3px;}
+.rm-ammunition-magazine .rm-ammo-marker.is-selected circle,.rm-ammunition-magazine .rm-ammo-marker:focus-visible circle,.rm-ammunition-magazine .rm-ammo-marker.is-drop-target circle{stroke:#9eeaff;stroke-width:2.5;fill:#17313e;}
+.rm-ammunition-magazine .rm-ammo-marker[aria-disabled=true]{opacity:.4;cursor:not-allowed;}
+.rm-ammunition-magazine .rm-ammo-next{fill:#e9c689;}
+.rm-ammunition-magazine .rm-ammo-selection{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:5px;font-size:12px;}
+.rm-ammunition-magazine .rm-ammo-selection strong{font-size:14px;font-variant-numeric:tabular-nums;}
+.rm-ammunition-magazine .rm-ammo-reorder{display:flex;flex-direction:column;gap:0;}
+.rm-ammunition-magazine .rm-ammo-reorder button{width:24px;height:18px;padding:0;border:0;background:transparent;}
+.rm-ammunition-magazine .rm-ammo-selected-name{display:block;margin-top:4px;font-size:11px;color:#bcb3a7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.rm-ammunition-magazine .rm-ammo-stock-list{min-width:0;}
+.rm-ammunition-magazine .rm-ammo-stock-scroll{max-height:204px;overflow:auto;}
+.rm-ammunition-magazine .rm-ammo-stock{display:grid;grid-template-columns:26px minmax(0,1fr) auto;gap:8px;align-items:center;width:100%;min-height:36px;height:auto;padding:5px 7px;border:1px solid transparent;border-bottom-color:#665b4e66;border-radius:0;text-align:left;background:#1112;cursor:pointer;white-space:normal;}
+.rm-ammunition-magazine .rm-ammo-stock img{width:26px;height:26px;object-fit:cover;border:0;border-radius:3px;}
+.rm-ammunition-magazine .rm-ammo-stock span{overflow-wrap:anywhere;}
+.rm-ammunition-magazine .rm-ammo-stock b{font-variant-numeric:tabular-nums;color:#e9d8bc;}
+.rm-ammunition-magazine .rm-ammo-stock.is-selected{border-color:var(--ammo-tone,#bda582);background:#7bb6c521;}
+.rm-ammunition-magazine .rm-ammo-details{margin-top:10px;max-height:120px;overflow:auto;}
+.rm-ammunition-magazine .rm-ammo-bonus{color:var(--ammo-tone,#d8c2a5);font-size:12px;margin:0 0 7px;}
+.rm-ammunition-magazine .rm-ammo-manual{font-size:11px;color:#c7bcae;margin:0 0 7px;white-space:pre-line;}
+.rm-ammunition-magazine .rm-ammo-fill{width:auto;font-size:12px;}
+.rm-ammunition-magazine .rm-ammo-empty-stock{font-size:12px;color:#bbb1a5;}
+.rm-ammunition-magazine footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding-top:10px;border-top:1px solid var(--ammo-border);flex-wrap:wrap;}
+.rm-ammunition-magazine .rm-ammo-presets,.rm-ammunition-magazine .rm-ammo-confirm-actions{display:flex;align-items:center;gap:6px;min-width:0;}
+.rm-ammunition-magazine .rm-ammo-presets{flex:1;}
+.rm-ammunition-magazine .rm-ammo-presets label{flex:0 1 auto;display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;}
+.rm-ammunition-magazine .rm-ammo-presets select{width:130px;min-width:60px;text-overflow:ellipsis;}
+.rm-ammunition-magazine .rm-ammo-presets button{width:auto;white-space:nowrap;}
+.rm-ammunition-magazine .rm-ammo-confirm-actions{margin-left:auto;}
+.rm-ammunition-magazine .rm-ammo-icon-button{width:32px;padding:5px;flex:none;}
+.rm-ammunition-magazine .rm-ammo-icon-button img{width:20px;height:20px;border:0;}
+.rm-ammunition-magazine .rm-ammo-confirm{width:auto;min-width:92px;white-space:normal;height:auto;min-height:30px;background:#69232e;border-color:#b1896b;font-weight:600;padding:5px 10px;}
+.rm-ammunition-magazine .rm-ammo-preset-editor{display:flex;gap:6px;align-items:center;margin-top:10px;}
+.rm-ammunition-magazine .rm-ammo-preset-editor input{flex:1;min-width:80px;}
+.rm-ammunition-magazine .rm-ammo-preset-editor button{width:auto;}
+.rm-ammunition-magazine .rm-ammo-modified{color:#eac487;}
+.rm-ammunition-magazine .rm-ammo-error{font-size:12px;padding:7px;margin:0 0 8px;background:#642b2b88;color:#ffc4b9;border-left:2px solid #d7796c;}
+.rm-ammunition-magazine .rm-ammo-legacy{display:flex;gap:8px;margin-top:10px;padding:8px;border-left:2px solid #b99b6b;background:#b99b6b0d;font-size:11px;}
+.rm-ammunition-magazine .rm-ammo-legacy strong,.rm-ammunition-magazine .rm-ammo-legacy span{display:block;}
+.rm-ammunition-magazine .rm-ammo-legacy label{display:flex;gap:8px;align-items:center;margin-top:6px;}
+.rm-ammunition-magazine .rm-ammo-legacy select{min-width:0;flex:1;}
+@container(max-width:470px){.rm-ammunition-magazine .rm-ammo-workbench{grid-template-columns:minmax(120px,.7fr) minmax(0,1fr);gap:8px;}.rm-ammunition-magazine .rm-ammo-stage{height:220px;}.rm-ammunition-magazine .rm-ammo-presets{flex-basis:100%;}.rm-ammunition-magazine .rm-ammo-presets label{flex:1;}.rm-ammunition-magazine .rm-ammo-presets select{flex:1;width:100%;}}
+@container(max-width:320px){.rm-ammunition-magazine .rm-ammo-workbench{grid-template-columns:1fr;}.rm-ammunition-magazine .rm-ammo-magazine{border-right:0;padding-right:0;}}
+@media(prefers-reduced-motion:reduce){.rm-ammunition-magazine .rm-ammo-band{transition:none;}}
+.rm-ammunition-magazine .rm-ammo-physical{display:block;width:100%;height:100%;min-width:0;min-height:0;overflow:visible;filter:drop-shadow(5px 9px 7px #0008);}
+.rm-ammunition-magazine .rm-ammo-cutaway{fill:#0d1115;stroke:#8b7862;stroke-width:.8;pointer-events:none;}
+.rm-ammunition-magazine .rm-ammo-mag-group{cursor:pointer;outline:none;}
+.rm-ammunition-magazine .rm-ammo-band{fill:#202936;fill-opacity:.1;stroke:#8d7961;stroke-opacity:.25;stroke-width:.7;transition:fill-opacity .15s;}
+.rm-ammunition-magazine .rm-ammo-mag-group.is-selected .rm-ammo-band,.rm-ammunition-magazine .rm-ammo-mag-group:focus .rm-ammo-band,.rm-ammunition-magazine .rm-ammo-mag-group.is-drop-target .rm-ammo-band{fill:var(--ammo-tone,#cfa875);fill-opacity:.22;stroke:#f0cf99;stroke-opacity:1;}
+.rm-ammunition-magazine .rm-ammo-round{pointer-events:none;}
+.rm-ammunition-magazine .rm-ammo-bore{fill:#101115;stroke:#665f53;stroke-width:7;}
+.rm-ammunition-magazine .rm-ammo-chamber{fill:#13171b;stroke:#706558;stroke-width:3;}
+.rm-ammunition-magazine .rm-ammo-visual-muzzle .rm-ammo-band,.rm-ammunition-magazine .rm-ammo-visual-shotgun-chambers .rm-ammo-band{stroke-width:1.3;}
+.rm-ammunition-magazine .rm-ammo-tube-frame{fill:#34383a;stroke:#92816c;stroke-width:2;}
+.rm-ammunition-magazine .rm-ammo-tube-inner{fill:#0d1115;stroke:#686354;stroke-width:1;}
+.rm-ammunition-magazine .rm-ammo-tip{fill:var(--ammo-tone,#d3a465);opacity:.7;pointer-events:none;}
+.rm-ammunition-magazine .rm-ammo-slot.is-empty{opacity:.13;filter:grayscale(1);}
+.rm-ammunition-magazine .rm-ammo-tone-unknown .rm-ammo-slot{filter:grayscale(1);opacity:.6;}
+.rm-ammunition-magazine .rm-ammo-tone-fire{--ammo-tone:#f1a15d;}.rm-ammunition-magazine .rm-ammo-tone-cold{--ammo-tone:#8cc9e3;}.rm-ammunition-magazine .rm-ammo-tone-unknown{--ammo-tone:#a6a4a4;}.rm-ammunition-magazine .rm-ammo-tone-lightning{--ammo-tone:#d9cc6d;}.rm-ammunition-magazine .rm-ammo-tone-acid{--ammo-tone:#a2d57e;}
+
+#players-active .rm-has-heroic-inspiration::before { display: none; }
+#players-active .rm-player-heroic-inspiration { flex: 0 0 12px; width: 12px; min-width: 12px; height: 12px; min-height: 12px; padding: 0; border: 1px solid var(--player-border); border-radius: 50%; background: var(--player-color); box-shadow: none; }
+#players-active .rm-player-heroic-inspiration:disabled { opacity: 1; }
+#players-active .rm-player-heroic-inspiration[aria-pressed="true"] { box-shadow: 0 0 5px 2px #ffd84d; }
+
+.rm-alchemy-crafting { max-width: calc(100vw - 16px); }
+.rm-alchemy-crafting .window-content { overflow: auto; max-height: calc(100vh - 70px); }
+.rm-alchemy-form { display: grid; gap: 8px; }
+.rm-alchemy-form h3, .rm-alchemy-form p, .rm-alchemy-form ul { margin: 0; }
+.rm-alchemy-toolbar, .rm-alchemy-footer { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.rm-alchemy-toolbar label { flex: 1 1 110px; min-width: 0; }
+.rm-alchemy-footer { justify-content: space-between; align-items: center; }
+.rm-alchemy-footer button { width: auto; }
+.rm-alchemy-meta { font-size: .88em; }
+.rm-alchemy-recipes { display: grid; gap: 3px; max-height: 168px; overflow: auto; }
+.rm-alchemy-recipes button { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 8px; align-items: center; text-align: left; min-height: 30px; padding: 2px 8px; }
+.rm-alchemy-recipes button[hidden] { display: none; }
+.rm-alchemy-recipes button[aria-pressed="true"] { outline: 1px solid var(--color-warm-2, #b28a58); outline-offset: -2px; }
+.rm-alchemy-recipes img { width: 24px; height: 24px; object-fit: contain; border: 0; }
+.rm-alchemy-recipes span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rm-alchemy-stock { display: grid; grid-template-columns: minmax(0, 1fr) 95px; gap: 8px; align-items: center; margin-top: 3px; }
+.rm-alchemy-form summary { cursor: pointer; }
+.rm-alchemy-form .rm-alchemy-error { color: var(--color-level-error, #cc4539); }
+.rm-alchemy-aspects { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .9em; }
+.rm-alchemy-extraction-action { width: auto; margin: 4px; }
+.rm-alchemy-extraction fieldset { max-height: 50vh; overflow: auto; }
+.rm-alchemy-extraction-row { display: grid; grid-template-columns: minmax(0, 1fr) 75px; gap: 6px; margin-bottom: 4px; align-items: center; }
+.rm-alchemy-extraction-row small { display: block; }
+
+/* Rebreya site sync control on the dnd5e character sheet */
+.rebreya-site-sync-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 2px 8px;
+  font-size: 12px;
+  border: 1px solid var(--rm-brass, #c9a24b);
+  border-radius: 6px;
+  background: rgba(201, 162, 75, 0.12);
+  color: inherit;
+  cursor: pointer;
+  width: fit-content;
+}
+.rebreya-site-sync-button:hover { background: rgba(201, 162, 75, 0.25); }
+.rebreya-site-sync-status > div { margin-bottom: 4px; }
+.rebreya-site-conflict table { table-layout: fixed; width: 100%; margin: 0.5rem 0; }
+.rebreya-site-conflict :is(th, td) { padding: 0.4rem; overflow-wrap: anywhere; text-align: center; }
+.rebreya-site-conflict th:first-child { width: 48%; text-align: left; }
+.rebreya-site-conflict summary { cursor: pointer; }
+.rebreya-site-conflict details { overflow-wrap: anywhere; }
+
+/* Rebreya catalogue-sync app (settings menu) */
+.rebreya-site-catalog-sync { padding: 8px; }
+.rebreya-site-catalog-sync .notes { font-size: 12px; color: var(--rm-muted, #b9a980); margin: 0 0 8px; }
+.rebreya-site-catalog-sync .rebreya-warning { color: #d08a3a; font-weight: 600; }
+.rebreya-sync-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rebreya-sync-table th, .rebreya-sync-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid rgba(201,162,75,0.2); }
+.rebreya-sync-table th { color: var(--rm-brass, #c9a24b); font-size: 11px; text-transform: uppercase; }
+.rebreya-sync-table button, .rebreya-sync-all button { cursor: pointer; }
+.rebreya-sync-all { margin-top: 10px; text-align: right; }
+
+
+.rebreya-inventory-app .rm-craft-tab-panel {
+  width: 100%;
+  max-width: 850px;
+  justify-self: start;
+  min-width: 0;
+}
+.rebreya-inventory-app .rm-crafting {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.rm-crafting__steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+.rm-crafting__step {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  padding: 11px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--rm-border-subtle);
+  border-radius: 5px;
+  background: var(--rm-surface-row);
+}
+.rm-crafting__step--done {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.rm-crafting__step--done > :is(.rm-crafting__picked, .rm-crafting__card) { flex: 1 1 120px; }
+.rm-crafting__step--current { border-color: var(--rm-border-strong); }
+.rm-crafting__step > h4 {
+  margin: 0;
+  color: var(--rm-text-secondary);
+  font: inherit;
+  font-weight: 600;
+  text-shadow: none;
+}
+.rm-crafting__step--current > h4 { color: var(--rm-text-primary); }
+.rm-crafting__step > h4:focus { outline: none; }
+.rm-crafting__step > .rm-button, .rm-crafting__work > .rm-button {
+  justify-self: start;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+.rm-crafting__picked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--rm-text-primary);
+}
+.rm-crafting__picked > i { color: var(--rm-accent); }
+.rm-crafting__method { color: var(--rm-text-primary); }
+.rm-crafting__check-step { display: block; }
+.rm-crafting__check-step[open] { border-color: var(--rm-border-strong); }
+.rm-crafting__check-step > summary { cursor: pointer; }
+.rm-crafting__check-step > summary > span { margin-inline-start: 0.5em; }
+.rm-crafting__check-body { display: grid; gap: 8px; margin-top: 8px; }
+.rm-crafting__check-body > .rm-button { justify-self: start; }
+.rm-crafting__check-body p, .rm-crafting__work p { margin: 0; }
+.rm-crafting__stock {
+  display: grid;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.rm-crafting__stock li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  padding-block: 4px;
+  border-bottom: 1px solid var(--rm-hairline);
+}
+.rm-crafting__calculation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 5px 12px;
+  margin: 0;
+}
+.rm-crafting__calculation > dd { margin: 0; color: var(--rm-text-primary); }
+.rm-crafting__head,
+.rm-crafting__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+.rm-crafting__head {
+  justify-content: space-between;
+  align-items: center;
+  min-height: 30px;
+}
+.rm-crafting__actor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 9px;
+}
+.rm-crafting__actor label {
+  display: flex;
+  align-items: center;
+}
+.rm-crafting__actor select { min-width: 110px; max-width: 235px; }
+.rm-crafting__drop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 10px 12px;
+  background: var(--rm-surface-row);
+  border: 1px dashed var(--rm-border-strong);
+  border-radius: 5px;
+}
+.rm-crafting__drop > i {
+  width: 32px;
+  text-align: center;
+  color: var(--rm-accent);
+  font-size: 17px;
+}
+.rm-crafting__picked img {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  object-fit: contain;
+}
+.rm-crafting__drop.is-dragover {
+  border-color: var(--rm-accent);
+  background: var(--rm-accent-soft);
+}
+.rm-crafting__card { display: grid; flex: 1; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.rm-crafting__card strong { color: var(--rm-text-primary); }
+.rm-crafting__work, .rm-crafting__bonuses, .rm-crafting form:not(.rm-crafting__actor) {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+.rm-crafting .rm-crafting__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%, 135px),1fr));
+  gap: 7px 10px;
+  align-items: end;
+  min-width: 0;
+}
+.rm-crafting label { display: grid; gap: 4px; min-width: 0; }
+.rm-crafting__actor label { display: flex; }
+.rm-crafting label :is(input:not([type="checkbox"]), select) {
+  min-width: 0;
+  width: 100%;
+  color: var(--rm-text-primary);
+  background-color: var(--rm-surface-input);
+  border-color: var(--rm-border-default);
+}
+.rm-crafting .rm-crafting__check { display: flex; align-items: center; }
+.rm-crafting fieldset, .rm-crafting__quote {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--rm-border-subtle);
+  background: var(--rm-surface-row);
+  border-radius: 5px;
+}
+.rm-crafting__quote { display: grid; gap: 8px; }
+.rm-crafting__issues, .rm-crafting__notice, .rm-crafting__warning { margin: 0; }
+.rm-crafting__orders { margin: 3px 0; padding: 0; list-style: none; }
+.rm-crafting__issues {
+  padding-left: 16px;
+  color: var(--rm-warning);
+}
+.rm-crafting__warning { color: var(--rm-warning); }
+.rm-crafting__notice { color: var(--rm-positive); }
+.rm-crafting__disclosure > summary {
+  width: fit-content;
+  color: var(--rm-text-secondary);
+  cursor: pointer;
+  padding: 4px 0;
+}
+.rm-crafting__disclosure[open] > summary { color: var(--rm-accent); }
+.rm-crafting__browse { margin-top: 5px; }
+.rm-crafting form.rm-crafting__browse {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  align-items: end;
+}
+.rm-crafting__browse-result { grid-column: 1 / -1; }
+.rm-craft-downtime { margin-top: 9px; }
+.rm-crafting__bonus { border-bottom: 1px solid var(--rm-hairline); padding-bottom: 7px; }
+.rm-crafting__orders { display: grid; gap: 4px; }
+.rm-crafting__orders li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 9px;
+  background: var(--rm-surface-row);
+  border: 1px solid var(--rm-border-subtle);
+  border-radius: 5px;
+}
+.rm-crafting__orders progress { width: 100%; min-width: 100px; }
+[data-craft-order-panel][aria-busy="true"] { cursor: progress; }

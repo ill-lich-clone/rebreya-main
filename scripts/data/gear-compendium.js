@@ -1,5 +1,6 @@
 import { GEAR_COMPENDIUM_LABEL, GEAR_COMPENDIUM_NAME, MODULE_ID } from "../constants.js";
 import { bringAppToFront } from "../ui.js";
+import { ITEM_COMPENDIUM_BANNERS } from "./item-compendium-banners.js?v=1.5.95";
 import {
   deduplicateCompendiumFolders,
   ensureCompendiumFolders,
@@ -17,26 +18,27 @@ import {
   inferHeroDollSlotGroupFromSlots,
   mapSlotGroupToHeroDollSlots,
   normalizeHeroDollSlotGroup
-} from "./item-classification.js?v=1.4.292";
+} from "./item-classification.js?v=1.6.29";
 import { createStableGearDocumentId } from "./gear-document-ids.js";
 import { getManagedIconProjection, syncManagedDocuments } from "./managed-compendium-sync.js?v=1.4.330";
 import {
   inferWeaponAmmunitionSubtype,
   isSelfAmmunitionWeapon
-} from "./ammunition-compatibility.js?v=1.4.147-native-ammunition";
+} from "./ammunition-compatibility.js?v=1.5.31";
 import { inferRebreyaWeaponAmmunitionSubtype } from "./ammunition-types.js";
 import {
   escapeFoundryHtml as escapeHtml,
   finiteNumber as toFiniteNumber
 } from "../shared/foundry-values.js";
 import { isActiveGmClient } from "../infrastructure/foundry/active-gm.js";
+import { buildWhirlwindActivity } from "../combat/whirlwind-attack.js?v=1.5.70";
 
 export { buildGearIconLookup };
 
 const PACK_ID = `world.${GEAR_COMPENDIUM_NAME}`;
 const DND5E_SYSTEM_ID = "dnd5e";
 const COMPENDIUM_SIDEBAR_FOLDER = ["Ребрея"];
-const GEAR_TEMPLATE_VERSION = 25;
+const GEAR_TEMPLATE_VERSION = 28;
 const GEAR_CONTAINER_CONTENT_SOURCE_TYPE = "gearContainerContent";
 const STORAGE_COIN_DENOMINATIONS = new Set(["pp", "gp", "sp", "cp"]);
 const STORAGE_COIN_DENOMINATION_BY_NAME = Object.freeze({
@@ -233,6 +235,10 @@ function parseAmmunitionSourcePack(item, classification) {
     actorWeight: roundDecimal(sourceWeight / quantity),
     actorPriceGoldEquivalent: roundDecimal(sourcePriceGoldEquivalent / quantity)
   };
+}
+
+export function getCraftGearPack(item) {
+  return parseAmmunitionSourcePack(item, classifyGearEntry(item));
 }
 
 function buildDnd5eItemPresentation(item, classification) {
@@ -457,7 +463,10 @@ function buildMetadataRows(item, classification) {
 
 function buildDescriptionHtml(item, classification) {
   const metadataRows = buildMetadataRows(item, classification);
-  const descriptionText = String(item.description ?? "").trim();
+  const rawDescription = String(item.description ?? "").trim();
+  const descriptionText = isMechanizedClothing(item)
+    ? rawDescription.replace(/увеличивается на 2(?=\. Например, с 15 до 16)/u, "увеличивается на 1")
+    : rawDescription;
 
   return `
     <section class="rebreya-gear-item">
@@ -851,6 +860,7 @@ function buildFirearmActivities(item) {
   };
   if (reloadActivity) {
     activities[reloadActivity._id] = reloadActivity;
+    activities.lchUnloadGun0001 = buildSelfUtilityActivity({activityId:"lchUnloadGun0001",name:"Разрядить",activationType:"action",chatFlavor:"Вернуть оставшиеся патроны в инвентарь.",automation:"firearm-unload",sort:60});
   }
   if (areaFireActivity) {
     activities[areaFireActivity._id] = areaFireActivity;
@@ -982,6 +992,17 @@ function buildSystemData(item, classification, descriptionHtml, presentation = n
       if (isFirearmClassification(classification)) {
         baseData.activities = buildFirearmActivities(item);
       }
+      else if ((baseData.properties ?? []).includes("lchWhirl")) {
+        const normal = buildWhirlwindActivity({ type: "weapon", system: baseData });
+        delete normal.flags;
+        delete normal.target;
+        delete normal.attackRollPerTarget;
+        normal._id = "lchMeleeAttack01";
+        normal.name = "Атака";
+        baseData.activities = { [normal._id]: normal };
+        const whirlwind = buildWhirlwindActivity({ type: "weapon", system: baseData }, normal);
+        baseData.activities[whirlwind._id] = whirlwind;
+      }
       break;
 
     case "equipment":
@@ -1093,6 +1114,7 @@ export function createDnd5eItemData(item, folderIdByPath, iconLookup = null) {
         predominantMaterialId: item.predominantMaterialId ?? null,
         predominantMaterialName: item.predominantMaterialName ?? "",
         linkedTool: item.linkedTool ?? "",
+        ...(item.craftToolFamily ? { rebreyaToolId: item.craftToolFamily } : {}),
         value: item.value ?? "",
         priceGoldEquivalent: Number(itemPresentation.priceGoldEquivalent ?? 0),
         sourcePackQuantity: itemPresentation.sourcePack?.quantity ?? null,
@@ -1169,6 +1191,7 @@ function getDesiredPackMetadata() {
     label: GEAR_COMPENDIUM_LABEL,
     type: "Item",
     name: GEAR_COMPENDIUM_NAME,
+    banner: ITEM_COMPENDIUM_BANNERS[PACK_ID],
     system: game.system.id,
     ownership: {
       PLAYER: "OBSERVER",
@@ -1524,3 +1547,4 @@ export class GearCompendiumService {
     return document;
   }
 }
+import { isMechanizedClothing } from "./mechanized-clothing.js?v=1.5.29";
