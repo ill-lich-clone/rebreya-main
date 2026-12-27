@@ -315,7 +315,7 @@ test("canonical Journal-only piles use unread, read, and multi-note presentation
     journal("gartar", "Заметки Гартара")
   ]), {
     name: "Заметки Гартара",
-    img: `modules/${MODULE_ID}/assets/storage/piles/journal-note.png`,
+    img: `modules/${MODULE_ID}/assets/storage/piles/journal-note.webp`,
     categoryKey: "journal-note"
   });
   assert.equal(deriveGroundPilePresentation(
@@ -491,12 +491,12 @@ test("ground pile marker is owned by Rebreya token flags", () => {
   assert.equal(isGroundPileToken({ flags: {} }), false);
 });
 
-test("every storage pile category points to a bundled PNG token", () => {
+test("every storage pile uses its bundled token and only a single journal note uses WebP", () => {
   for (const presentation of STORAGE_PILE_PRESENTATIONS) {
     const relativePath = presentation.img.replace(`modules/${MODULE_ID}/`, "../");
     const absolutePath = fileURLToPath(new URL(relativePath, import.meta.url));
     assert.equal(existsSync(absolutePath), true, `${presentation.key}: ${absolutePath}`);
-    assert.match(absolutePath, /\.png$/u);
+    assert.match(absolutePath, presentation.key === "journal-note" ? /\.webp$/u : /\.png$/u);
   }
 });
 

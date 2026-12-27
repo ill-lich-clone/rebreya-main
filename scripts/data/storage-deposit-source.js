@@ -17,7 +17,7 @@ import {
 } from "./storage-container-snapshot.js?v=1.4.396";
 import { buildStorageContainerSnapshotFromToken } from "./storage-container-item-service.js?v=1.5.91";
 import { parseStorageDragData } from "../ui/storage-transfer-ui.js?v=1.5.10";
-import { deriveGroundPilePresentation } from "./storage-pile-presentation.js?v=1.5.91";
+import { deriveGroundPilePresentation } from "./storage-pile-presentation.js?v=1.6.57";
 
 function clone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));

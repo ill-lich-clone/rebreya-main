@@ -293,7 +293,7 @@ import {
 } from "./data/storage-access.js?v=1.4.197-door-trigger-target";
 import { BuiltinStorageActorService } from "./data/builtin-storage-actor-service.js?v=1.5.68";
 import { StorageGroundPileService } from "./data/storage-ground-pile-service.js?v=1.5.91";
-import { deriveGroundPilePlacement } from "./data/storage-pile-presentation.js?v=1.5.91";
+import { deriveGroundPilePlacement } from "./data/storage-pile-presentation.js?v=1.6.57";
 import { StorageContainerItemService } from "./data/storage-container-item-service.js?v=1.5.91";
 import { isStorageJournalRow, buildStorageContainerRow } from "./data/storage-container-snapshot.js?v=1.4.396";
 import { StorageTriggerService } from "./data/storage-trigger-service.js?v=1.4.197-door-trigger-target";

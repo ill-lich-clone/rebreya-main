@@ -39,7 +39,7 @@ const DEFINITIONS = [
   ["equipment", "Снаряжение", "Куча снаряжения", "equipment.png"],
   ["treasure", "Сокровища", "Куча сокровищ", "treasure.png"],
   ["materials", "Материал", "Куча материалов", "materials.png"],
-  ["journal-note", "", "", "journal-note.png"],
+  ["journal-note", "", "", "journal-note.webp"],
   ["journal-notes", "", "Куча заметок", "journal-notes.png"],
   ["coins", "", "Куча монет", "coins.png"],
   ["mixed-items", "", "Куча предметов", "mixed-items.png"]

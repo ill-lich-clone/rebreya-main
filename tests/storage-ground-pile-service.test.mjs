@@ -829,7 +829,7 @@ test("Journal scene rows remain reference-only, quantity one, and never stack", 
   });
 
   assert.equal(tokens[0].name, "Заметки Гартара");
-  assert.equal(tokens[0].texture.src.endsWith("/journal-note.png"), true);
+  assert.equal(tokens[0].texture.src.endsWith("/journal-note.webp"), true);
   assert.equal(readStorageState(tokens[0]).manualRows[0].itemData, undefined);
 
   await service.transferToScene({
@@ -885,7 +885,7 @@ test("ground presentation reveals the surviving Journal and its shared read mark
 
   assert.equal(afterClaim.deleted, false);
   assert.equal(token.name, "Заметки Гартара");
-  assert.equal(token.texture.src.endsWith("/journal-note.png"), true);
+  assert.equal(token.texture.src.endsWith("/journal-note.webp"), true);
 
   state = readStorageState(token);
   const afterRead = await service.refreshAfterStorageMutation(token, {
@@ -894,6 +894,7 @@ test("ground presentation reveals the surviving Journal and its shared read mark
   });
   assert.equal(afterRead.deleted, false);
   assert.equal(token.name, "Заметки Гартара (прочитано)");
+  assert.equal(token.texture.src.endsWith("/journal-note.webp"), true);
   assert.equal(tokens.length, 1);
 });
 

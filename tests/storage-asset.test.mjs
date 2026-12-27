@@ -112,6 +112,16 @@ for (const denomination of ["cp", "sp", "gp", "pp"]) {
   });
 }
 
+test("single journal WebP keeps the source canvas and alpha channel", async () => {
+  const webp = await readFile(new URL("../assets/storage/piles/journal-note.webp", import.meta.url));
+  assert.equal(webp.toString("ascii", 0, 4), "RIFF");
+  assert.equal(webp.readUInt32LE(4) + 8, webp.length);
+  assert.equal(webp.toString("ascii", 8, 16), "WEBPVP8X");
+  assert.ok(webp[20] & 0x10, "alpha flag");
+  assert.equal(webp.readUIntLE(24, 3) + 1, 1254);
+  assert.equal(webp.readUIntLE(27, 3) + 1, 1254);
+});
+
 for (const file of ["journal-note.png", "journal-notes.png"]) {
   test(`${file} is a square PNG with real alpha transparency`, async () => {
     const png = await readFile(new URL(`../assets/storage/piles/${file}`, import.meta.url));
