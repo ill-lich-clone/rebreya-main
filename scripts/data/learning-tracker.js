@@ -20,8 +20,10 @@ async function readTypes(fetcher) {
   const data = await response.json();
   const activity = data.activities.find(row => row.id === "training");
   const options = activity.targetActions.find(row => row.id === "training-type").options;
-  return options.map(({ id, rank, weeks, weeklyCost }) => {
-    const row = activity.rankTable.find(t => t.learningPoints === rank && t.weeks === weeks && t.weeklyCost === weeklyCost);
+  return options.map(({ id, label }) => {
+    // Only the weapon option abbreviates its table label ("Простое/воинское оружие").
+    const name = id === "weapon" ? "Простое или воинское оружие" : label;
+    const row = activity.rankTable.find(t => t.training === name);
     if (!row) throw new Error("Проверьте таблицу обучения для «" + id + "».");
     return { id, label: row.training, weeklyCost: row.weeklyCost, learningPoints: row.learningPoints };
   });

@@ -107,6 +107,38 @@ test("cancel keeps manual values, no untrusted HTML, prices and weeks come from 
   assert.equal(a.getFlag().entries[0].weeks,0);
 });
 
+test("DialogV2 cannot submit a partial draft through its delegated click, explicit zero is valid", async () => {
+  const a = actor();
+  await editLearningTracker(a,types,dialog(async (panel,save) => {
+    const nameInput = field(panel,"name");
+    const weeks = field(panel,"weeks");
+    const adjustment = field(panel,"adjustment");
+    field(panel,"total").value = "0";
+    save.form = { reportValidity: () => !!nameInput.value.trim() && weeks.value !== "" && adjustment.value !== "" };
+    async function click(block) {
+      let prevented = false, stopped = false;
+      await save.emit("click", {
+        preventDefault() { prevented = true; },
+        stopPropagation() { stopped = true; }
+      });
+      assert.equal(prevented, block);
+      assert.equal(stopped, block);
+    }
+    for (const input of [weeks, adjustment, nameInput]) {
+      assert.equal(input.required,true);
+      const value = input.value;
+      input.value = "";
+      await click(true);
+      assert.equal(a.writes.length,0);
+      input.value = value;
+    }
+    await click(false);
+    return true;
+  }));
+  assert.equal(a.getFlag().entries[0].total,0);
+  assert.equal(a.getFlag().entries[0].name,name);
+});
+
 test("adding and learning a row spends points only, editing weeks never implies completion", async () => {
   const a = actor();
   await editLearningTracker(a,types,dialog(async (panel,save) => {

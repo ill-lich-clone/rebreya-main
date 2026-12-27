@@ -215,6 +215,12 @@ export async function editLearningTracker(actor, types, DialogV2 = globalThis.fo
     render: (_event, app) => {
       const resize = () => app.setPosition?.({ height: "auto" });
       const save = app.element.querySelector("button[data-action='save']");
+      // DialogV2 dispatches button actions before the browser's native submit validation.
+      save.addEventListener("click", event => {
+        if (save.form.reportValidity()) return;
+        event.preventDefault();
+        event.stopPropagation();
+      });
       app.element.querySelector("button[data-action='cancel']").formNoValidate = true;
       const panel = app.element.querySelector(".rm-learning-editor");
       read = mountEditor(panel, save, types, initial, resize);

@@ -26,6 +26,20 @@ test("the seven options keep their authored prices and point costs, cached after
   assert.equal(await loadLearningTypes(() => assert.fail("duplicate fetch")), types);
 });
 
+test("two equally priced courses keep distinct labels and follow their own table entries", async () => {
+  assert.deepEqual(types.map(t => t.label), [
+    "Язык", "Инструмент", "Огнестрельное оружие", "Простое или воинское оружие", "Навык",
+    "Компетентность в инструменте", "Компетентность в навыке"
+  ]);
+  const updated = structuredClone(catalog);
+  const table = updated.activities.find(a => a.id === "training").rankTable.reverse();
+  table.find(row => row.training === "Инструмент").weeklyCost = 30;
+  const fresh = await import("../scripts/data/learning-tracker.js?reordered");
+  const changed = await fresh.loadLearningTypes(async () => ({ ok: true, json: async () => updated }));
+  assert.equal(changed.find(t => t.id === "tool").weeklyCost, 30);
+  assert.equal(changed.find(t => t.id === "language").weeklyCost, 25);
+});
+
 test("failed catalog requests can retry and concurrent loads share one fetch", async () => {
   const fresh = await import("../scripts/data/learning-tracker.js?retry");
   await assert.rejects(fresh.loadLearningTypes(async () => ({ok: false})));
