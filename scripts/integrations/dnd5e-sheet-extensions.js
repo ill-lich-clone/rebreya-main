@@ -41,6 +41,7 @@ import {
   bindUniversalBeltSheet,
   registerUniversalBeltItemContextHook
 } from "./universal-belt.js?v=1.5.72";
+import { bindLearningTracker } from "./learning-tracker.js?v=1.6.56";
 import {
   bindItemUpgradeInventoryRows,
   bindItemUpgradeSheet,
@@ -7581,6 +7582,7 @@ export function registerDnd5eSheetExtensions(moduleApi) {
         console.error(`${MODULE_ID} | Failed to enhance the native Craftsman class card.`, error);
       }
       bindCharacterSheetBranding(root);
+      void bindLearningTracker(root, actor);
       syncHeroDollSidebarOnRender(app);
       bindHeroDollPanel(root, app, moduleApi);
       bindCharacterDowntimePanel(root, app, moduleApi);
@@ -7715,6 +7717,7 @@ export function registerDnd5eSheetExtensions(moduleApi) {
         console.error(`${MODULE_ID} | Failed to enhance the native Craftsman class card on ApplicationV2 render.`, error);
       }
       bindCharacterSheetBranding(root);
+      void bindLearningTracker(root, actor);
       syncHeroDollSidebarOnRender(app);
       bindHeroDollPanel(root, app, moduleApi);
       bindCharacterDowntimePanel(root, app, moduleApi);

@@ -63,7 +63,7 @@ test("current release advances the module cache version", async () => {
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   assert.ok(readme.includes(`- Версия: \`${manifest.version}\`.`), "README release must match module.json");
   assert.ok(readme.includes(`\`${manifest.esmodules[0]}\``), "README entrypoint must match module.json");
-  assert.equal(manifest.version, "1.6.55");
+  assert.equal(manifest.version, "1.6.56");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   const css = await readFile(new URL("../styles/main.css", import.meta.url), "utf8");
   for (const name of ["spell-storing-ring", "curse-eater"]) {
@@ -196,7 +196,7 @@ test("module manifest loads an unpinned canonical entrypoint for page-refresh up
   const manifest = JSON.parse(await readFile(manifestUrl, "utf8"));
   const [entrypoint] = manifest.esmodules;
 
-  assert.equal(manifest.version, "1.6.55");
+  assert.equal(manifest.version, "1.6.56");
   assert.deepEqual(manifest.esmodules, [`scripts/main-${manifest.version}.js`]);
   assert.doesNotMatch(entrypoint, /[?#]/u);
 
@@ -319,7 +319,7 @@ test("production registers the hidden GiantTribe advancement before race compend
   );
   assert.match(
     entrypointSource,
-    /dnd5e-sheet-extensions\.js\?v=1\.6\.54/u
+    /dnd5e-sheet-extensions\.js\?v=1\.6\.56/u
   );
   assert.match(
     entrypointSource,
@@ -408,7 +408,7 @@ test("current entrypoint cache-busts the changed craft durability and transfer g
 
   assert.match(
     canonicalSource,
-    /integrations\/dnd5e-sheet-extensions\.js\?v=1\.6\.54/u
+    /integrations\/dnd5e-sheet-extensions\.js\?v=1\.6\.56/u
   );
   assert.match(sheetSource, /\.\/universal-belt\.js\?v=1\.5\.72/u);
 
@@ -826,7 +826,7 @@ test("held item integrations preserve their released cache bust", async () => {
 
   assert.match(
     entrypointSource,
-    /dnd5e-sheet-extensions\.js\?v=1\.6\.54/u,
+    /dnd5e-sheet-extensions\.js\?v=1\.6\.56/u,
   );
   assert.match(
     entrypointSource,
